@@ -239,6 +239,10 @@ struct JfMediaStream {
     stream_type: Option<String>,
     #[serde(default, rename = "Codec")]
     codec: Option<String>,
+    #[serde(default, rename = "Language")]
+    language: Option<String>,
+    #[serde(default, rename = "Channels")]
+    channels: Option<u32>,
     #[serde(default, rename = "Height")]
     height: Option<u32>,
     #[serde(default, rename = "VideoRange")]
@@ -247,6 +251,8 @@ struct JfMediaStream {
     video_range_type: Option<String>,
     #[serde(default, rename = "Title")]
     title: Option<String>,
+    #[serde(default, rename = "DisplayTitle")]
+    display_title: Option<String>,
 }
 
 const JF_AUTH_HEADER: &str = "MediaBrowser Client=\"StreamFast\", Device=\"Desktop\", DeviceId=\"streamfast-desktop\", Version=\"0.3.0\"";
@@ -1054,6 +1060,15 @@ impl AioStreamsClient {
                         }
                     }
                     Some("Audio") => {
+                        if let Some(ref lang) = s.language {
+                            let code = normalize_lang_code(lang);
+                            if !code.is_empty() && !parsed.probed_audio_langs.contains(&code) {
+                                parsed.probed_audio_langs.push(code);
+                            }
+                        }
+                        if parsed.probed_audio_channels.is_none() {
+                            parsed.probed_audio_channels = s.channels.filter(|&c| c > 0);
+                        }
                         if parsed.audio_codec.is_none() {
                             if let Some(ref c) = s.codec {
                                 parsed.audio_codec = match c.to_ascii_lowercase().as_str() {
@@ -1068,9 +1083,20 @@ impl AioStreamsClient {
                                 };
                             }
                         }
-                        if let Some(ref t) = s.title {
-                            if t.to_ascii_uppercase().contains("ATMOS") {
-                                parsed.dolby_atmos = true;
+                        let combined_title = format!(
+                            "{} {}",
+                            s.title.as_deref().unwrap_or(""),
+                            s.display_title.as_deref().unwrap_or("")
+                        );
+                        if combined_title.to_ascii_uppercase().contains("ATMOS") {
+                            parsed.dolby_atmos = true;
+                        }
+                    }
+                    Some("Subtitle") => {
+                        if let Some(ref lang) = s.language {
+                            let code = normalize_lang_code(lang);
+                            if !code.is_empty() && !parsed.probed_sub_langs.contains(&code) {
+                                parsed.probed_sub_langs.push(code);
                             }
                         }
                     }
@@ -1437,6 +1463,26 @@ pub fn parse_stream_metadata(name: &str, title: &str, url: &str) -> StreamVersio
         dolby_atmos,
         size_label,
         is_cached,
+        probed_audio_langs: Vec::new(),
+        probed_sub_langs: Vec::new(),
+        probed_audio_channels: None,
+    }
+}
+
+fn normalize_lang_code(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "ita" | "it" | "italian" | "italiano" => "IT".to_string(),
+        "eng" | "en" | "english" => "EN".to_string(),
+        "spa" | "esp" | "es" | "spanish" => "ES".to_string(),
+        "fra" | "fre" | "fr" | "french" => "FR".to_string(),
+        "deu" | "ger" | "de" | "german" => "DE".to_string(),
+        "jpn" | "ja" | "japanese" => "JA".to_string(),
+        "por" | "pt" | "portuguese" => "PT".to_string(),
+        "rus" | "ru" | "russian" => "RU".to_string(),
+        "kor" | "ko" | "korean" => "KO".to_string(),
+        "chi" | "zho" | "zh" | "chinese" => "ZH".to_string(),
+        "und" | "" => String::new(),
+        other => other.chars().take(3).collect::<String>().to_ascii_uppercase(),
     }
 }
 

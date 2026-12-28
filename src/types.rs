@@ -128,6 +128,9 @@ pub struct StreamVersion {
     pub dolby_atmos: bool,
     pub size_label: Option<String>,
     pub is_cached: bool,
+    pub probed_audio_langs: Vec<String>,
+    pub probed_sub_langs: Vec<String>,
+    pub probed_audio_channels: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

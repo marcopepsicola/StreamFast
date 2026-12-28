@@ -38,7 +38,7 @@ const LANDSCAPE_W: f32 = 304.0;
 const LANDSCAPE_H: f32 = 171.0;
 const HERO_H: f32 = 460.0;
 const SCRIM_COLOR: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 128);
-const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(600);
+const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(90);
 
 const PUBLIC_INSTANCES: &[(&str, &str)] = &[
     ("Personalizzato...", ""),
@@ -4131,11 +4131,23 @@ fn draw_poster_card(
 fn draw_aiostreams_badges(ui: &mut egui::Ui, stream: &StreamVersion, raw: &str) {
     let up = raw.to_ascii_uppercase();
 
-    // Languages
-    for lang in detect_languages(raw) {
-        badge(ui, &lang, Color32::from_rgb(24, 92, 86));
+    // Languages: GREEN when probed from real stream metadata, YELLOW when parsed from title
+    let probed_col = Color32::from_rgb(28, 128, 72);
+    let title_col = Color32::from_rgb(168, 128, 24);
+    if !stream.probed_audio_langs.is_empty() {
+        for lang in &stream.probed_audio_langs {
+            badge(ui, lang, probed_col);
+        }
+    } else {
+        for lang in detect_languages(raw) {
+            badge(ui, &lang, title_col);
+        }
     }
-    if up.contains("SUB") {
+    if !stream.probed_sub_langs.is_empty() {
+        for lang in stream.probed_sub_langs.iter().take(4) {
+            badge(ui, &format!("SUB {lang}"), probed_col);
+        }
+    } else if up.contains("SUB") {
         let mut found_sub = false;
         for (code, keys) in [
             ("SUB IT", &["ITA", " IT"][..]),
@@ -4146,12 +4158,12 @@ fn draw_aiostreams_badges(ui: &mut egui::Ui, stream: &StreamVersion, raw: &str) 
             ("SUB JA", &["JPN", "JAP", " JA"][..]),
         ] {
             if keys.iter().any(|k| up.contains(k)) {
-                badge(ui, code, Color32::from_rgb(130, 98, 28));
+                badge(ui, code, title_col);
                 found_sub = true;
             }
         }
         if !found_sub {
-            badge(ui, "SUB", Color32::from_rgb(130, 98, 28));
+            badge(ui, "SUB", title_col);
         }
     }
 
@@ -4205,10 +4217,21 @@ fn draw_aiostreams_badges(ui: &mut egui::Ui, stream: &StreamVersion, raw: &str) 
         };
         badge(ui, lbl, Color32::from_rgb(44, 60, 82));
     }
-    if up.contains("7.1") {
-        badge(ui, "7.1", Color32::from_rgb(52, 58, 70));
+    if let Some(ch) = stream.probed_audio_channels {
+        let lbl = match ch {
+            8 => "7.1",
+            6 => "5.1",
+            2 => "2.0",
+            1 => "1.0",
+            _ => "",
+        };
+        if !lbl.is_empty() {
+            badge(ui, lbl, probed_col);
+        }
+    } else if up.contains("7.1") {
+        badge(ui, "7.1", title_col);
     } else if up.contains("5.1") {
-        badge(ui, "5.1", Color32::from_rgb(52, 58, 70));
+        badge(ui, "5.1", title_col);
     }
 
     // Video codec
