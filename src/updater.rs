@@ -144,6 +144,8 @@ pub fn download_and_install(info: &UpdateInfo) -> Result<String, String> {
         .map_err(|e| format!("Download aggiornamento fallito: {e}"))?;
     let bytes = resp
         .into_body()
+        .with_config()
+        .limit(250 * 1024 * 1024)
         .read_to_vec()
         .map_err(|e| format!("Errore lettura file aggiornamento: {e}"))?;
     if bytes.is_empty() {
@@ -241,6 +243,8 @@ pub fn download_libmpv() -> Result<String, String> {
             .map_err(|e| format!("Download libmpv-2.dll fallito: {e}"))?;
         let bytes = resp
             .into_body()
+            .with_config()
+            .limit(250 * 1024 * 1024)
             .read_to_vec()
             .map_err(|e| format!("Errore lettura libmpv-2.dll: {e}"))?;
         if bytes.len() < 100_000 {
