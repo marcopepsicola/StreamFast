@@ -22,14 +22,17 @@ jobs:
           - runner: windows-latest
             os_label: windows-x86_64
             binary: target/release/streamfast.exe
+            raw_file: streamfast-windows-x86_64.exe
             archive: streamfast-windows-x86_64.zip
           - runner: ubuntu-22.04
             os_label: linux-x86_64
             binary: target/release/streamfast
+            raw_file: streamfast-linux-x86_64
             archive: streamfast-linux-x86_64.tar.gz
           - runner: macos-latest
             os_label: macos-arm64
             binary: target/release/streamfast
+            raw_file: streamfast-macos-arm64
             archive: streamfast-macos-arm64.tar.gz
 
     steps:
@@ -69,11 +72,15 @@ jobs:
       - name: Package binary (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Compress-Archive -Path "${{ matrix.binary }}" -DestinationPath "${{ matrix.archive }}"
+        run: |
+          Copy-Item "${{ matrix.binary }}" "${{ matrix.raw_file }}"
+          Compress-Archive -Path "${{ matrix.binary }}" -DestinationPath "${{ matrix.archive }}"
 
       - name: Package binary (Unix)
         if: runner.os != 'Windows'
-        run: tar -czf "${{ matrix.archive }}" -C target/release streamfast
+        run: |
+          cp "${{ matrix.binary }}" "${{ matrix.raw_file }}"
+          tar -czf "${{ matrix.archive }}" -C target/release streamfast
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -85,4 +92,6 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ matrix.archive }}
+          files: |
+            ${{ matrix.raw_file }}
+            ${{ matrix.archive }}
