@@ -332,6 +332,21 @@ impl StreamFastApp {
             View::Login
         };
 
+        let (cached_manifest, cached_rows) = if auto_login_pending {
+            match cache::load_catalogs() {
+                Some((m, r)) => (Some(m), r),
+                None => (None, HashMap::new()),
+            }
+        } else {
+            (None, HashMap::new())
+        };
+        let mut initial_items = HashMap::new();
+        for items in cached_rows.values() {
+            for it in items {
+                initial_items.insert(it.id.clone(), it.clone());
+            }
+        }
+
         Self {
             mode,
             view: initial_view,
@@ -378,11 +393,11 @@ impl StreamFastApp {
                 Vec::new()
             },
             profile_textures: HashMap::new(),
-            manifest: None,
+            manifest: cached_manifest,
             resume_items: Vec::new(),
-            catalog_rows: HashMap::new(),
+            catalog_rows: cached_rows,
             row_scroll_offsets: HashMap::new(),
-            items_by_id: HashMap::new(),
+            items_by_id: initial_items,
             poster_textures: HashMap::new(),
             posters_requested: HashSet::new(),
             backdrop_textures: HashMap::new(),
@@ -1091,6 +1106,11 @@ impl StreamFastApp {
                             }
                             self.load_posters(&items, ctx);
                             self.catalog_rows.insert(catalog_id, items);
+                            if self.mode == AppMode::Normal {
+                                if let Some(ref m) = self.manifest {
+                                    cache::save_catalogs(m, &self.catalog_rows);
+                                }
+                            }
                         }
                         Err(e) => {
                             self.status_text = format!("Catalog error: {e}");
@@ -1674,6 +1694,7 @@ impl StreamFastApp {
                 if self.mode == AppMode::Normal {
                     config::clear_config();
                     cache::clear_profiles();
+                    cache::clear_catalogs();
                 }
                 self.view = View::Login;
             }
@@ -2754,6 +2775,7 @@ impl StreamFastApp {
                                             } else {
                                                 for ep in &self.episodes {
                                                     let row_w = ui.available_width();
+                                                    ui.vertical(|ui| {
                                                     let (row_rect, resp) = ui.allocate_exact_size(
                                                         Vec2::new(row_w, 96.0),
                                                         egui::Sense::click(),
@@ -2877,7 +2899,8 @@ impl StreamFastApp {
                                                     {
                                                         clicked_ep = Some(ep.clone());
                                                     }
-                                                    ui.add_space(12.0);
+                                                    });
+                                                    ui.add_space(10.0);
                                                 }
                                             }
                                         } else {
@@ -4333,10 +4356,17 @@ fn texture_from_rgba(ctx: &egui::Context, name: &str, img: &ImageRgba) -> Textur
 }
 
 fn badge(ui: &mut egui::Ui, label: &str, bg: Color32) {
+    let border = Color32::from_rgba_unmultiplied(
+        bg.r().saturating_add(48),
+        bg.g().saturating_add(48),
+        bg.b().saturating_add(48),
+        160,
+    );
     egui::Frame::none()
         .fill(bg)
+        .stroke(Stroke::new(1.0_f32, border))
         .rounding(Rounding::ZERO)
-        .inner_margin(Margin::symmetric(7.0, 3.0))
+        .inner_margin(Margin::symmetric(8.0, 3.0))
         .show(ui, |ui| {
             ui.add(
                 egui::Label::new(

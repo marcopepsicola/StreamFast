@@ -137,3 +137,112 @@ pub fn clear_profiles() {
         let _ = fs::remove_file(path);
     }
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedCatalogItem {
+    id: String,
+    media_type: String,
+    name: String,
+    poster: Option<String>,
+    backdrop: Option<String>,
+    poster_shape: Option<String>,
+    description: Option<String>,
+    release_info: Option<String>,
+    imdb_rating: Option<String>,
+    progress_percent: Option<f32>,
+    genres: Vec<String>,
+    cast: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedCatalogs {
+    manifest: crate::types::Manifest,
+    rows: std::collections::HashMap<String, Vec<CachedCatalogItem>>,
+}
+
+fn catalogs_path() -> Option<PathBuf> {
+    Some(cache_dir()?.join("catalogs.json"))
+}
+
+pub fn save_catalogs(
+    manifest: &crate::types::Manifest,
+    rows: &std::collections::HashMap<String, Vec<crate::types::CatalogItem>>,
+) {
+    let Some(path) = catalogs_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let ser_rows = rows
+        .iter()
+        .map(|(k, items)| {
+            let v = items
+                .iter()
+                .map(|it| CachedCatalogItem {
+                    id: it.id.clone(),
+                    media_type: it.media_type.clone(),
+                    name: it.name.clone(),
+                    poster: it.poster.clone(),
+                    backdrop: it.backdrop.clone(),
+                    poster_shape: it.poster_shape.clone(),
+                    description: it.description.clone(),
+                    release_info: it.release_info.clone(),
+                    imdb_rating: it.imdb_rating.clone(),
+                    progress_percent: it.progress_percent,
+                    genres: it.genres.clone(),
+                    cast: it.cast.clone(),
+                })
+                .collect();
+            (k.clone(), v)
+        })
+        .collect();
+    let payload = CachedCatalogs {
+        manifest: manifest.clone(),
+        rows: ser_rows,
+    };
+    if let Ok(json) = serde_json::to_vec(&payload) {
+        let _ = fs::write(path, json);
+    }
+}
+
+pub fn load_catalogs() -> Option<(
+    crate::types::Manifest,
+    std::collections::HashMap<String, Vec<crate::types::CatalogItem>>,
+)> {
+    let path = catalogs_path()?;
+    let bytes = fs::read(path).ok()?;
+    let payload: CachedCatalogs = serde_json::from_slice(&bytes).ok()?;
+    let rows = payload
+        .rows
+        .into_iter()
+        .map(|(k, items)| {
+            let v = items
+                .into_iter()
+                .map(|it| crate::types::CatalogItem {
+                    id: it.id,
+                    media_type: it.media_type,
+                    name: it.name,
+                    poster: it.poster,
+                    backdrop: it.backdrop,
+                    poster_shape: it.poster_shape,
+                    description: it.description,
+                    release_info: it.release_info,
+                    imdb_rating: it.imdb_rating,
+                    progress_percent: it.progress_percent,
+                    genres: it.genres,
+                    cast: it.cast,
+                    poster_rgba: None,
+                })
+                .collect();
+            (k, v)
+        })
+        .collect();
+    Some((payload.manifest, rows))
+}
+
+pub fn clear_catalogs() {
+    if let Some(path) = catalogs_path() {
+        let _ = fs::remove_file(path);
+    }
+}
