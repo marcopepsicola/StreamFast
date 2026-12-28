@@ -47,6 +47,24 @@ pub struct Manifest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Season {
+    pub id: String,
+    pub number: u32,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Episode {
+    pub id: String,
+    pub season_number: u32,
+    pub episode_number: u32,
+    pub name: String,
+    pub description: Option<String>,
+    pub runtime_minutes: Option<u32>,
+    pub image_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogItem {
     pub id: String,
     pub media_type: String,

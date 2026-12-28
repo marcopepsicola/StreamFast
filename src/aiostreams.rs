@@ -6,8 +6,8 @@ use ureq::tls::{TlsConfig, TlsProvider};
 use ureq::Agent;
 
 use crate::types::{
-    AioConfig, AudioCodec, CatalogItem, CatalogRef, DynamicRange, ImageRgba, Manifest, Profile,
-    StreamVersion, VideoCodec,
+    AioConfig, AudioCodec, CatalogItem, CatalogRef, DynamicRange, Episode, ImageRgba, Manifest,
+    Profile, Season, StreamVersion, VideoCodec,
 };
 
 #[derive(Debug, Clone)]
@@ -107,6 +107,37 @@ struct StreamDto {
 }
 
 #[derive(Debug, Deserialize)]
+struct StremioMetaEnvelope {
+    #[serde(default)]
+    meta: Option<StremioMetaDto>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StremioMetaDto {
+    #[serde(default)]
+    videos: Vec<StremioVideoDto>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StremioVideoDto {
+    id: String,
+    #[serde(default)]
+    season: Option<u32>,
+    #[serde(default)]
+    episode: Option<u32>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    overview: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    thumbnail: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 struct JfAuthResponse {
     #[serde(rename = "AccessToken")]
     access_token: String,
@@ -148,6 +179,12 @@ struct JfItem {
     community_rating: Option<f32>,
     #[serde(default, rename = "ImageTags")]
     image_tags: Option<serde_json::Value>,
+    #[serde(default, rename = "IndexNumber")]
+    index_number: Option<u32>,
+    #[serde(default, rename = "ParentIndexNumber")]
+    parent_index_number: Option<u32>,
+    #[serde(default, rename = "RunTimeTicks")]
+    run_time_ticks: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -329,6 +366,154 @@ impl AioStreamsClient {
             out.push(parse_stream_metadata(&name, &title, &resolved_url));
         }
         Ok(out)
+    }
+
+    pub fn fetch_seasons(&self, series_id: &str) -> Result<Vec<Season>, String> {
+        if self.is_jellyfin {
+            return self.jf_fetch_seasons(series_id);
+        }
+        let meta = self.stremio_fetch_meta_videos(series_id)?;
+        let mut nums: Vec<u32> = meta
+            .iter()
+            .filter_map(|v| v.season)
+            .collect();
+        nums.sort_unstable();
+        nums.dedup();
+        Ok(nums
+            .into_iter()
+            .map(|n| Season {
+                id: format!("season:{n}"),
+                number: n,
+                name: if n == 0 {
+                    "Speciali".to_string()
+                } else {
+                    format!("Stagione {n}")
+                },
+            })
+            .collect())
+    }
+
+    pub fn fetch_episodes(
+        &self,
+        series_id: &str,
+        season: &Season,
+    ) -> Result<Vec<Episode>, String> {
+        if self.is_jellyfin {
+            return self.jf_fetch_episodes(series_id, &season.id, season.number);
+        }
+        let meta = self.stremio_fetch_meta_videos(series_id)?;
+        Ok(meta
+            .into_iter()
+            .filter(|v| v.season == Some(season.number))
+            .map(|v| Episode {
+                id: v.id,
+                season_number: season.number,
+                episode_number: v.episode.unwrap_or(0),
+                name: v.title.or(v.name).unwrap_or_else(|| "Episodio".to_string()),
+                description: v.overview.or(v.description),
+                runtime_minutes: None,
+                image_url: v.thumbnail,
+            })
+            .collect())
+    }
+
+    fn stremio_fetch_meta_videos(&self, series_id: &str) -> Result<Vec<StremioVideoDto>, String> {
+        let url = format!(
+            "{}{}/meta/series/{}.json",
+            self.config.base_url,
+            self.stremio_prefix(),
+            percent_encode(series_id),
+        );
+        let body = self.get_bytes(&url, false).map_err(HttpError::into_string)?;
+        let dto: StremioMetaEnvelope = serde_json::from_slice(&body)
+            .map_err(|e| format!("failed to parse series meta JSON: {e}"))?;
+        Ok(dto.meta.map(|m| m.videos).unwrap_or_default())
+    }
+
+    fn jf_fetch_seasons(&self, series_id: &str) -> Result<Vec<Season>, String> {
+        let sess = self.jf_ensure_session()?;
+        let url = format!(
+            "{}/Shows/{}/Seasons?UserId={}",
+            self.config.base_url,
+            percent_encode(series_id),
+            percent_encode(&sess.user_id),
+        );
+        let body = self
+            .jf_get_bytes(&url, Some(&sess.access_token))
+            .map_err(HttpError::into_string)?;
+        let env: JfItemsEnvelope = serde_json::from_slice(&body)
+            .map_err(|e| format!("failed to parse Jellyfin seasons: {e}"))?;
+        Ok(env
+            .items
+            .into_iter()
+            .enumerate()
+            .map(|(idx, it)| {
+                let num = it.index_number.unwrap_or((idx + 1) as u32);
+                Season {
+                    id: it.id,
+                    number: num,
+                    name: if it.name.is_empty() {
+                        format!("Stagione {num}")
+                    } else {
+                        it.name
+                    },
+                }
+            })
+            .collect())
+    }
+
+    fn jf_fetch_episodes(
+        &self,
+        series_id: &str,
+        season_id: &str,
+        fallback_season_num: u32,
+    ) -> Result<Vec<Episode>, String> {
+        let sess = self.jf_ensure_session()?;
+        let url = format!(
+            "{}/Shows/{}/Episodes?SeasonId={}&UserId={}&Fields=Overview,RunTimeTicks,ImageTags",
+            self.config.base_url,
+            percent_encode(series_id),
+            percent_encode(season_id),
+            percent_encode(&sess.user_id),
+        );
+        let body = self
+            .jf_get_bytes(&url, Some(&sess.access_token))
+            .map_err(HttpError::into_string)?;
+        let env: JfItemsEnvelope = serde_json::from_slice(&body)
+            .map_err(|e| format!("failed to parse Jellyfin episodes: {e}"))?;
+        Ok(env
+            .items
+            .into_iter()
+            .enumerate()
+            .map(|(idx, it)| {
+                let ep_num = it.index_number.unwrap_or((idx + 1) as u32);
+                let s_num = it.parent_index_number.unwrap_or(fallback_season_num);
+                let runtime_minutes = it
+                    .run_time_ticks
+                    .filter(|&t| t > 0)
+                    .map(|t| (t / 600_000_000) as u32)
+                    .filter(|&m| m > 0);
+                let image_url = Some(format!(
+                    "{}/Items/{}/Images/Primary?maxWidth=480&api_key={}",
+                    self.config.base_url,
+                    percent_encode(&it.id),
+                    percent_encode(&sess.access_token),
+                ));
+                Episode {
+                    id: it.id,
+                    season_number: s_num,
+                    episode_number: ep_num,
+                    name: if it.name.is_empty() {
+                        format!("Episodio {ep_num}")
+                    } else {
+                        it.name
+                    },
+                    description: it.overview,
+                    runtime_minutes,
+                    image_url,
+                }
+            })
+            .collect())
     }
 
     pub fn fetch_image(&self, url: &str) -> Result<ImageRgba, String> {

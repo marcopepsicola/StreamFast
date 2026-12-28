@@ -32,8 +32,7 @@ jobs:
           - runner: macos-latest
             os_label: macos-arm64
             binary: target/release/streamfast
-            raw_file: streamfast-macos-arm64
-            archive: streamfast-macos-arm64.tar.gz
+            raw_file: StreamFast-macos-arm64.dmg
 
     steps:
       - name: Checkout repository
@@ -74,9 +73,59 @@ jobs:
         shell: pwsh
         run: Copy-Item "${{ matrix.binary }}" "${{ matrix.raw_file }}"
 
-      - name: Prepare standalone executable (Unix)
-        if: runner.os != 'Windows'
+      - name: Prepare standalone executable (Linux)
+        if: runner.os == 'Linux'
         run: cp "${{ matrix.binary }}" "${{ matrix.raw_file }}"
+
+      - name: Package macOS .app bundle into .dmg
+        if: runner.os == 'macOS'
+        run: |
+          APP="StreamFast.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp "${{ matrix.binary }}" "$APP/Contents/MacOS/streamfast"
+          chmod +x "$APP/Contents/MacOS/streamfast"
+
+          ICONSET="AppIcon.iconset"
+          mkdir -p "$ICONSET"
+          sips -z 16 16     assets/icon.png --out "$ICONSET/icon_16x16.png" >/dev/null
+          sips -z 32 32     assets/icon.png --out "$ICONSET/icon_16x16@2x.png" >/dev/null
+          sips -z 32 32     assets/icon.png --out "$ICONSET/icon_32x32.png" >/dev/null
+          sips -z 64 64     assets/icon.png --out "$ICONSET/icon_32x32@2x.png" >/dev/null
+          sips -z 128 128   assets/icon.png --out "$ICONSET/icon_128x128.png" >/dev/null
+          sips -z 256 256   assets/icon.png --out "$ICONSET/icon_128x128@2x.png" >/dev/null
+          sips -z 256 256   assets/icon.png --out "$ICONSET/icon_256x256.png" >/dev/null
+          iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/icon.icns"
+
+          cat > "$APP/Contents/Info.plist" << 'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key>
+            <string>StreamFast</string>
+            <key>CFBundleDisplayName</key>
+            <string>StreamFast</string>
+            <key>CFBundleIdentifier</key>
+            <string>com.streamfast.app</string>
+            <key>CFBundleVersion</key>
+            <string>0.2.0</string>
+            <key>CFBundleShortVersionString</key>
+            <string>0.2.0</string>
+            <key>CFBundleExecutable</key>
+            <string>streamfast</string>
+            <key>CFBundleIconFile</key>
+            <string>icon</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>LSMinimumSystemVersion</key>
+            <string>12.0</string>
+            <key>NSHighResolutionCapable</key>
+            <true/>
+          </dict>
+          </plist>
+          PLIST
+
+          hdiutil create -volname "StreamFast" -srcfolder "$APP" -ov -format UDZO "${{ matrix.raw_file }}"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

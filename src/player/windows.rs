@@ -335,6 +335,16 @@ fn guid_to_codec_name(sub: GUID) -> String {
     }
 }
 
+fn describe_mf_error(code: u32) -> String {
+    match code {
+        1 => "Riproduzione interrotta (ABORTED)".to_string(),
+        2 => "Errore di rete durante il caricamento dello stream (NETWORK)".to_string(),
+        3 => "Errore decodifica video/audio: codec non supportato (DECODE)".to_string(),
+        4 => "Formato o codec non supportato da MediaFoundation (es. MKV/DV/Atmos). Prova una versione MP4/1080p/H.264 oppure installa le estensioni HEVC/AV1 dal Microsoft Store.".to_string(),
+        other => format!("Errore MediaFoundation ({other})"),
+    }
+}
+
 fn to_media_url(url_or_path: &str) -> String {
     if url_or_path.starts_with("http://")
         || url_or_path.starts_with("https://")
@@ -573,7 +583,7 @@ impl MediaPlayer for WindowsPlayer {
             self._dxgi_mgr = dxgi_mgr;
             self.engine = Some(engine);
             self.opened = true;
-            self.tracks = self.inspect_media(url_or_path).unwrap_or_default();
+            self.tracks = MediaTrackInfo::default();
         }
         Ok(())
     }
@@ -635,7 +645,7 @@ impl MediaPlayer for WindowsPlayer {
             let err_code = self.notify_state.error_code.load(Ordering::Acquire);
             if err_code != MF_MEDIA_ENGINE_ERR_NOERROR.0 as u32 && err_code != 0 {
                 return PlayerStatus {
-                    state: PlaybackState::Error(format!("MFMediaEngine error {err_code}")),
+                    state: PlaybackState::Error(describe_mf_error(err_code)),
                     tracks: self.tracks.clone(),
                     ..Default::default()
                 };
@@ -644,7 +654,7 @@ impl MediaPlayer for WindowsPlayer {
                 let code = err.GetErrorCode();
                 if code != 0 {
                     return PlayerStatus {
-                        state: PlaybackState::Error(format!("MFMediaEngine error {code}")),
+                        state: PlaybackState::Error(describe_mf_error(code as u32)),
                         tracks: self.tracks.clone(),
                         ..Default::default()
                     };
