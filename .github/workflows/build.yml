@@ -61,6 +61,27 @@ jobs:
       - name: Run unit tests
         run: cargo test --lib
 
+      - name: Fetch and embed libmpv-2.dll (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/zhongfly/mpv-winbuild/releases/latest" -Headers @{ "User-Agent" = "StreamFast-CI" }
+          $asset = $rel.assets | Where-Object { $_.name -match "^mpv-dev-x86_64-.*\.7z$" -and $_.name -notmatch "v3" } | Select-Object -First 1
+          if (-not $asset) {
+            $asset = $rel.assets | Where-Object { $_.name -match "mpv-dev-x86_64.*\.7z$" } | Select-Object -First 1
+          }
+          if (-not $asset) {
+            throw "Could not find mpv-dev-x86_64*.7z in zhongfly/mpv-winbuild latest release"
+          }
+          Write-Host "Downloading $($asset.name)"
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "mpv-dev.7z"
+          $sevenZip = if (Get-Command 7z -ErrorAction SilentlyContinue) { "7z" } else { "C:\Program Files\7-Zip\7z.exe" }
+          & $sevenZip e "mpv-dev.7z" "libmpv-2.dll" -o"assets" -y | Out-Null
+          if (-not (Test-Path "assets/libmpv-2.dll")) {
+            throw "Failed to extract assets/libmpv-2.dll"
+          }
+          Write-Host "Embedded assets/libmpv-2.dll ($((Get-Item assets/libmpv-2.dll).Length) bytes)"
+
       - name: Build release binary
         run: cargo build --release
 
@@ -72,26 +93,6 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: Copy-Item "${{ matrix.binary }}" "${{ matrix.raw_file }}"
-
-      - name: Fetch libmpv-2.dll for Windows universal playback
-        if: runner.os == 'Windows'
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/zhongfly/mpv-winbuild/releases/latest" -Headers @{ "User-Agent" = "StreamFast-CI" }
-          $asset = $rel.assets | Where-Object { $_.name -match "^mpv-dev-x86_64-.*\.7z$" -and $_.name -notmatch "v3" } | Select-Object -First 1
-          if (-not $asset) {
-            $asset = $rel.assets | Where-Object { $_.name -match "mpv-dev-x86_64.*\.7z$" } | Select-Object -First 1
-          }
-          if ($asset) {
-            Write-Host "Downloading $($asset.name)"
-            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "mpv-dev.7z"
-            $sevenZip = if (Get-Command 7z -ErrorAction SilentlyContinue) { "7z" } else { "C:\Program Files\7-Zip\7z.exe" }
-            & $sevenZip e "mpv-dev.7z" "libmpv-2.dll" -y | Out-Null
-            if (Test-Path "libmpv-2.dll") {
-              Write-Host "Extracted libmpv-2.dll ($((Get-Item libmpv-2.dll).Length) bytes)"
-            }
-          }
 
       - name: Prepare standalone executable (Linux)
         if: runner.os == 'Linux'
@@ -128,9 +129,9 @@ jobs:
             <key>CFBundleIdentifier</key>
             <string>com.streamfast.app</string>
             <key>CFBundleVersion</key>
-            <string>0.9.0</string>
+            <string>1.0.0</string>
             <key>CFBundleShortVersionString</key>
-            <string>0.9.0</string>
+            <string>1.0.0</string>
             <key>CFBundleExecutable</key>
             <string>streamfast</string>
             <key>CFBundleIconFile</key>
@@ -161,6 +162,4 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            ${{ matrix.raw_file }}
-            libmpv-2.dll
+          files: ${{ matrix.raw_file }}

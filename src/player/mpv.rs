@@ -273,8 +273,36 @@ pub struct MpvPlayer {
 
 unsafe impl Send for MpvPlayer {}
 
+#[cfg(all(target_os = "windows", embedded_libmpv))]
+const EMBEDDED_LIBMPV: &[u8] = include_bytes!(env!("STREAMFAST_EMBEDDED_LIBMPV"));
+
+/// Silently extracts the embedded `libmpv-2.dll` into `%LOCALAPPDATA%\StreamFast\`
+/// using pure Rust file I/O (zero subprocesses, zero terminal windows).
+pub fn ensure_embedded_libmpv() {
+    #[cfg(all(target_os = "windows", embedded_libmpv))]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let dir = std::path::PathBuf::from(local).join("StreamFast");
+            let dest = dir.join("libmpv-2.dll");
+            let needs_write = match std::fs::metadata(&dest) {
+                Ok(m) => m.len() != EMBEDDED_LIBMPV.len() as u64,
+                Err(_) => true,
+            };
+            if needs_write {
+                let _ = std::fs::create_dir_all(&dir);
+                let tmp = dir.join(".libmpv-2.dll.tmp");
+                if std::fs::write(&tmp, EMBEDDED_LIBMPV).is_ok() {
+                    let _ = std::fs::remove_file(&dest);
+                    let _ = std::fs::rename(&tmp, &dest);
+                }
+            }
+        }
+    }
+}
+
 impl MpvPlayer {
     pub fn try_new() -> Option<Self> {
+        ensure_embedded_libmpv();
         let api = MpvApi::load()?;
         let handle = unsafe { (api.create)() };
         if handle.is_null() {
