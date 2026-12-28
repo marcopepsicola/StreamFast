@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -6,14 +6,24 @@ use ureq::tls::{TlsConfig, TlsProvider};
 use ureq::Agent;
 
 use crate::types::{
-    AioConfig, AudioCodec, CatalogItem, DynamicRange, ImageRgba, Manifest, Profile, StreamVersion,
-    VideoCodec,
+    AioConfig, AudioCodec, CatalogItem, CatalogRef, DynamicRange, ImageRgba, Manifest, Profile,
+    StreamVersion, VideoCodec,
 };
+
+#[derive(Debug, Clone)]
+struct JellyfinSession {
+    access_token: String,
+    user_id: String,
+    user_name: String,
+    avatar_tag: Option<String>,
+}
 
 #[derive(Debug, Clone)]
 pub struct AioStreamsClient {
     pub config: AioConfig,
     agent: Agent,
+    is_jellyfin: bool,
+    jf_session: Arc<Mutex<Option<JellyfinSession>>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -96,14 +106,101 @@ struct StreamDto {
     url: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct JfAuthResponse {
+    #[serde(rename = "AccessToken")]
+    access_token: String,
+    #[serde(rename = "User")]
+    user: JfUser,
+}
+
+#[derive(Debug, Deserialize)]
+struct JfUser {
+    #[serde(rename = "Id")]
+    id: String,
+    #[serde(rename = "Name")]
+    name: String,
+    #[serde(default, rename = "PrimaryImageTag")]
+    primary_image_tag: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct JfItemsEnvelope {
+    #[serde(default, rename = "Items")]
+    items: Vec<JfItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct JfItem {
+    #[serde(rename = "Id")]
+    id: String,
+    #[serde(rename = "Name")]
+    name: String,
+    #[serde(default, rename = "Type")]
+    item_type: Option<String>,
+    #[serde(default, rename = "CollectionType")]
+    collection_type: Option<String>,
+    #[serde(default, rename = "Overview")]
+    overview: Option<String>,
+    #[serde(default, rename = "ProductionYear")]
+    production_year: Option<u32>,
+    #[serde(default, rename = "CommunityRating")]
+    community_rating: Option<f32>,
+    #[serde(default, rename = "ImageTags")]
+    image_tags: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct JfPlaybackInfoResponse {
+    #[serde(default, rename = "MediaSources")]
+    media_sources: Vec<JfMediaSource>,
+}
+
+#[derive(Debug, Deserialize)]
+struct JfMediaSource {
+    #[serde(default, rename = "Id")]
+    id: Option<String>,
+    #[serde(default, rename = "Name")]
+    name: Option<String>,
+    #[serde(default, rename = "Path")]
+    path: Option<String>,
+    #[serde(default, rename = "DirectStreamUrl")]
+    direct_stream_url: Option<String>,
+    #[serde(default, rename = "Container")]
+    container: Option<String>,
+    #[serde(default, rename = "Size")]
+    size: Option<u64>,
+    #[serde(default, rename = "MediaStreams")]
+    media_streams: Vec<JfMediaStream>,
+}
+
+#[derive(Debug, Deserialize)]
+struct JfMediaStream {
+    #[serde(default, rename = "Type")]
+    stream_type: Option<String>,
+    #[serde(default, rename = "Codec")]
+    codec: Option<String>,
+    #[serde(default, rename = "Height")]
+    height: Option<u32>,
+    #[serde(default, rename = "VideoRange")]
+    video_range: Option<String>,
+    #[serde(default, rename = "VideoRangeType")]
+    video_range_type: Option<String>,
+    #[serde(default, rename = "Title")]
+    title: Option<String>,
+}
+
+const JF_AUTH_HEADER: &str = "MediaBrowser Client=\"StreamFast\", Device=\"Desktop\", DeviceId=\"streamfast-desktop\", Version=\"0.1.0\"";
+
 impl AioStreamsClient {
     pub fn new(mut config: AioConfig) -> Self {
-        config.base_url = normalize_base_url(&config.base_url);
+        let (normalized, is_jellyfin) = normalize_config_url(&mut config);
+        config.base_url = normalized;
         let crypto = Arc::new(rustls_rustcrypto::provider());
         let agent = Agent::config_builder()
-            .timeout_connect(Some(Duration::from_secs(5)))
-            .timeout_recv_response(Some(Duration::from_secs(10)))
-            .timeout_recv_body(Some(Duration::from_secs(10)))
+            .timeout_connect(Some(Duration::from_secs(6)))
+            .timeout_recv_response(Some(Duration::from_secs(12)))
+            .timeout_recv_body(Some(Duration::from_secs(12)))
             .tls_config(
                 TlsConfig::builder()
                     .provider(TlsProvider::Rustls)
@@ -112,10 +209,22 @@ impl AioStreamsClient {
             )
             .build()
             .new_agent();
-        Self { config, agent }
+        Self {
+            config,
+            agent,
+            is_jellyfin,
+            jf_session: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub fn is_jellyfin(&self) -> bool {
+        self.is_jellyfin
     }
 
     pub fn fetch_profiles(&self) -> Result<Vec<Profile>, String> {
+        if self.is_jellyfin {
+            return self.jf_fetch_profiles();
+        }
         let url = format!("{}/api/v1/profiles", self.config.base_url);
         match self.get_bytes(&url, true) {
             Ok(body) => {
@@ -133,6 +242,9 @@ impl AioStreamsClient {
     }
 
     pub fn fetch_manifest(&self) -> Result<Manifest, String> {
+        if self.is_jellyfin {
+            return self.jf_fetch_manifest();
+        }
         let url = format!("{}{}/manifest.json", self.config.base_url, self.stremio_prefix());
         let body = self.get_bytes(&url, false).map_err(HttpError::into_string)?;
         serde_json::from_slice::<Manifest>(&body)
@@ -144,6 +256,9 @@ impl AioStreamsClient {
         media_type: &str,
         catalog_id: &str,
     ) -> Result<Vec<CatalogItem>, String> {
+        if self.is_jellyfin {
+            return self.jf_fetch_catalog(media_type, catalog_id);
+        }
         let url = format!(
             "{}{}/catalog/{}/{}.json",
             self.config.base_url,
@@ -180,6 +295,9 @@ impl AioStreamsClient {
         media_type: &str,
         item_id: &str,
     ) -> Result<Vec<StreamVersion>, String> {
+        if self.is_jellyfin {
+            return self.jf_fetch_streams(item_id);
+        }
         let url = format!(
             "{}{}/stream/{}/{}.json",
             self.config.base_url,
@@ -215,9 +333,14 @@ impl AioStreamsClient {
 
     pub fn fetch_image(&self, url: &str) -> Result<ImageRgba, String> {
         let resolved = self.resolve_url(url);
-        let bytes = self
-            .get_bytes(&resolved, false)
-            .map_err(HttpError::into_string)?;
+        let bytes = if self.is_jellyfin {
+            let token = self.jf_session.lock().unwrap().as_ref().map(|s| s.access_token.clone());
+            self.jf_get_bytes(&resolved, token.as_deref())
+                .map_err(HttpError::into_string)?
+        } else {
+            self.get_bytes(&resolved, false)
+                .map_err(HttpError::into_string)?
+        };
         let img = image::load_from_memory(&bytes)
             .map_err(|e| format!("failed to decode image from {resolved}: {e}"))?;
         let rgba = img.to_rgba8();
@@ -227,6 +350,322 @@ impl AioStreamsClient {
             height,
             pixels: rgba.into_raw(),
         })
+    }
+
+    fn jf_ensure_session(&self) -> Result<JellyfinSession, String> {
+        if let Some(sess) = self.jf_session.lock().unwrap().clone() {
+            return Ok(sess);
+        }
+        let url = format!("{}/Users/AuthenticateByName", self.config.base_url);
+        let payload = serde_json::json!({
+            "Username": self.config.uuid,
+            "Pw": self.config.password,
+        });
+        let body = serde_json::to_vec(&payload).map_err(|e| format!("JSON encode error: {e}"))?;
+        let resp = self
+            .agent
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .header("Authorization", JF_AUTH_HEADER)
+            .header("X-Emby-Authorization", JF_AUTH_HEADER)
+            .send(&body[..])
+            .map_err(|e| match e {
+                ureq::Error::StatusCode(401) => {
+                    "Jellyfin auth 401: controlla UUID e Password".to_string()
+                }
+                ureq::Error::StatusCode(code) => {
+                    format!("Jellyfin auth HTTP error status {code}")
+                }
+                other => format!("Jellyfin auth request failed: {other}"),
+            })?;
+        let bytes = resp
+            .into_body()
+            .read_to_vec()
+            .map_err(|e| format!("failed reading auth response: {e}"))?;
+        let auth: JfAuthResponse = serde_json::from_slice(&bytes)
+            .map_err(|e| format!("failed parsing Jellyfin auth response: {e}"))?;
+        let sess = JellyfinSession {
+            access_token: auth.access_token,
+            user_id: auth.user.id,
+            user_name: auth.user.name,
+            avatar_tag: auth.user.primary_image_tag,
+        };
+        *self.jf_session.lock().unwrap() = Some(sess.clone());
+        Ok(sess)
+    }
+
+    fn jf_get_bytes(&self, url: &str, token: Option<&str>) -> Result<Vec<u8>, HttpError> {
+        let mut req = self
+            .agent
+            .get(url)
+            .header("Authorization", JF_AUTH_HEADER)
+            .header("X-Emby-Authorization", JF_AUTH_HEADER);
+        if let Some(tok) = token {
+            req = req.header("X-Emby-Token", tok);
+        }
+        match req.call() {
+            Ok(resp) => resp
+                .into_body()
+                .read_to_vec()
+                .map_err(|e| HttpError::Other(format!("failed reading response from {url}: {e}"))),
+            Err(ureq::Error::StatusCode(code)) => Err(HttpError::Status(code)),
+            Err(e) => Err(HttpError::Other(format!("HTTP request to {url} failed: {e}"))),
+        }
+    }
+
+    fn jf_fetch_profiles(&self) -> Result<Vec<Profile>, String> {
+        let sess = self.jf_ensure_session()?;
+        let users_url = format!("{}/Users", self.config.base_url);
+        let users = match self.jf_get_bytes(&users_url, Some(&sess.access_token)) {
+            Ok(bytes) => serde_json::from_slice::<Vec<JfUser>>(&bytes).unwrap_or_default(),
+            Err(_) => Vec::new(),
+        };
+        let list = if users.is_empty() {
+            vec![JfUser {
+                id: sess.user_id.clone(),
+                name: sess.user_name.clone(),
+                primary_image_tag: sess.avatar_tag.clone(),
+            }]
+        } else {
+            users
+        };
+        let mut out = Vec::with_capacity(list.len());
+        for u in list {
+            let avatar_url = u.primary_image_tag.as_ref().map(|tag| {
+                format!(
+                    "{}/Users/{}/Images/Primary?tag={}&maxWidth=128&api_key={}",
+                    self.config.base_url,
+                    percent_encode(&u.id),
+                    percent_encode(tag),
+                    percent_encode(&sess.access_token),
+                )
+            });
+            let avatar_rgba = avatar_url
+                .as_deref()
+                .and_then(|url| self.fetch_image(url).ok());
+            out.push(Profile {
+                id: u.id,
+                name: u.name,
+                uuid: self.config.uuid.clone(),
+                password: Some(self.config.password.clone()),
+                avatar_url,
+                avatar_rgba,
+            });
+        }
+        Ok(out)
+    }
+
+    fn jf_fetch_manifest(&self) -> Result<Manifest, String> {
+        let sess = self.jf_ensure_session()?;
+        let url = format!(
+            "{}/Users/{}/Views",
+            self.config.base_url,
+            percent_encode(&sess.user_id)
+        );
+        let body = self
+            .jf_get_bytes(&url, Some(&sess.access_token))
+            .map_err(HttpError::into_string)?;
+        let env: JfItemsEnvelope = serde_json::from_slice(&body)
+            .map_err(|e| format!("failed to parse Jellyfin views: {e}"))?;
+        let catalogs = env
+            .items
+            .into_iter()
+            .map(|it| {
+                let media_type = match it.collection_type.as_deref().unwrap_or("") {
+                    "tvshows" | "series" => "series",
+                    _ => "movie",
+                };
+                CatalogRef {
+                    media_type: media_type.to_string(),
+                    id: it.id,
+                    name: it.name,
+                }
+            })
+            .collect();
+        Ok(Manifest {
+            id: "aiostreams.jellyfin".to_string(),
+            name: "AIOStreams (Jellyfin)".to_string(),
+            version: "1.0.0".to_string(),
+            description: None,
+            logo: None,
+            types: vec!["movie".to_string(), "series".to_string()],
+            catalogs,
+        })
+    }
+
+    fn jf_fetch_catalog(&self, media_type: &str, catalog_id: &str) -> Result<Vec<CatalogItem>, String> {
+        let sess = self.jf_ensure_session()?;
+        let url = format!(
+            "{}/Users/{}/Items?ParentId={}&Recursive=true&IncludeItemTypes=Movie,Series&Fields=Overview,CommunityRating,ProductionYear&Limit=60",
+            self.config.base_url,
+            percent_encode(&sess.user_id),
+            percent_encode(catalog_id),
+        );
+        let body = self
+            .jf_get_bytes(&url, Some(&sess.access_token))
+            .map_err(HttpError::into_string)?;
+        let env: JfItemsEnvelope = serde_json::from_slice(&body)
+            .map_err(|e| format!("failed to parse Jellyfin items: {e}"))?;
+        Ok(env
+            .items
+            .into_iter()
+            .map(|it| {
+                let _ = &it.image_tags;
+                let poster = Some(format!(
+                    "{}/Items/{}/Images/Primary?maxWidth=480&api_key={}",
+                    self.config.base_url,
+                    percent_encode(&it.id),
+                    percent_encode(&sess.access_token),
+                ));
+                let item_media_type = match it.item_type.as_deref() {
+                    Some("Series") => "series".to_string(),
+                    Some("Movie") => "movie".to_string(),
+                    _ => media_type.to_string(),
+                };
+                CatalogItem {
+                    id: it.id,
+                    media_type: item_media_type,
+                    name: it.name,
+                    poster,
+                    poster_shape: Some("poster".to_string()),
+                    description: it.overview,
+                    release_info: it.production_year.map(|y| y.to_string()),
+                    imdb_rating: it.community_rating.map(|r| format!("{r:.1}")),
+                    poster_rgba: None,
+                }
+            })
+            .collect())
+    }
+
+    fn jf_fetch_streams(&self, item_id: &str) -> Result<Vec<StreamVersion>, String> {
+        let sess = self.jf_ensure_session()?;
+        let url = format!(
+            "{}/Items/{}/PlaybackInfo?UserId={}",
+            self.config.base_url,
+            percent_encode(item_id),
+            percent_encode(&sess.user_id),
+        );
+        let resp = self
+            .agent
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .header("Authorization", JF_AUTH_HEADER)
+            .header("X-Emby-Authorization", JF_AUTH_HEADER)
+            .header("X-Emby-Token", &sess.access_token)
+            .send(b"{}" as &[u8])
+            .map_err(|e| match e {
+                ureq::Error::StatusCode(code) => format!("PlaybackInfo HTTP error status {code}"),
+                other => format!("PlaybackInfo request failed: {other}"),
+            })?;
+        let bytes = resp
+            .into_body()
+            .read_to_vec()
+            .map_err(|e| format!("failed reading PlaybackInfo response: {e}"))?;
+        let info: JfPlaybackInfoResponse = serde_json::from_slice(&bytes)
+            .map_err(|e| format!("failed parsing PlaybackInfo JSON: {e}"))?;
+
+        let mut out = Vec::new();
+        for ms in info.media_sources {
+            let ms_id = ms.id.unwrap_or_else(|| item_id.to_string());
+            let raw_url = if let Some(direct) = ms.direct_stream_url.filter(|s| !s.is_empty()) {
+                self.resolve_url(&direct)
+            } else if let Some(path) = ms.path.filter(|p| p.starts_with("http://") || p.starts_with("https://")) {
+                path
+            } else {
+                let container = ms.container.as_deref().unwrap_or("mkv");
+                format!(
+                    "{}/Videos/{}/stream.{}?MediaSourceId={}&Static=true&api_key={}",
+                    self.config.base_url,
+                    percent_encode(item_id),
+                    percent_encode(container),
+                    percent_encode(&ms_id),
+                    percent_encode(&sess.access_token),
+                )
+            };
+            let title = ms.name.unwrap_or_else(|| "Stream".to_string());
+            let mut parsed = parse_stream_metadata(&title, &title, &raw_url);
+            for s in &ms.media_streams {
+                match s.stream_type.as_deref() {
+                    Some("Video") => {
+                        if parsed.resolution.is_none() {
+                            if let Some(h) = s.height {
+                                parsed.resolution = Some(if h >= 1800 {
+                                    "2160p".to_string()
+                                } else if h >= 900 {
+                                    "1080p".to_string()
+                                } else if h >= 600 {
+                                    "720p".to_string()
+                                } else {
+                                    format!("{h}p")
+                                });
+                            }
+                        }
+                        if parsed.video_codec.is_none() {
+                            if let Some(ref c) = s.codec {
+                                parsed.video_codec = match c.to_ascii_lowercase().as_str() {
+                                    "hevc" | "h265" => Some(VideoCodec::Hevc),
+                                    "h264" | "avc" => Some(VideoCodec::H264),
+                                    "av1" => Some(VideoCodec::Av1),
+                                    "vp9" => Some(VideoCodec::Vp9),
+                                    other => Some(VideoCodec::Unknown(other.to_string())),
+                                };
+                            }
+                        }
+                        if parsed.dynamic_range == DynamicRange::Sdr {
+                            let vr = format!(
+                                "{} {}",
+                                s.video_range_type.as_deref().unwrap_or(""),
+                                s.video_range.as_deref().unwrap_or("")
+                            )
+                            .to_ascii_uppercase();
+                            if vr.contains("DOVI") || vr.contains("DOLBY") {
+                                parsed.dynamic_range = DynamicRange::DolbyVision;
+                            } else if vr.contains("HDR10PLUS") || vr.contains("HDR10+") {
+                                parsed.dynamic_range = DynamicRange::Hdr10Plus;
+                            } else if vr.contains("HDR") {
+                                parsed.dynamic_range = DynamicRange::Hdr10;
+                            } else if vr.contains("HLG") {
+                                parsed.dynamic_range = DynamicRange::Hlg;
+                            }
+                        }
+                    }
+                    Some("Audio") => {
+                        if parsed.audio_codec.is_none() {
+                            if let Some(ref c) = s.codec {
+                                parsed.audio_codec = match c.to_ascii_lowercase().as_str() {
+                                    "eac3" | "ec-3" => Some(AudioCodec::Eac3),
+                                    "ac3" => Some(AudioCodec::Ac3),
+                                    "truehd" => Some(AudioCodec::TrueHd),
+                                    "dts" | "dca" => Some(AudioCodec::Dts),
+                                    "opus" => Some(AudioCodec::Opus),
+                                    "flac" => Some(AudioCodec::Flac),
+                                    "aac" => Some(AudioCodec::Aac),
+                                    other => Some(AudioCodec::Unknown(other.to_string())),
+                                };
+                            }
+                        }
+                        if let Some(ref t) = s.title {
+                            if t.to_ascii_uppercase().contains("ATMOS") {
+                                parsed.dolby_atmos = true;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if parsed.size_label.is_none() {
+                if let Some(sz) = ms.size.filter(|&b| b > 0) {
+                    let gb = sz as f64 / (1024.0 * 1024.0 * 1024.0);
+                    parsed.size_label = if gb >= 1.0 {
+                        Some(format!("{gb:.1} GB"))
+                    } else {
+                        Some(format!("{:.0} MB", sz as f64 / (1024.0 * 1024.0)))
+                    };
+                }
+            }
+            out.push(parsed);
+        }
+        Ok(out)
     }
 
     pub fn parse_stream_metadata(name: &str, title: &str, url: &str) -> StreamVersion {
@@ -372,8 +811,28 @@ impl HttpError {
     }
 }
 
-fn normalize_base_url(raw: &str) -> String {
-    raw.trim().trim_end_matches('/').to_string()
+fn normalize_config_url(config: &mut AioConfig) -> (String, bool) {
+    let trimmed = config.base_url.trim().trim_end_matches('/');
+    // Handle pasted full Stremio manifest URL: https://host/stremio/<uuid>/<pass>/manifest.json
+    if let Some(pos) = trimmed.find("/stremio/") {
+        let root = &trimmed[..pos];
+        let rest = &trimmed[pos + "/stremio/".len()..];
+        let parts: Vec<&str> = rest.split('/').collect();
+        if parts.len() >= 2 {
+            if config.uuid.trim().is_empty() {
+                config.uuid = parts[0].to_string();
+            }
+            if config.password.trim().is_empty() {
+                config.password = parts[1].to_string();
+            }
+        }
+        return (root.to_string(), false);
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.ends_with("/jellyfin") {
+        return (trimmed.to_string(), true);
+    }
+    (trimmed.to_string(), false)
 }
 
 fn parse_profiles_json(body: &[u8], config: &AioConfig) -> Result<Vec<Profile>, String> {
