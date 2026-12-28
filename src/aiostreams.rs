@@ -227,7 +227,7 @@ struct JfMediaStream {
     title: Option<String>,
 }
 
-const JF_AUTH_HEADER: &str = "MediaBrowser Client=\"StreamFast\", Device=\"Desktop\", DeviceId=\"streamfast-desktop\", Version=\"0.1.0\"";
+const JF_AUTH_HEADER: &str = "MediaBrowser Client=\"StreamFast\", Device=\"Desktop\", DeviceId=\"streamfast-desktop\", Version=\"0.3.0\"";
 
 impl AioStreamsClient {
     pub fn new(mut config: AioConfig) -> Self {
@@ -286,6 +286,63 @@ impl AioStreamsClient {
         let body = self.get_bytes(&url, false).map_err(HttpError::into_string)?;
         serde_json::from_slice::<Manifest>(&body)
             .map_err(|e| format!("failed to parse manifest JSON: {e}"))
+    }
+
+    pub fn search(&self, query: &str, catalogs: &[CatalogRef]) -> Result<Vec<CatalogItem>, String> {
+        let q = query.trim();
+        if q.is_empty() {
+            return Ok(Vec::new());
+        }
+        if self.is_jellyfin {
+            return self.jf_search(q);
+        }
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut last_err = None;
+        for cat in catalogs.iter().take(6) {
+            let url = format!(
+                "{}{}/catalog/{}/{}/search={}.json",
+                self.config.base_url,
+                self.stremio_prefix(),
+                percent_encode(&cat.media_type),
+                percent_encode(&cat.id),
+                percent_encode(q),
+            );
+            match self.get_bytes(&url, false) {
+                Ok(body) => {
+                    if let Ok(dto) = serde_json::from_slice::<CatalogResponseDto>(&body) {
+                        for m in dto.metas {
+                            if seen.insert(m.id.clone()) {
+                                out.push(CatalogItem {
+                                    id: m.id,
+                                    media_type: m.media_type,
+                                    name: m.name,
+                                    poster: m.poster,
+                                    poster_shape: m.poster_shape,
+                                    description: m.description,
+                                    release_info: m.release_info,
+                                    imdb_rating: m.imdb_rating.and_then(|v| match v {
+                                        serde_json::Value::String(s) => Some(s),
+                                        serde_json::Value::Number(n) => Some(n.to_string()),
+                                        _ => None,
+                                    }),
+                                    poster_rgba: None,
+                                });
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    last_err = Some(e.into_string());
+                }
+            }
+        }
+        if out.is_empty() {
+            if let Some(e) = last_err {
+                return Err(e);
+            }
+        }
+        Ok(out)
     }
 
     pub fn fetch_catalog(
@@ -678,10 +735,69 @@ impl AioStreamsClient {
         })
     }
 
+    fn jf_search(&self, query: &str) -> Result<Vec<CatalogItem>, String> {
+        let sess = self.jf_ensure_session()?;
+        let url = format!(
+            "{}/Users/{}/Items?SearchTerm={}&Recursive=true&IncludeItemTypes=Movie,Series&Fields=Overview,CommunityRating,ProductionYear,ImageTags&Limit=40",
+            self.config.base_url,
+            percent_encode(&sess.user_id),
+            percent_encode(query),
+        );
+        let body = self
+            .jf_get_bytes(&url, Some(&sess.access_token))
+            .map_err(HttpError::into_string)?;
+        let env: JfItemsEnvelope = serde_json::from_slice(&body)
+            .map_err(|e| format!("failed to parse Jellyfin search results: {e}"))?;
+        Ok(env
+            .items
+            .into_iter()
+            .map(|it| self.jf_map_item(it, &sess.access_token, "movie"))
+            .collect())
+    }
+
+    fn jf_map_item(&self, it: JfItem, token: &str, fallback_type: &str) -> CatalogItem {
+        let primary_tag = it
+            .image_tags
+            .as_ref()
+            .and_then(|v| v.get("Primary"))
+            .and_then(|v| v.as_str());
+        let poster = Some(match primary_tag {
+            Some(tag) if !tag.is_empty() => format!(
+                "{}/Items/{}/Images/Primary?tag={}&maxWidth=480&api_key={}",
+                self.config.base_url,
+                percent_encode(&it.id),
+                percent_encode(tag),
+                percent_encode(token),
+            ),
+            _ => format!(
+                "{}/Items/{}/Images/Primary?maxWidth=480&api_key={}",
+                self.config.base_url,
+                percent_encode(&it.id),
+                percent_encode(token),
+            ),
+        });
+        let item_media_type = match it.item_type.as_deref() {
+            Some("Series") => "series".to_string(),
+            Some("Movie") => "movie".to_string(),
+            _ => fallback_type.to_string(),
+        };
+        CatalogItem {
+            id: it.id,
+            media_type: item_media_type,
+            name: it.name,
+            poster,
+            poster_shape: Some("poster".to_string()),
+            description: it.overview,
+            release_info: it.production_year.map(|y| y.to_string()),
+            imdb_rating: it.community_rating.map(|r| format!("{r:.1}")),
+            poster_rgba: None,
+        }
+    }
+
     fn jf_fetch_catalog(&self, media_type: &str, catalog_id: &str) -> Result<Vec<CatalogItem>, String> {
         let sess = self.jf_ensure_session()?;
         let url = format!(
-            "{}/Users/{}/Items?ParentId={}&Recursive=true&IncludeItemTypes=Movie,Series&Fields=Overview,CommunityRating,ProductionYear&Limit=60",
+            "{}/Users/{}/Items?ParentId={}&Recursive=true&IncludeItemTypes=Movie,Series&Fields=Overview,CommunityRating,ProductionYear,ImageTags&Limit=60",
             self.config.base_url,
             percent_encode(&sess.user_id),
             percent_encode(catalog_id),
@@ -694,31 +810,7 @@ impl AioStreamsClient {
         Ok(env
             .items
             .into_iter()
-            .map(|it| {
-                let _ = &it.image_tags;
-                let poster = Some(format!(
-                    "{}/Items/{}/Images/Primary?maxWidth=480&api_key={}",
-                    self.config.base_url,
-                    percent_encode(&it.id),
-                    percent_encode(&sess.access_token),
-                ));
-                let item_media_type = match it.item_type.as_deref() {
-                    Some("Series") => "series".to_string(),
-                    Some("Movie") => "movie".to_string(),
-                    _ => media_type.to_string(),
-                };
-                CatalogItem {
-                    id: it.id,
-                    media_type: item_media_type,
-                    name: it.name,
-                    poster,
-                    poster_shape: Some("poster".to_string()),
-                    description: it.overview,
-                    release_info: it.production_year.map(|y| y.to_string()),
-                    imdb_rating: it.community_rating.map(|r| format!("{r:.1}")),
-                    poster_rgba: None,
-                }
-            })
+            .map(|it| self.jf_map_item(it, &sess.access_token, media_type))
             .collect())
     }
 

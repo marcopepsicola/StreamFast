@@ -1,6 +1,7 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use windows::core::{Interface, IUnknown, IUnknown_Vtbl, BSTR, GUID, HRESULT, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{BOOL, E_NOINTERFACE, HMODULE, RECT, S_OK};
@@ -39,6 +40,31 @@ const MF_MEDIA_ENGINE_EVENT_CANPLAY: u32 = 12;
 const DXGI_FORMAT_B8G8R8A8_UNORM: u32 = 87;
 const D3D_DRIVER_TYPE_HARDWARE: i32 = 1;
 const D3D_FEATURE_LEVEL_11_0: u32 = 0xb000;
+const LOADING_TIMEOUT: Duration = Duration::from_secs(25);
+const IID_ID3D10_MULTITHREAD: GUID = GUID::from_u128(0x9b7e4e00_342c_4106_a19f_4f2704f689f0);
+
+unsafe fn enable_d3d11_multithread(device: &ID3D11Device) {
+    type FnQueryInterface = unsafe extern "system" fn(
+        *mut c_void,
+        *const GUID,
+        *mut *mut c_void,
+    ) -> HRESULT;
+    type FnSetMultithreadProtected = unsafe extern "system" fn(*mut c_void, BOOL) -> BOOL;
+    type FnRelease = unsafe extern "system" fn(*mut c_void) -> u32;
+
+    let raw = device.as_raw();
+    let vtbl = *(raw as *const *const usize);
+    let qi: FnQueryInterface = std::mem::transmute(*vtbl);
+    let mut mt_ptr: *mut c_void = std::ptr::null_mut();
+    if qi(raw, &IID_ID3D10_MULTITHREAD, &mut mt_ptr).is_ok() && !mt_ptr.is_null() {
+        let mt_vtbl = *(mt_ptr as *const *const usize);
+        // IUnknown: 0..2, Enter: 3, Leave: 4, SetMultithreadProtected: 5
+        let set_mt: FnSetMultithreadProtected = std::mem::transmute(*mt_vtbl.add(5));
+        let release: FnRelease = std::mem::transmute(*mt_vtbl.add(2));
+        let _ = set_mt(mt_ptr, BOOL(1));
+        let _ = release(mt_ptr);
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -370,6 +396,7 @@ pub struct WindowsPlayer {
     opened: bool,
     pending_play: bool,
     user_paused: bool,
+    loading_started_at: Option<Instant>,
     tracks: MediaTrackInfo,
 }
 
@@ -392,6 +419,7 @@ impl WindowsPlayer {
             opened: false,
             pending_play: false,
             user_paused: false,
+            loading_started_at: None,
             tracks: MediaTrackInfo::default(),
         }
     }
@@ -538,6 +566,9 @@ impl MediaPlayer for WindowsPlayer {
                 &mut ctx,
             );
             hr.ok().map_err(|e| format!("D3D11CreateDevice: {e}"))?;
+            if let Some(ref d) = dev {
+                enable_d3d11_multithread(d);
+            }
 
             let mut reset_token = 0u32;
             let mut dxgi_mgr = None;
@@ -577,12 +608,14 @@ impl MediaPlayer for WindowsPlayer {
                 let _ = engine.Shutdown();
                 return Err(format!("IMFMediaEngine::SetSource: {e}"));
             }
+            let _ = engine.Load();
 
             self.d3d_device = dev;
             self.d3d_ctx = ctx;
             self._dxgi_mgr = dxgi_mgr;
             self.engine = Some(engine);
             self.opened = true;
+            self.loading_started_at = Some(Instant::now());
             self.tracks = MediaTrackInfo::default();
         }
         Ok(())
@@ -635,6 +668,7 @@ impl MediaPlayer for WindowsPlayer {
         self.opened = false;
         self.pending_play = false;
         self.user_paused = false;
+        self.loading_started_at = None;
     }
 
     fn status(&mut self) -> PlayerStatus {
@@ -653,8 +687,14 @@ impl MediaPlayer for WindowsPlayer {
             if let Ok(err) = engine.GetError() {
                 let code = err.GetErrorCode();
                 if code != 0 {
+                    let ext = err.GetExtendedErrorCode();
+                    let msg = if let Err(e) = ext {
+                        format!("{} [0x{:08X}]", describe_mf_error(code as u32), e.code().0 as u32)
+                    } else {
+                        describe_mf_error(code as u32)
+                    };
                     return PlayerStatus {
-                        state: PlaybackState::Error(describe_mf_error(code as u32)),
+                        state: PlaybackState::Error(msg),
                         tracks: self.tracks.clone(),
                         ..Default::default()
                     };
@@ -670,6 +710,20 @@ impl MediaPlayer for WindowsPlayer {
                 0.0
             };
             let ended = self.notify_state.ended.load(Ordering::Acquire) || engine.IsEnded().as_bool();
+
+            if ready > 0 || self.notify_state.can_play.load(Ordering::Acquire) {
+                self.loading_started_at = None;
+            } else if let Some(started) = self.loading_started_at {
+                if started.elapsed() > LOADING_TIMEOUT {
+                    return PlayerStatus {
+                        state: PlaybackState::Error(
+                            "Timeout caricamento stream: MediaFoundation non riesce ad aprire questo formato (es. Remux MKV / Dolby Vision / TrueHD). Prova una versione 1080p H.264/MP4.".to_string(),
+                        ),
+                        tracks: self.tracks.clone(),
+                        ..Default::default()
+                    };
+                }
+            }
 
             let state = if ready == 0 && !self.notify_state.can_play.load(Ordering::Acquire) {
                 PlaybackState::Loading
@@ -745,11 +799,11 @@ impl MediaPlayer for WindowsPlayer {
             for y in 0..h as usize {
                 let src_row = std::slice::from_raw_parts(src_base.add(y * row_pitch), row_bytes);
                 let dst_row = &mut rgba[y * row_bytes..(y + 1) * row_bytes];
-                for x in 0..w as usize {
-                    dst_row[x * 4] = src_row[x * 4 + 2];
-                    dst_row[x * 4 + 1] = src_row[x * 4 + 1];
-                    dst_row[x * 4 + 2] = src_row[x * 4];
-                    dst_row[x * 4 + 3] = src_row[x * 4 + 3];
+                for (dst, src) in dst_row.chunks_exact_mut(4).zip(src_row.chunks_exact(4)) {
+                    dst[0] = src[2];
+                    dst[1] = src[1];
+                    dst[2] = src[0];
+                    dst[3] = 255;
                 }
             }
             ctx.Unmap(st, 0);
