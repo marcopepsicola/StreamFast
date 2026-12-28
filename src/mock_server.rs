@@ -109,6 +109,8 @@ impl MockAioStreamsServer {
             uuid: PRIMARY_UUID.to_string(),
             password: PRIMARY_PASS.to_string(),
             active_profile_id: Some("profile-1".to_string()),
+            default_audio_lang: None,
+            default_sub_lang: None,
         }
     }
 }

@@ -104,6 +104,8 @@ fn returns_401_on_invalid_credentials() {
         uuid: "wrong-uuid".to_string(),
         password: "wrong-password".to_string(),
         active_profile_id: None,
+        default_audio_lang: None,
+        default_sub_lang: None,
     };
     let client = AioStreamsClient::new(bad_cfg);
 
@@ -239,6 +241,8 @@ fn profiles_404_falls_back_to_user_and_manifest() {
         uuid: "u1".to_string(),
         password: "p1".to_string(),
         active_profile_id: None,
+        default_audio_lang: None,
+        default_sub_lang: None,
     });
     let profiles = client.fetch_profiles().expect("fallback profile");
     assert_eq!(profiles.len(), 1);

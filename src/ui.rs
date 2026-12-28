@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use eframe::egui::scroll_area::ScrollBarVisibility;
 use eframe::egui::{
     self, Align, Color32, ColorImage, CursorIcon, FontId, Layout, Margin, Mesh, Pos2, Rect,
     RichText, Rounding, Stroke, TextureHandle, TextureOptions, Vec2,
@@ -30,6 +31,11 @@ const TEXT_PRIMARY: Color32 = Color32::from_rgb(244, 245, 248);
 const TEXT_MUTED: Color32 = Color32::from_rgb(156, 163, 176);
 const PLACEHOLDER_COLOR: Color32 = Color32::from_rgb(102, 110, 124);
 
+const POSTER_W: f32 = 212.0;
+const POSTER_H: f32 = 312.0;
+const HERO_H: f32 = 460.0;
+const SCRIM_COLOR: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 138);
+
 const PUBLIC_INSTANCES: &[(&str, &str)] = &[
     ("Personalizzato...", ""),
     (
@@ -53,6 +59,9 @@ const PUBLIC_INSTANCES: &[(&str, &str)] = &[
     ),
 ];
 
+const AUDIO_LANG_OPTIONS: &[&str] = &["Default", "IT", "EN", "ES", "FR", "DE", "JA"];
+const SUB_LANG_OPTIONS: &[&str] = &["Nessuno", "IT", "EN", "ES", "FR", "DE", "JA"];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppMode {
     Normal,
@@ -72,7 +81,6 @@ enum View {
     Login,
     Profiles,
     Browse,
-    Detail(String),
     Player,
 }
 
@@ -90,12 +98,21 @@ enum WorkerMsg {
         catalog_id: String,
         res: Result<Vec<CatalogItem>, String>,
     },
+    ResumeLoaded {
+        gen: u64,
+        res: Result<Vec<CatalogItem>, String>,
+    },
     SearchLoaded {
         gen: u64,
         query: String,
         res: Result<Vec<CatalogItem>, String>,
     },
     PosterLoaded {
+        gen: u64,
+        item_id: String,
+        image: ImageRgba,
+    },
+    BackdropLoaded {
         gen: u64,
         item_id: String,
         image: ImageRgba,
@@ -150,8 +167,16 @@ pub struct StreamFastApp {
 
     // Overlays
     show_profile_menu: bool,
+    show_settings_modal: bool,
+    show_detail_modal: bool,
     show_versions_modal: bool,
     versions_modal_title: String,
+    versions_modal_year: String,
+    versions_filter: String,
+
+    // User preferences (persisted in config.json)
+    default_audio_lang: String,
+    default_sub_lang: String,
 
     // Auth / instance state
     selected_instance_idx: usize,
@@ -175,10 +200,14 @@ pub struct StreamFastApp {
     profiles: Vec<Profile>,
     profile_textures: HashMap<String, TextureHandle>,
     manifest: Option<Manifest>,
+    resume_items: Vec<CatalogItem>,
     catalog_rows: HashMap<String, Vec<CatalogItem>>,
+    row_scroll_offsets: HashMap<String, f32>,
     items_by_id: HashMap<String, CatalogItem>,
     poster_textures: HashMap<String, TextureHandle>,
     posters_requested: HashSet<String>,
+    backdrop_textures: HashMap<String, TextureHandle>,
+    backdrops_requested: HashSet<String>,
 
     // Series seasons & episodes state
     seasons: Vec<Season>,
@@ -205,6 +234,7 @@ pub struct StreamFastApp {
     seek_drag_secs: Option<f64>,
     selected_audio: String,
     selected_sub: String,
+    applied_default_tracks: bool,
 
     tx: Sender<WorkerMsg>,
     rx: Receiver<WorkerMsg>,
@@ -239,18 +269,25 @@ impl StreamFastApp {
     ) -> Self {
         let mut selected_instance_idx = 0usize;
         let mut auto_login_pending = false;
+        let mut default_audio_lang = "IT".to_string();
+        let mut default_sub_lang = "Nessuno".to_string();
 
         let (base_url, uuid, password, active_profile_id) = if let Some(ref srv) = mock_server {
             let cfg = srv.default_config();
             (cfg.base_url, cfg.uuid, cfg.password, cfg.active_profile_id)
         } else if mode == AppMode::Normal {
             if let Some(saved) = config::load_config() {
-                if let Some((idx, _)) = PUBLIC_INSTANCES
-                    .iter()
-                    .enumerate()
-                    .find(|(_, (_, url))| !url.is_empty() && url.eq_ignore_ascii_case(saved.base_url.trim().trim_end_matches('/')))
-                {
+                if let Some((idx, _)) = PUBLIC_INSTANCES.iter().enumerate().find(|(_, (_, url))| {
+                    !url.is_empty()
+                        && url.eq_ignore_ascii_case(saved.base_url.trim().trim_end_matches('/'))
+                }) {
                     selected_instance_idx = idx;
+                }
+                if let Some(a) = saved.default_audio_lang {
+                    default_audio_lang = a;
+                }
+                if let Some(s) = saved.default_sub_lang {
+                    default_sub_lang = s;
                 }
                 auto_login_pending = true;
                 (saved.base_url, saved.uuid, saved.password, saved.active_profile_id)
@@ -270,8 +307,11 @@ impl StreamFastApp {
             outcome,
         });
 
+        // Show Profiles immediately on restart when credentials are already saved!
         let initial_view = if matches!(mode, AppMode::MockDemo | AppMode::SmokeTest) {
             View::Browse
+        } else if auto_login_pending {
+            View::Profiles
         } else {
             View::Login
         };
@@ -290,8 +330,14 @@ impl StreamFastApp {
             search_error: None,
             search_gen: 0,
             show_profile_menu: false,
+            show_settings_modal: false,
+            show_detail_modal: false,
             show_versions_modal: false,
             versions_modal_title: String::new(),
+            versions_modal_year: String::new(),
+            versions_filter: String::new(),
+            default_audio_lang: default_audio_lang.clone(),
+            default_sub_lang: default_sub_lang.clone(),
             selected_instance_idx,
             base_url,
             uuid,
@@ -310,10 +356,14 @@ impl StreamFastApp {
             profiles: Vec::new(),
             profile_textures: HashMap::new(),
             manifest: None,
+            resume_items: Vec::new(),
             catalog_rows: HashMap::new(),
+            row_scroll_offsets: HashMap::new(),
             items_by_id: HashMap::new(),
             poster_textures: HashMap::new(),
             posters_requested: HashSet::new(),
+            backdrop_textures: HashMap::new(),
+            backdrops_requested: HashSet::new(),
             seasons: Vec::new(),
             seasons_series_id: None,
             selected_season_idx: 0,
@@ -334,8 +384,9 @@ impl StreamFastApp {
             video_frames_received: 0,
             player_error: None,
             seek_drag_secs: None,
-            selected_audio: "Default".to_string(),
-            selected_sub: "Off".to_string(),
+            selected_audio: default_audio_lang,
+            selected_sub: default_sub_lang,
+            applied_default_tracks: false,
             tx,
             rx,
             generation: 0,
@@ -391,6 +442,14 @@ impl StreamFastApp {
             uuid: self.uuid.trim().to_string(),
             password: self.password.clone(),
             active_profile_id: self.active_profile_id.clone(),
+            default_audio_lang: Some(self.default_audio_lang.clone()),
+            default_sub_lang: Some(self.default_sub_lang.clone()),
+        }
+    }
+
+    fn save_preferences(&self) {
+        if self.mode == AppMode::Normal && !self.base_url.trim().is_empty() {
+            let _ = config::save_config(&self.current_config());
         }
     }
 
@@ -442,6 +501,7 @@ impl StreamFastApp {
         let cfg = self.current_config();
         if cfg.base_url.is_empty() {
             self.error_text = Some("Inserisci o scegli l'URL dell'istanza AIOStreams.".to_string());
+            self.view = View::Login;
             return;
         }
         self.generation += 1;
@@ -452,10 +512,13 @@ impl StreamFastApp {
         self.profiles.clear();
         self.profile_textures.clear();
         self.manifest = None;
+        self.resume_items.clear();
         self.catalog_rows.clear();
         self.items_by_id.clear();
         self.poster_textures.clear();
         self.posters_requested.clear();
+        self.backdrop_textures.clear();
+        self.backdrops_requested.clear();
         self.search_results.clear();
         self.search_submitted.clear();
         self.search_error = None;
@@ -463,8 +526,10 @@ impl StreamFastApp {
         self.clear_series_state();
         self.selected_item_id = None;
         self.streams.clear();
+        self.show_detail_modal = false;
         self.show_versions_modal = false;
 
+        let active_pid = cfg.active_profile_id.clone();
         let client = Arc::new(AioStreamsClient::new(cfg));
         self.client = Some(Arc::clone(&client));
         let tx = self.tx.clone();
@@ -490,6 +555,18 @@ impl StreamFastApp {
             });
             ctx.request_repaint();
 
+            // Fetch Continue Watching row in parallel
+            {
+                let c = Arc::clone(&client);
+                let tx_r = tx.clone();
+                let ctx_r = ctx.clone();
+                thread::spawn(move || {
+                    let res = c.fetch_continue_watching(active_pid.as_deref());
+                    let _ = tx_r.send(WorkerMsg::ResumeLoaded { gen, res });
+                    ctx_r.request_repaint();
+                });
+            }
+
             for cat in catalogs.into_iter().take(10) {
                 let c = Arc::clone(&client);
                 let tx_c = tx.clone();
@@ -504,6 +581,22 @@ impl StreamFastApp {
                     ctx_c.request_repaint();
                 });
             }
+        });
+    }
+
+    fn load_continue_watching(&mut self, ctx: &egui::Context) {
+        let Some(ref client) = self.client else {
+            return;
+        };
+        let gen = self.generation;
+        let client = Arc::clone(client);
+        let pid = self.active_profile_id.clone();
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let res = client.fetch_continue_watching(pid.as_deref());
+            let _ = tx.send(WorkerMsg::ResumeLoaded { gen, res });
+            ctx.request_repaint();
         });
     }
 
@@ -531,6 +624,8 @@ impl StreamFastApp {
         self.search_loading = true;
         self.search_error = None;
         self.search_results.clear();
+        self.show_detail_modal = false;
+        self.show_versions_modal = false;
         if self.view != View::Browse {
             self.view = View::Browse;
         }
@@ -563,13 +658,14 @@ impl StreamFastApp {
 
     fn open_detail(&mut self, item_id: String, ctx: &egui::Context) {
         self.selected_item_id = Some(item_id.clone());
+        self.show_detail_modal = true;
         self.show_versions_modal = false;
         self.streams.clear();
         self.active_stream_idx = None;
         self.clear_series_state();
-        self.view = View::Detail(item_id.clone());
 
         if let Some(item) = self.items_by_id.get(&item_id).cloned() {
+            self.load_backdrop(&item, ctx);
             if is_series(&item.media_type) {
                 self.load_seasons(&item.id, ctx);
             }
@@ -608,7 +704,6 @@ impl StreamFastApp {
         self.selected_episode_id = None;
         self.selected_episode_label = None;
         self.streams.clear();
-        self.show_versions_modal = false;
 
         let gen = self.generation;
         let client = Arc::clone(client);
@@ -642,26 +737,7 @@ impl StreamFastApp {
                 }
             })
             .collect();
-        if jobs.is_empty() {
-            return;
-        }
-        let gen = self.generation;
-        let client = Arc::clone(client);
-        let tx = self.tx.clone();
-        let ctx = ctx.clone();
-
-        thread::spawn(move || {
-            for (ep_id, url) in jobs {
-                if let Ok(image) = client.fetch_image(&url) {
-                    let _ = tx.send(WorkerMsg::EpisodeThumbLoaded {
-                        gen,
-                        episode_id: ep_id,
-                        image,
-                    });
-                    ctx.request_repaint();
-                }
-            }
-        });
+        spawn_parallel_image_jobs(jobs, Arc::clone(client), self.tx.clone(), ctx.clone(), self.generation, false);
     }
 
     fn reload_for_profile(&mut self, profile: Profile, ctx: &egui::Context) {
@@ -674,10 +750,10 @@ impl StreamFastApp {
         }
         self.profile_picked = true;
         self.show_profile_menu = false;
-        if self.mode == AppMode::Normal {
-            let _ = config::save_config(&self.current_config());
-        }
+        self.save_preferences();
         if self.manifest.is_some() {
+            self.resume_items.clear();
+            self.load_continue_watching(ctx);
             self.view = View::Browse;
         } else {
             self.connect(ctx);
@@ -699,29 +775,44 @@ impl StreamFastApp {
                 }
             })
             .collect();
-        if jobs.is_empty() {
+        spawn_parallel_image_jobs(jobs, Arc::clone(client), self.tx.clone(), ctx.clone(), self.generation, true);
+    }
+
+    fn load_backdrop(&mut self, item: &CatalogItem, ctx: &egui::Context) {
+        let Some(ref client) = self.client else {
+            return;
+        };
+        let Some(url) = item.backdrop.as_ref().cloned() else {
+            return;
+        };
+        if !self.backdrops_requested.insert(item.id.clone()) {
             return;
         }
         let gen = self.generation;
         let client = Arc::clone(client);
+        let item_id = item.id.clone();
         let tx = self.tx.clone();
         let ctx = ctx.clone();
-
         thread::spawn(move || {
-            for (item_id, url) in jobs {
-                if let Ok(image) = client.fetch_image(&url) {
-                    let _ = tx.send(WorkerMsg::PosterLoaded {
-                        gen,
-                        item_id,
-                        image,
-                    });
-                    ctx.request_repaint();
-                }
+            if let Ok(image) = client.fetch_image(&url) {
+                let _ = tx.send(WorkerMsg::BackdropLoaded {
+                    gen,
+                    item_id,
+                    image,
+                });
+                ctx.request_repaint();
             }
         });
     }
 
-    fn load_streams(&mut self, media_type: &str, item_id: &str, label: &str, ctx: &egui::Context) {
+    fn load_streams(
+        &mut self,
+        media_type: &str,
+        item_id: &str,
+        label: &str,
+        year: &str,
+        ctx: &egui::Context,
+    ) {
         let Some(ref client) = self.client else {
             return;
         };
@@ -729,6 +820,8 @@ impl StreamFastApp {
         self.streams_loading = true;
         self.show_versions_modal = true;
         self.versions_modal_title = label.to_string();
+        self.versions_modal_year = year.to_string();
+        self.versions_filter.clear();
         self.status_text = format!("Caricamento versioni: {label}...");
 
         let gen = self.generation;
@@ -755,6 +848,8 @@ impl StreamFastApp {
         self.video_texture = None;
         self.seek_drag_secs = None;
         self.show_versions_modal = false;
+        self.show_detail_modal = false;
+        self.applied_default_tracks = false;
         self.active_stream_idx = idx;
         self.active_stream_url = Some(stream.url.clone());
         let raw_title = if stream.title.is_empty() {
@@ -763,15 +858,9 @@ impl StreamFastApp {
             stream.title.clone()
         };
         self.active_stream_title = Some(clean_display_text(&raw_title));
+        self.selected_audio = self.default_audio_lang.clone();
+        self.selected_sub = self.default_sub_lang.clone();
         self.view = View::Player;
-
-        let langs = detect_languages(&raw_title);
-        self.selected_audio = langs.first().cloned().unwrap_or_else(|| "Default".to_string());
-        self.selected_sub = if raw_title.to_ascii_uppercase().contains("SUB") {
-            "IT".to_string()
-        } else {
-            "Off".to_string()
-        };
 
         if let Err(e) = self.player.open(&stream.url) {
             self.player_error = Some(e.clone());
@@ -781,6 +870,36 @@ impl StreamFastApp {
         if let Err(e) = self.player.play() {
             self.player_error = Some(e.clone());
             self.status_text = format!("Errore riproduzione: {e}");
+        }
+    }
+
+    fn try_apply_default_tracks(&mut self) {
+        if self.applied_default_tracks {
+            return;
+        }
+        let audio_tracks = self.player.audio_tracks();
+        let sub_tracks = self.player.sub_tracks();
+        if audio_tracks.is_empty() && sub_tracks.is_empty() {
+            return;
+        }
+        self.applied_default_tracks = true;
+
+        if self.default_audio_lang != "Default" {
+            let target = self.default_audio_lang.to_ascii_uppercase();
+            if let Some(t) = audio_tracks.iter().find(|t| t.label.to_ascii_uppercase().contains(&target)) {
+                self.player.set_audio_track(t.id);
+                self.selected_audio = t.label.clone();
+            }
+        }
+        if self.default_sub_lang == "Nessuno" {
+            self.player.set_sub_track(0);
+            self.selected_sub = "Nessuno".to_string();
+        } else {
+            let target = self.default_sub_lang.to_ascii_uppercase();
+            if let Some(t) = sub_tracks.iter().find(|t| t.label.to_ascii_uppercase().contains(&target)) {
+                self.player.set_sub_track(t.id);
+                self.selected_sub = t.label.clone();
+            }
         }
     }
 
@@ -820,6 +939,7 @@ impl StreamFastApp {
                     Err(e) => {
                         self.error_text = Some(e.clone());
                         self.is_loading = false;
+                        self.view = View::Login;
                         self.fail_smoke(format!("Profiles error: {e}"), ctx);
                     }
                 },
@@ -827,17 +947,13 @@ impl StreamFastApp {
                     Ok(manifest) => {
                         self.error_text = None;
                         self.status_text = format!("{} cataloghi", manifest.catalogs.len());
-                        if self.mode == AppMode::Normal {
-                            let _ = config::save_config(&self.current_config());
-                        }
+                        self.save_preferences();
                         let empty = manifest.catalogs.is_empty();
                         self.manifest = Some(manifest);
                         if self.mode == AppMode::SmokeTest || self.profile_picked {
                             self.view = View::Browse;
                         } else if !self.profiles.is_empty() {
                             self.view = View::Profiles;
-                        } else {
-                            self.view = View::Browse;
                         }
                         if empty {
                             self.is_loading = false;
@@ -851,6 +967,15 @@ impl StreamFastApp {
                         self.fail_smoke(format!("Manifest error: {e}"), ctx);
                     }
                 },
+                WorkerMsg::ResumeLoaded { gen, res } if gen == self.generation => {
+                    if let Ok(items) = res {
+                        for it in &items {
+                            self.items_by_id.insert(it.id.clone(), it.clone());
+                        }
+                        self.load_posters(&items, ctx);
+                        self.resume_items = items;
+                    }
+                }
                 WorkerMsg::CatalogLoaded {
                     gen,
                     catalog_id,
@@ -859,6 +984,9 @@ impl StreamFastApp {
                     self.is_loading = false;
                     match res {
                         Ok(items) => {
+                            if let Some(first) = items.first().cloned() {
+                                self.load_backdrop(&first, ctx);
+                            }
                             for it in &items {
                                 self.items_by_id.insert(it.id.clone(), it.clone());
                             }
@@ -894,6 +1022,14 @@ impl StreamFastApp {
                 } if gen == self.generation => {
                     let tex = texture_from_rgba(ctx, &format!("poster_{item_id}"), &image);
                     self.poster_textures.insert(item_id, tex);
+                }
+                WorkerMsg::BackdropLoaded {
+                    gen,
+                    item_id,
+                    image,
+                } if gen == self.generation => {
+                    let tex = texture_from_rgba(ctx, &format!("bd_{item_id}"), &image);
+                    self.backdrop_textures.insert(item_id, tex);
                 }
                 WorkerMsg::SeasonsLoaded {
                     gen,
@@ -979,6 +1115,9 @@ impl StreamFastApp {
             }
         }
         let status = self.player.status();
+        if status.state == PlaybackState::Playing {
+            self.try_apply_default_tracks();
+        }
         if matches!(status.state, PlaybackState::Loading | PlaybackState::Playing) {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
@@ -1034,7 +1173,8 @@ impl StreamFastApp {
         if !smoke.triggered_streams {
             if let Some(first_item) = self.items_by_id.values().next().cloned() {
                 smoke.triggered_streams = true;
-                self.load_streams(&first_item.media_type, &first_item.id, &first_item.name, ctx);
+                let yr = first_item.release_info.as_deref().unwrap_or("");
+                self.load_streams(&first_item.media_type, &first_item.id, &first_item.name, yr, ctx);
                 return;
             }
         }
@@ -1117,6 +1257,8 @@ impl StreamFastApp {
                     if logo_resp.clicked() && self.manifest.is_some() {
                         self.search_query.clear();
                         self.search_submitted.clear();
+                        self.show_detail_modal = false;
+                        self.show_versions_modal = false;
                         self.view = View::Browse;
                         self.nav = NavFilter::Home;
                     }
@@ -1157,6 +1299,7 @@ impl StreamFastApp {
                                 self.search_query.clear();
                                 self.search_submitted.clear();
                                 self.search_results.clear();
+                                self.show_detail_modal = false;
                                 self.view = View::Browse;
                             }
                             ui.add_space(4.0);
@@ -1204,6 +1347,26 @@ impl StreamFastApp {
                             self.view = View::Login;
                         }
 
+                        if self.view != View::Login {
+                            ui.add_space(10.0);
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Impostazioni")
+                                            .size(13.0)
+                                            .color(TEXT_MUTED),
+                                    )
+                                    .fill(Color32::TRANSPARENT)
+                                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                    .rounding(Rounding::ZERO),
+                                )
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                self.show_settings_modal = true;
+                            }
+                        }
+
                         if let Some(ref upd) = self.available_update {
                             ui.add_space(10.0);
                             if self.update_in_progress {
@@ -1237,7 +1400,7 @@ impl StreamFastApp {
                             ui.add_space(12.0);
                             let resp = ui.add(
                                 egui::TextEdit::singleline(&mut self.search_query)
-                                    .desired_width(200.0)
+                                    .desired_width(210.0)
                                     .hint_text(
                                         RichText::new("Cerca film o serie...")
                                             .color(PLACEHOLDER_COLOR),
@@ -1252,9 +1415,7 @@ impl StreamFastApp {
                                     self.search_loading = false;
                                 }
                             }
-                            if resp.lost_focus()
-                                && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                            {
+                            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                                 submit_search = true;
                             }
                         }
@@ -1302,17 +1463,18 @@ impl StreamFastApp {
             self.search_last_change = None;
             self.trigger_search(ctx);
         } else if let Some(changed_at) = self.search_last_change {
-            if changed_at.elapsed() >= Duration::from_millis(380) {
+            if changed_at.elapsed() >= Duration::from_millis(320) {
                 self.search_last_change = None;
                 self.trigger_search(ctx);
             } else {
-                ctx.request_repaint_after(Duration::from_millis(100));
+                ctx.request_repaint_after(Duration::from_millis(90));
             }
         }
 
         if self.show_profile_menu {
             let mut chosen: Option<Profile> = None;
             let mut open_profiles = false;
+            let mut open_settings = false;
             let mut logout = false;
             egui::Window::new("Profilo")
                 .title_bar(false)
@@ -1326,7 +1488,7 @@ impl StreamFastApp {
                         .inner_margin(Margin::same(10.0)),
                 )
                 .show(ctx, |ui| {
-                    ui.set_min_width(180.0);
+                    ui.set_min_width(190.0);
                     for p in &self.profiles {
                         let selected = self.active_profile_id.as_deref() == Some(p.id.as_str());
                         ui.horizontal(|ui| {
@@ -1358,6 +1520,13 @@ impl StreamFastApp {
                         open_profiles = true;
                     }
                     if ui
+                        .button("Impostazioni")
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        open_settings = true;
+                    }
+                    if ui
                         .button("Disconnetti / Cambia istanza")
                         .on_hover_cursor(CursorIcon::PointingHand)
                         .clicked()
@@ -1372,6 +1541,10 @@ impl StreamFastApp {
                 self.show_profile_menu = false;
                 self.view = View::Profiles;
             }
+            if open_settings {
+                self.show_profile_menu = false;
+                self.show_settings_modal = true;
+            }
             if logout {
                 self.show_profile_menu = false;
                 self.profile_picked = false;
@@ -1383,36 +1556,182 @@ impl StreamFastApp {
         }
     }
 
+    fn render_settings_modal(&mut self, ctx: &egui::Context) {
+        if !self.show_settings_modal {
+            return;
+        }
+        let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut changed = false;
+        let screen = ctx.screen_rect();
+
+        egui::Area::new(egui::Id::new("settings_backdrop"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+                ui.painter().rect_filled(rect, Rounding::ZERO, SCRIM_COLOR);
+                if resp.clicked() {
+                    close = true;
+                }
+            });
+
+        egui::Area::new(egui::Id::new("settings_box"))
+            .order(egui::Order::Tooltip)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(BG_SURFACE)
+                    .rounding(Rounding::ZERO)
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(80, 88, 104)))
+                    .inner_margin(Margin::same(24.0))
+                    .show(ui, |ui| {
+                        ui.set_width(420.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Impostazioni")
+                                    .size(20.0)
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .add(
+                                        egui::Button::new(RichText::new(" X ").strong())
+                                            .fill(BG_CARD)
+                                            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                            .rounding(Rounding::ZERO),
+                                    )
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    close = true;
+                                }
+                            });
+                        });
+                        ui.add_space(12.0);
+                        ui.separator();
+                        ui.add_space(16.0);
+
+                        ui.label(
+                            RichText::new("Lingua audio predefinita")
+                                .size(13.0)
+                                .color(TEXT_MUTED),
+                        );
+                        ui.add_space(6.0);
+                        egui::ComboBox::from_id_salt("pref_audio_lang")
+                            .width(ui.available_width())
+                            .selected_text(&self.default_audio_lang)
+                            .show_ui(ui, |ui| {
+                                for lang in AUDIO_LANG_OPTIONS {
+                                    if ui
+                                        .selectable_value(
+                                            &mut self.default_audio_lang,
+                                            (*lang).to_string(),
+                                            *lang,
+                                        )
+                                        .on_hover_cursor(CursorIcon::PointingHand)
+                                        .clicked()
+                                    {
+                                        changed = true;
+                                    }
+                                }
+                            });
+
+                        ui.add_space(16.0);
+                        ui.label(
+                            RichText::new("Lingua sottotitoli predefinita")
+                                .size(13.0)
+                                .color(TEXT_MUTED),
+                        );
+                        ui.add_space(6.0);
+                        egui::ComboBox::from_id_salt("pref_sub_lang")
+                            .width(ui.available_width())
+                            .selected_text(&self.default_sub_lang)
+                            .show_ui(ui, |ui| {
+                                for lang in SUB_LANG_OPTIONS {
+                                    if ui
+                                        .selectable_value(
+                                            &mut self.default_sub_lang,
+                                            (*lang).to_string(),
+                                            *lang,
+                                        )
+                                        .on_hover_cursor(CursorIcon::PointingHand)
+                                        .clicked()
+                                    {
+                                        changed = true;
+                                    }
+                                }
+                            });
+
+                        ui.add_space(20.0);
+                        let backend_name = self.player.capabilities().backend_name;
+                        ui.label(
+                            RichText::new(format!(
+                                "Motore video attivo: {backend_name}   |   StreamFast v{}",
+                                updater::CURRENT_VERSION
+                            ))
+                            .size(12.0)
+                            .color(PLACEHOLDER_COLOR),
+                        );
+                    });
+            });
+
+        if changed {
+            self.save_preferences();
+        }
+        if close {
+            self.show_settings_modal = false;
+        }
+    }
+
     fn render_profiles(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mut chosen: Option<Profile> = None;
         let avail_w = ui.available_width().max(320.0);
         let avail_h = ui.available_height().max(260.0);
-        let count = self.profiles.len().max(1);
 
-        let gap = 22.0_f32;
-        let max_tile = 136.0_f32;
-        let min_tile = 84.0_f32;
+        if self.profiles.is_empty() {
+            ui.vertical_centered(|ui| {
+                ui.add_space((avail_h * 0.36).max(60.0));
+                ui.label(
+                    RichText::new("Chi sta guardando?")
+                        .size(32.0)
+                        .strong()
+                        .color(Color32::WHITE),
+                );
+                ui.add_space(18.0);
+                ui.spinner();
+                ui.add_space(8.0);
+                ui.label(RichText::new("Caricamento profili...").color(TEXT_MUTED));
+            });
+            return;
+        }
+
+        let count = self.profiles.len();
+        let gap = 24.0_f32;
+        let max_tile = 148.0_f32;
+        let min_tile = 88.0_f32;
         let ideal_cols = ((avail_w - 64.0) / (max_tile + gap)).floor().max(1.0) as usize;
         let cols = count.min(ideal_cols).max(1);
         let tile_size = (((avail_w - 64.0) - (cols.saturating_sub(1) as f32 * gap)) / cols as f32)
             .clamp(min_tile, max_tile);
 
         let rows = count.div_ceil(cols);
-        let grid_h = rows as f32 * (tile_size + 38.0) + rows.saturating_sub(1) as f32 * gap;
+        let grid_h = rows as f32 * (tile_size + 40.0) + rows.saturating_sub(1) as f32 * gap;
         let top_pad = ((avail_h - grid_h - 90.0) * 0.42).max(24.0);
 
         egui::ScrollArea::vertical()
             .id_salt("profiles_scroll")
+            .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
             .show(ui, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(top_pad);
                     ui.label(
                         RichText::new("Chi sta guardando?")
-                            .size(32.0)
+                            .size(34.0)
                             .strong()
                             .color(Color32::WHITE),
                     );
-                    ui.add_space(30.0);
+                    ui.add_space(32.0);
 
                     for row in self.profiles.chunks(cols) {
                         let row_w = row.len() as f32 * tile_size
@@ -1426,10 +1745,8 @@ impl StreamFastApp {
                                     egui::Sense::click(),
                                 );
                                 let hovered = click.hovered();
-                                let img_rect = Rect::from_min_size(
-                                    rect.min,
-                                    Vec2::splat(tile_size),
-                                );
+                                let img_rect =
+                                    Rect::from_min_size(rect.min, Vec2::splat(tile_size));
                                 if let Some(tex) = self.profile_textures.get(&p.id) {
                                     let uv = cover_uv(tex.size_vec2(), img_rect.size());
                                     ui.painter().image(
@@ -1458,19 +1775,15 @@ impl StreamFastApp {
                                         Color32::WHITE,
                                     );
                                 }
-                                if hovered {
-                                    ui.painter().rect_stroke(
-                                        img_rect,
-                                        Rounding::ZERO,
-                                        Stroke::new(3.0_f32, Color32::WHITE),
-                                    );
-                                } else {
-                                    ui.painter().rect_stroke(
-                                        img_rect,
-                                        Rounding::ZERO,
-                                        Stroke::new(1.0_f32, BORDER_SUBTLE),
-                                    );
-                                }
+                                ui.painter().rect_stroke(
+                                    img_rect,
+                                    Rounding::ZERO,
+                                    if hovered {
+                                        Stroke::new(3.0_f32, Color32::WHITE)
+                                    } else {
+                                        Stroke::new(1.0_f32, BORDER_SUBTLE)
+                                    },
+                                );
                                 ui.painter().text(
                                     Pos2::new(img_rect.center().x, img_rect.bottom() + 10.0),
                                     egui::Align2::CENTER_TOP,
@@ -1525,7 +1838,6 @@ impl StreamFastApp {
                         );
                         ui.add_space(22.0);
 
-                        // Instance preset dropdown
                         ui.label(RichText::new("Istanza rapida").size(12.5).color(TEXT_MUTED));
                         ui.add_space(4.0);
                         let current_label = PUBLIC_INSTANCES
@@ -1555,11 +1867,10 @@ impl StreamFastApp {
                         ui.add_space(4.0);
                         let url_resp = ui.add_sized(
                             [ui.available_width(), 36.0],
-                            egui::TextEdit::singleline(&mut self.base_url)
-                                .hint_text(
-                                    RichText::new("https://esempio.me/jellyfin")
-                                        .color(PLACEHOLDER_COLOR),
-                                ),
+                            egui::TextEdit::singleline(&mut self.base_url).hint_text(
+                                RichText::new("https://esempio.me/jellyfin")
+                                    .color(PLACEHOLDER_COLOR),
+                            ),
                         );
                         if url_resp.changed() {
                             self.selected_instance_idx = PUBLIC_INSTANCES
@@ -1647,7 +1958,7 @@ impl StreamFastApp {
                         ui.add_space(14.0);
                         ui.label(
                             RichText::new(format!(
-                                "StreamFast v{} — Le credenziali vengono salvate automaticamente in locale",
+                                "StreamFast v{} — Credenziali salvate automaticamente in locale",
                                 updater::CURRENT_VERSION
                             ))
                             .size(11.5)
@@ -1700,10 +2011,11 @@ impl StreamFastApp {
         egui::ScrollArea::vertical()
             .id_salt("browse_scroll")
             .auto_shrink([false, false])
+            .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
             .show(ui, |ui| {
                 ui.add_space(12.0);
 
-                // Search results mode (remote via AIOStreams)
+                // Remote search results
                 if search_active {
                     ui.horizontal(|ui| {
                         ui.add_space(24.0);
@@ -1714,7 +2026,7 @@ impl StreamFastApp {
                                 .color(Color32::WHITE),
                         );
                     });
-                    ui.add_space(14.0);
+                    ui.add_space(16.0);
 
                     if self.search_loading {
                         ui.horizontal(|ui| {
@@ -1746,43 +2058,72 @@ impl StreamFastApp {
                     return;
                 }
 
-                // Hero Banner (sharp edges, smooth GPU vertex gradient, zero image stretch)
+                // Large Hero Banner using real Backdrop (fallback to contain-fitted Poster so nothing is cropped!)
                 if let Some(ref hero) = hero_item {
                     let w = (ui.available_width() - 48.0).max(520.0);
-                    let h = 360.0;
                     ui.horizontal(|ui| {
                         ui.add_space(24.0);
                         let (rect, _) =
-                            ui.allocate_exact_size(Vec2::new(w, h), egui::Sense::hover());
+                            ui.allocate_exact_size(Vec2::new(w, HERO_H), egui::Sense::hover());
                         let p = ui.painter();
                         p.rect_filled(rect, Rounding::ZERO, BG_HERO);
 
-                        if let Some(tex) = self.poster_textures.get(&hero.id) {
-                            let art_w = (w * 0.56).max(300.0);
+                        if let Some(tex) = self.backdrop_textures.get(&hero.id) {
+                            let art_w = (w * 0.72).max(400.0);
                             let art_rect = Rect::from_min_max(
                                 Pos2::new(rect.right() - art_w, rect.top()),
                                 rect.right_bottom(),
                             );
                             let uv = cover_uv(tex.size_vec2(), art_rect.size());
                             p.image(tex.id(), art_rect, uv, Color32::WHITE);
-
-                            // Smooth GPU vertex-colored left fade (no banding, no seam!)
-                            let fade_w = art_w * 0.72;
                             paint_horizontal_gradient(
                                 p,
                                 Rect::from_min_max(
                                     art_rect.left_top(),
-                                    Pos2::new(art_rect.left() + fade_w, rect.bottom()),
+                                    Pos2::new(art_rect.left() + art_w * 0.58, rect.bottom()),
                                 ),
                                 BG_HERO,
                                 Color32::from_rgba_unmultiplied(BG_HERO.r(), BG_HERO.g(), BG_HERO.b(), 0),
                             );
-                            // Smooth GPU vertex-colored bottom fade
+                            paint_vertical_gradient(
+                                p,
+                                Rect::from_min_max(
+                                    Pos2::new(art_rect.left(), rect.bottom() - 140.0),
+                                    rect.right_bottom(),
+                                ),
+                                Color32::from_rgba_unmultiplied(BG_HERO.r(), BG_HERO.g(), BG_HERO.b(), 0),
+                                BG_HERO,
+                            );
+                        } else if let Some(tex) = self.poster_textures.get(&hero.id) {
+                            // Fit full poster without cropping faces until backdrop arrives
+                            let ts = tex.size_vec2();
+                            let aspect = if ts.y > 0.0 { ts.x / ts.y } else { 0.67 };
+                            let draw_h = HERO_H;
+                            let draw_w = (draw_h * aspect).min(w * 0.52);
+                            let art_rect = Rect::from_min_max(
+                                Pos2::new(rect.right() - draw_w - 28.0, rect.top()),
+                                Pos2::new(rect.right() - 28.0, rect.bottom()),
+                            );
+                            p.image(
+                                tex.id(),
+                                art_rect,
+                                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                Color32::WHITE,
+                            );
+                            paint_horizontal_gradient(
+                                p,
+                                Rect::from_min_max(
+                                    art_rect.left_top(),
+                                    Pos2::new(art_rect.left() + draw_w * 0.45, rect.bottom()),
+                                ),
+                                BG_HERO,
+                                Color32::from_rgba_unmultiplied(BG_HERO.r(), BG_HERO.g(), BG_HERO.b(), 0),
+                            );
                             paint_vertical_gradient(
                                 p,
                                 Rect::from_min_max(
                                     Pos2::new(art_rect.left(), rect.bottom() - 120.0),
-                                    rect.right_bottom(),
+                                    art_rect.right_bottom(),
                                 ),
                                 Color32::from_rgba_unmultiplied(BG_HERO.r(), BG_HERO.g(), BG_HERO.b(), 0),
                                 BG_HERO,
@@ -1792,8 +2133,8 @@ impl StreamFastApp {
                         p.rect_stroke(rect, Rounding::ZERO, Stroke::new(1.0_f32, BORDER_SUBTLE));
 
                         let text_rect = Rect::from_min_max(
-                            rect.left_top() + Vec2::new(40.0, 56.0),
-                            Pos2::new(rect.left() + (w * 0.52).max(320.0), rect.bottom() - 28.0),
+                            rect.left_top() + Vec2::new(44.0, 96.0),
+                            Pos2::new(rect.left() + (w * 0.50).max(340.0), rect.bottom() - 36.0),
                         );
                         #[allow(deprecated)]
                         ui.allocate_ui_at_rect(text_rect, |ui| {
@@ -1802,13 +2143,13 @@ impl StreamFastApp {
                                 ui.add(
                                     egui::Label::new(
                                         RichText::new(&hero.name)
-                                            .size(36.0)
+                                            .size(42.0)
                                             .strong()
                                             .color(Color32::WHITE),
                                     )
                                     .wrap(),
                                 );
-                                ui.add_space(8.0);
+                                ui.add_space(10.0);
                                 let mut meta = Vec::new();
                                 meta.push(
                                     if is_series(&hero.media_type) {
@@ -1826,32 +2167,32 @@ impl StreamFastApp {
                                 }
                                 ui.label(
                                     RichText::new(meta.join("  |  "))
-                                        .size(13.5)
+                                        .size(14.5)
                                         .color(TEXT_MUTED),
                                 );
-                                ui.add_space(14.0);
+                                ui.add_space(16.0);
                                 if let Some(ref desc) = hero.description {
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(truncate_text(desc, 220))
-                                                .size(14.0)
-                                                .color(Color32::from_rgb(220, 225, 234)),
+                                            RichText::new(truncate_text(desc, 260))
+                                                .size(15.0)
+                                                .color(Color32::from_rgb(224, 228, 236)),
                                         )
                                         .wrap(),
                                     );
                                 }
-                                ui.add_space(24.0);
+                                ui.add_space(28.0);
                                 ui.horizontal(|ui| {
                                     let play_btn = egui::Button::new(
                                         RichText::new("Riproduci")
-                                            .size(15.0)
+                                            .size(15.5)
                                             .strong()
                                             .color(Color32::BLACK),
                                     )
                                     .fill(Color32::WHITE)
                                     .stroke(Stroke::NONE)
                                     .rounding(Rounding::ZERO)
-                                    .min_size(Vec2::new(136.0, 42.0));
+                                    .min_size(Vec2::new(146.0, 44.0));
                                     if ui
                                         .add(play_btn)
                                         .on_hover_cursor(CursorIcon::PointingHand)
@@ -1860,17 +2201,17 @@ impl StreamFastApp {
                                         play_item = Some(hero.clone());
                                     }
 
-                                    ui.add_space(10.0);
+                                    ui.add_space(12.0);
                                     let info_btn = egui::Button::new(
-                                        RichText::new("Dettagli")
-                                            .size(15.0)
+                                        RichText::new("Altre info")
+                                            .size(15.5)
                                             .strong()
                                             .color(Color32::WHITE),
                                     )
                                     .fill(Color32::from_rgba_unmultiplied(64, 70, 86, 220))
                                     .stroke(Stroke::new(1.0_f32, Color32::from_rgb(100, 108, 128)))
                                     .rounding(Rounding::ZERO)
-                                    .min_size(Vec2::new(112.0, 42.0));
+                                    .min_size(Vec2::new(124.0, 44.0));
                                     if ui
                                         .add(info_btn)
                                         .on_hover_cursor(CursorIcon::PointingHand)
@@ -1882,10 +2223,26 @@ impl StreamFastApp {
                             });
                         });
                     });
-                    ui.add_space(28.0);
+                    ui.add_space(32.0);
                 }
 
-                // Film / Serie page: full clean poster grid; Home: horizontal rows
+                // Continue Watching row (synced with Jellyfin per profile)
+                if self.nav == NavFilter::Home && !self.resume_items.is_empty() {
+                    let resume_copy = self.resume_items.clone();
+                    if let Some(id) = draw_catalog_row(
+                        ui,
+                        "resume_row",
+                        "Continua a guardare",
+                        &resume_copy,
+                        &self.poster_textures,
+                        &mut self.row_scroll_offsets,
+                    ) {
+                        open_detail_id = Some(id);
+                    }
+                    ui.add_space(30.0);
+                }
+
+                // Film / Serie page: full grid; Home: big horizontal rows with hidden scrollbars + arrows
                 if self.nav != NavFilter::Home {
                     let mut all_items: Vec<CatalogItem> = Vec::new();
                     let mut seen = HashSet::new();
@@ -1906,12 +2263,12 @@ impl StreamFastApp {
                             } else {
                                 "Serie TV"
                             })
-                            .size(26.0)
+                            .size(28.0)
                             .strong()
                             .color(Color32::WHITE),
                         );
                     });
-                    ui.add_space(14.0);
+                    ui.add_space(16.0);
                     if let Some(id) = draw_poster_grid(ui, &all_items, &self.poster_textures) {
                         open_detail_id = Some(id);
                     }
@@ -1923,39 +2280,17 @@ impl StreamFastApp {
                         if items.is_empty() {
                             continue;
                         }
-
-                        ui.horizontal(|ui| {
-                            ui.add_space(24.0);
-                            ui.label(
-                                RichText::new(&cat.name)
-                                    .size(19.0)
-                                    .strong()
-                                    .color(TEXT_PRIMARY),
-                            );
-                        });
-                        ui.add_space(10.0);
-
-                        egui::ScrollArea::horizontal()
-                            .id_salt(format!("row_{}", cat.id))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.add_space(24.0);
-                                    for item in items {
-                                        if draw_poster_card(
-                                            ui,
-                                            item,
-                                            self.poster_textures.get(&item.id),
-                                            154.0,
-                                            226.0,
-                                        ) {
-                                            open_detail_id = Some(item.id.clone());
-                                        }
-                                        ui.add_space(12.0);
-                                    }
-                                    ui.add_space(16.0);
-                                });
-                            });
-                        ui.add_space(26.0);
+                        if let Some(id) = draw_catalog_row(
+                            ui,
+                            &cat.id,
+                            &cat.name,
+                            items,
+                            &self.poster_textures,
+                            &mut self.row_scroll_offsets,
+                        ) {
+                            open_detail_id = Some(id);
+                        }
+                        ui.add_space(30.0);
                     }
                 }
 
@@ -1975,298 +2310,408 @@ impl StreamFastApp {
             if is_series(&item.media_type) {
                 self.open_detail(item.id.clone(), ctx);
             } else {
-                self.load_streams(&item.media_type, &item.id, &item.name, ctx);
+                let yr = item.release_info.as_deref().unwrap_or("");
+                self.load_streams(&item.media_type, &item.id, &item.name, yr, ctx);
             }
         }
     }
 
-    fn render_detail(&mut self, item_id: &str, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let Some(item) = self.items_by_id.get(item_id).cloned() else {
-            self.view = View::Browse;
+    fn render_detail_modal(&mut self, ctx: &egui::Context) {
+        if !self.show_detail_modal {
+            return;
+        }
+        let Some(item_id) = self.selected_item_id.clone() else {
+            self.show_detail_modal = false;
             return;
         };
+        let Some(item) = self.items_by_id.get(&item_id).cloned() else {
+            self.show_detail_modal = false;
+            return;
+        };
+
         let series_mode = is_series(&item.media_type);
-        let mut go_back = false;
+        let mut close = !self.show_versions_modal && ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut fetch_movie_versions = false;
         let mut next_season: Option<(usize, Season)> = None;
         let mut clicked_ep: Option<Episode> = None;
 
-        egui::ScrollArea::vertical()
-            .id_salt("detail_scroll")
-            .show(ui, |ui| {
-                ui.add_space(18.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(28.0);
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("< Indietro").size(14.0))
-                                .fill(BG_CARD)
-                                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                                .rounding(Rounding::ZERO),
-                        )
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        go_back = true;
-                    }
-                });
-                ui.add_space(20.0);
+        let screen = ctx.screen_rect();
+        // Lightened scrim so background remains pleasantly visible
+        egui::Area::new(egui::Id::new("detail_modal_backdrop"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+                ui.painter().rect_filled(rect, Rounding::ZERO, SCRIM_COLOR);
+                if resp.clicked() && !self.show_versions_modal {
+                    close = true;
+                }
+            });
 
-                ui.horizontal_top(|ui| {
-                    ui.add_space(28.0);
-                    let poster_size = Vec2::new(220.0, 326.0);
-                    let (p_rect, _) = ui.allocate_exact_size(poster_size, egui::Sense::hover());
-                    if let Some(tex) = self.poster_textures.get(&item.id) {
-                        ui.painter().image(
-                            tex.id(),
-                            p_rect,
-                            cover_uv(tex.size_vec2(), p_rect.size()),
-                            Color32::WHITE,
-                        );
-                    } else {
-                        ui.painter().rect_filled(p_rect, Rounding::ZERO, BG_CARD);
-                    }
-                    ui.painter()
-                        .rect_stroke(p_rect, Rounding::ZERO, Stroke::new(1.0_f32, BORDER_SUBTLE));
+        let modal_w = (screen.width() - 96.0).clamp(520.0, 860.0);
+        let modal_h = (screen.height() - 64.0).clamp(440.0, 720.0);
+        let bd_h = 280.0_f32;
 
-                    ui.add_space(32.0);
-                    ui.vertical(|ui| {
-                        ui.set_max_width((ui.available_width() - 40.0).max(280.0));
-                        ui.label(
-                            RichText::new(&item.name)
-                                .size(34.0)
-                                .strong()
-                                .color(Color32::WHITE),
-                        );
-                        ui.add_space(8.0);
-                        let mut meta = Vec::new();
-                        meta.push(if series_mode { "Serie TV" } else { "Film" }.to_string());
-                        if let Some(ref yr) = item.release_info {
-                            meta.push(yr.clone());
-                        }
-                        if let Some(ref r) = item.imdb_rating {
-                            meta.push(format!("IMDb {r}"));
-                        }
-                        ui.label(RichText::new(meta.join("  |  ")).size(14.0).color(TEXT_MUTED));
-                        ui.add_space(14.0);
+        egui::Area::new(egui::Id::new("detail_modal_box"))
+            .order(egui::Order::Middle)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(BG_SURFACE)
+                    .rounding(Rounding::ZERO)
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(76, 84, 100)))
+                    .inner_margin(Margin::ZERO)
+                    .show(ui, |ui| {
+                        ui.set_width(modal_w);
+                        ui.set_max_height(modal_h);
 
-                        if let Some(ref desc) = item.description {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(desc)
-                                        .size(14.5)
-                                        .color(Color32::from_rgb(222, 226, 234)),
-                                )
-                                .wrap(),
-                            );
-                        } else {
-                            ui.label(
-                                RichText::new("Nessuna trama disponibile.")
-                                    .size(14.0)
-                                    .color(TEXT_MUTED),
-                            );
-                        }
+                        egui::ScrollArea::vertical()
+                            .id_salt("detail_modal_scroll")
+                            .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
+                            .max_height(modal_h)
+                            .show(ui, |ui| {
+                                // Top backdrop header with smooth fade
+                                let (top_rect, _) = ui.allocate_exact_size(
+                                    Vec2::new(modal_w, bd_h),
+                                    egui::Sense::hover(),
+                                );
+                                let p = ui.painter();
+                                p.rect_filled(top_rect, Rounding::ZERO, BG_HERO);
 
-                        if !series_mode {
-                            ui.add_space(22.0);
-                            let play_btn = egui::Button::new(
-                                RichText::new("Riproduci")
-                                    .size(15.5)
-                                    .strong()
-                                    .color(Color32::BLACK),
-                            )
-                            .fill(Color32::WHITE)
-                            .stroke(Stroke::NONE)
-                            .rounding(Rounding::ZERO)
-                            .min_size(Vec2::new(150.0, 42.0));
-                            if ui
-                                .add(play_btn)
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                fetch_movie_versions = true;
-                            }
-                        }
-                    });
-                });
+                                if let Some(tex) = self
+                                    .backdrop_textures
+                                    .get(&item.id)
+                                    .or_else(|| self.poster_textures.get(&item.id))
+                                {
+                                    let uv = cover_uv(tex.size_vec2(), top_rect.size());
+                                    p.image(tex.id(), top_rect, uv, Color32::WHITE);
+                                }
+                                paint_vertical_gradient(
+                                    p,
+                                    Rect::from_min_max(
+                                        Pos2::new(top_rect.left(), top_rect.bottom() - 180.0),
+                                        top_rect.right_bottom(),
+                                    ),
+                                    Color32::from_rgba_unmultiplied(BG_SURFACE.r(), BG_SURFACE.g(), BG_SURFACE.b(), 0),
+                                    BG_SURFACE,
+                                );
 
-                // Series Seasons & Episodes Section
-                if series_mode {
-                    ui.add_space(28.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(28.0);
-                        ui.label(
-                            RichText::new("Episodi")
-                                .size(22.0)
-                                .strong()
-                                .color(Color32::WHITE),
-                        );
-                        ui.add_space(18.0);
-                        for (idx, season) in self.seasons.iter().enumerate() {
-                            let active = idx == self.selected_season_idx;
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(&season.name)
-                                            .size(13.5)
-                                            .color(if active { Color32::BLACK } else { TEXT_PRIMARY })
-                                            .strong(),
-                                    )
-                                    .fill(if active {
-                                        Color32::WHITE
-                                    } else {
-                                        BG_CARD
-                                    })
-                                    .stroke(Stroke::new(
-                                        1.0_f32,
-                                        if active { Color32::WHITE } else { BORDER_SUBTLE },
-                                    ))
-                                    .rounding(Rounding::ZERO),
-                                )
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                next_season = Some((idx, season.clone()));
-                            }
-                            ui.add_space(6.0);
-                        }
-                    });
-                    ui.add_space(14.0);
-
-                    if self.episodes_loading {
-                        ui.horizontal(|ui| {
-                            ui.add_space(28.0);
-                            ui.spinner();
-                            ui.label(RichText::new("Caricamento episodi...").color(TEXT_MUTED));
-                        });
-                    } else if self.episodes.is_empty() {
-                        ui.horizontal(|ui| {
-                            ui.add_space(28.0);
-                            ui.label(
-                                RichText::new("Nessun episodio disponibile per questa serie.")
-                                    .color(TEXT_MUTED),
-                            );
-                        });
-                    } else {
-                        for ep in &self.episodes {
-                            let selected =
-                                self.selected_episode_id.as_deref() == Some(ep.id.as_str());
-                            ui.horizontal(|ui| {
-                                ui.add_space(28.0);
-                                let row_w = (ui.available_width() - 56.0).max(320.0);
-                                let (row_rect, resp) = ui.allocate_exact_size(
-                                    Vec2::new(row_w, 120.0),
+                                // Close button top-right
+                                let close_rect = Rect::from_min_size(
+                                    Pos2::new(top_rect.right() - 46.0, top_rect.top() + 14.0),
+                                    Vec2::splat(32.0),
+                                );
+                                let c_resp = ui.interact(
+                                    close_rect,
+                                    egui::Id::new("detail_close_btn"),
                                     egui::Sense::click(),
                                 );
-                                let hovered = resp.hovered();
-                                ui.painter().rect_filled(
-                                    row_rect,
+                                p.rect_filled(
+                                    close_rect,
                                     Rounding::ZERO,
-                                    if hovered || selected {
-                                        BG_CARD_HOVER
+                                    if c_resp.hovered() {
+                                        ACCENT_RED
                                     } else {
-                                        BG_CARD
+                                        Color32::from_rgba_unmultiplied(18, 21, 28, 210)
                                     },
                                 );
-                                ui.painter().rect_stroke(
-                                    row_rect,
-                                    Rounding::ZERO,
-                                    Stroke::new(
-                                        1.0_f32,
-                                        if hovered || selected {
-                                            Color32::WHITE
-                                        } else {
-                                            BORDER_SUBTLE
-                                        },
-                                    ),
+                                p.text(
+                                    close_rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    "X",
+                                    FontId::proportional(14.0),
+                                    Color32::WHITE,
                                 );
-
-                                let thumb_rect = Rect::from_min_size(
-                                    row_rect.min + Vec2::new(12.0, 11.0),
-                                    Vec2::new(174.0, 98.0),
-                                );
-                                if let Some(tex) = self.episode_textures.get(&ep.id) {
-                                    ui.painter().image(
-                                        tex.id(),
-                                        thumb_rect,
-                                        cover_uv(tex.size_vec2(), thumb_rect.size()),
-                                        Color32::WHITE,
-                                    );
-                                } else {
-                                    ui.painter().rect_filled(
-                                        thumb_rect,
-                                        Rounding::ZERO,
-                                        Color32::from_gray(30),
-                                    );
+                                if c_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                    close = true;
                                 }
 
-                                let text_rect = Rect::from_min_max(
-                                    Pos2::new(thumb_rect.right() + 18.0, row_rect.top() + 14.0),
-                                    Pos2::new(row_rect.right() - 16.0, row_rect.bottom() - 12.0),
+                                // Title & Play CTA over bottom of backdrop
+                                let cta_rect = Rect::from_min_max(
+                                    Pos2::new(top_rect.left() + 28.0, top_rect.bottom() - 110.0),
+                                    Pos2::new(top_rect.right() - 28.0, top_rect.bottom() - 10.0),
                                 );
                                 #[allow(deprecated)]
-                                ui.allocate_ui_at_rect(text_rect, |ui| {
+                                ui.allocate_ui_at_rect(cta_rect, |ui| {
                                     ui.vertical(|ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.label(
-                                                RichText::new(format!(
-                                                    "E{}  {}",
-                                                    ep.episode_number, ep.name
-                                                ))
-                                                .size(16.0)
+                                        ui.label(
+                                            RichText::new(&item.name)
+                                                .size(30.0)
                                                 .strong()
                                                 .color(Color32::WHITE),
-                                            );
-                                            if let Some(mins) = ep.runtime_minutes {
-                                                ui.label(
-                                                    RichText::new(format!("{mins} min"))
-                                                        .size(13.0)
-                                                        .color(TEXT_MUTED),
-                                                );
+                                        );
+                                        ui.add_space(10.0);
+                                        if !series_mode {
+                                            let btn = egui::Button::new(
+                                                RichText::new("Riproduci")
+                                                    .size(14.5)
+                                                    .strong()
+                                                    .color(Color32::BLACK),
+                                            )
+                                            .fill(Color32::WHITE)
+                                            .stroke(Stroke::NONE)
+                                            .rounding(Rounding::ZERO)
+                                            .min_size(Vec2::new(140.0, 38.0));
+                                            if ui
+                                                .add(btn)
+                                                .on_hover_cursor(CursorIcon::PointingHand)
+                                                .clicked()
+                                            {
+                                                fetch_movie_versions = true;
                                             }
-                                        });
-                                        ui.add_space(6.0);
-                                        if let Some(ref desc) = ep.description {
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(truncate_text(desc, 220))
-                                                        .size(13.5)
-                                                        .color(TEXT_MUTED),
-                                                )
-                                                .wrap(),
-                                            );
                                         }
                                     });
                                 });
 
-                                if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                    clicked_ep = Some(ep.clone());
-                                }
-                            });
-                            ui.add_space(8.0);
-                        }
-                    }
-                }
+                                // Meta + overview
+                                ui.add_space(8.0);
+                                egui::Frame::none()
+                                    .inner_margin(Margin::symmetric(28.0, 8.0))
+                                    .show(ui, |ui| {
+                                        let mut meta = Vec::new();
+                                        meta.push(
+                                            if series_mode { "Serie TV" } else { "Film" }
+                                                .to_string(),
+                                        );
+                                        if let Some(ref yr) = item.release_info {
+                                            meta.push(yr.clone());
+                                        }
+                                        if let Some(ref r) = item.imdb_rating {
+                                            meta.push(format!("IMDb {r}"));
+                                        }
+                                        ui.label(
+                                            RichText::new(meta.join("  |  "))
+                                                .size(13.5)
+                                                .color(TEXT_MUTED),
+                                        );
+                                        ui.add_space(10.0);
+                                        if let Some(ref desc) = item.description {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(desc)
+                                                        .size(14.0)
+                                                        .color(Color32::from_rgb(220, 224, 232)),
+                                                )
+                                                .wrap(),
+                                            );
+                                        }
 
-                ui.add_space(36.0);
+                                        // Series Seasons Dropdown & Episodes
+                                        if series_mode {
+                                            ui.add_space(22.0);
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new("Episodi")
+                                                        .size(20.0)
+                                                        .strong()
+                                                        .color(Color32::WHITE),
+                                                );
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        if !self.seasons.is_empty() {
+                                                            let cur_name = self
+                                                                .seasons
+                                                                .get(self.selected_season_idx)
+                                                                .map(|s| s.name.as_str())
+                                                                .unwrap_or("Stagione");
+                                                            egui::ComboBox::from_id_salt(
+                                                                "detail_season_dropdown",
+                                                            )
+                                                            .selected_text(cur_name)
+                                                            .width(160.0)
+                                                            .show_ui(ui, |ui| {
+                                                                for (idx, s) in
+                                                                    self.seasons.iter().enumerate()
+                                                                {
+                                                                    if ui
+                                                                        .selectable_label(
+                                                                            idx == self
+                                                                                .selected_season_idx,
+                                                                            &s.name,
+                                                                        )
+                                                                        .on_hover_cursor(
+                                                                            CursorIcon::PointingHand,
+                                                                        )
+                                                                        .clicked()
+                                                                    {
+                                                                        next_season =
+                                                                            Some((idx, s.clone()));
+                                                                    }
+                                                                }
+                                                            });
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                            ui.add_space(12.0);
+
+                                            if self.episodes_loading {
+                                                ui.horizontal(|ui| {
+                                                    ui.spinner();
+                                                    ui.label(
+                                                        RichText::new("Caricamento episodi...")
+                                                            .color(TEXT_MUTED),
+                                                    );
+                                                });
+                                            } else if self.episodes.is_empty() {
+                                                ui.label(
+                                                    RichText::new("Nessun episodio disponibile.")
+                                                        .color(TEXT_MUTED),
+                                                );
+                                            } else {
+                                                for ep in &self.episodes {
+                                                    let row_w = ui.available_width();
+                                                    let (row_rect, resp) = ui.allocate_exact_size(
+                                                        Vec2::new(row_w, 96.0),
+                                                        egui::Sense::click(),
+                                                    );
+                                                    let hovered = resp.hovered();
+                                                    ui.painter().rect_filled(
+                                                        row_rect,
+                                                        Rounding::ZERO,
+                                                        if hovered { BG_CARD_HOVER } else { BG_CARD },
+                                                    );
+                                                    ui.painter().rect_stroke(
+                                                        row_rect,
+                                                        Rounding::ZERO,
+                                                        Stroke::new(
+                                                            1.0_f32,
+                                                            if hovered {
+                                                                Color32::WHITE
+                                                            } else {
+                                                                BORDER_SUBTLE
+                                                            },
+                                                        ),
+                                                    );
+
+                                                    ui.painter().text(
+                                                        Pos2::new(
+                                                            row_rect.left() + 20.0,
+                                                            row_rect.center().y,
+                                                        ),
+                                                        egui::Align2::CENTER_CENTER,
+                                                        format!("{}", ep.episode_number),
+                                                        FontId::proportional(18.0),
+                                                        TEXT_MUTED,
+                                                    );
+
+                                                    let thumb_rect = Rect::from_min_size(
+                                                        Pos2::new(
+                                                            row_rect.left() + 42.0,
+                                                            row_rect.top() + 10.0,
+                                                        ),
+                                                        Vec2::new(134.0, 76.0),
+                                                    );
+                                                    if let Some(tex) =
+                                                        self.episode_textures.get(&ep.id)
+                                                    {
+                                                        ui.painter().image(
+                                                            tex.id(),
+                                                            thumb_rect,
+                                                            cover_uv(
+                                                                tex.size_vec2(),
+                                                                thumb_rect.size(),
+                                                            ),
+                                                            Color32::WHITE,
+                                                        );
+                                                    } else {
+                                                        ui.painter().rect_filled(
+                                                            thumb_rect,
+                                                            Rounding::ZERO,
+                                                            Color32::from_gray(30),
+                                                        );
+                                                    }
+
+                                                    let t_rect = Rect::from_min_max(
+                                                        Pos2::new(
+                                                            thumb_rect.right() + 16.0,
+                                                            row_rect.top() + 12.0,
+                                                        ),
+                                                        Pos2::new(
+                                                            row_rect.right() - 14.0,
+                                                            row_rect.bottom() - 10.0,
+                                                        ),
+                                                    );
+                                                    #[allow(deprecated)]
+                                                    ui.allocate_ui_at_rect(t_rect, |ui| {
+                                                        ui.vertical(|ui| {
+                                                            ui.horizontal(|ui| {
+                                                                ui.label(
+                                                                    RichText::new(&ep.name)
+                                                                        .size(14.5)
+                                                                        .strong()
+                                                                        .color(Color32::WHITE),
+                                                                );
+                                                                if let Some(m) = ep.runtime_minutes
+                                                                {
+                                                                    ui.with_layout(
+                                                                        Layout::right_to_left(
+                                                                            Align::Center,
+                                                                        ),
+                                                                        |ui| {
+                                                                            ui.label(
+                                                                                RichText::new(
+                                                                                    format!(
+                                                                                        "{m} min"
+                                                                                    ),
+                                                                                )
+                                                                                .size(12.5)
+                                                                                .color(TEXT_MUTED),
+                                                                            );
+                                                                        },
+                                                                    );
+                                                                }
+                                                            });
+                                                            ui.add_space(4.0);
+                                                            if let Some(ref d) = ep.description {
+                                                                ui.add(
+                                                                    egui::Label::new(
+                                                                        RichText::new(
+                                                                            truncate_text(d, 175),
+                                                                        )
+                                                                        .size(12.5)
+                                                                        .color(TEXT_MUTED),
+                                                                    )
+                                                                    .wrap(),
+                                                                );
+                                                            }
+                                                        });
+                                                    });
+
+                                                    if resp
+                                                        .on_hover_cursor(CursorIcon::PointingHand)
+                                                        .clicked()
+                                                    {
+                                                        clicked_ep = Some(ep.clone());
+                                                    }
+                                                    ui.add_space(8.0);
+                                                }
+                                            }
+                                        }
+                                        ui.add_space(20.0);
+                                    });
+                            });
+                    });
             });
 
-        if go_back {
-            self.view = View::Browse;
-            self.show_versions_modal = false;
+        if close {
+            self.show_detail_modal = false;
         }
         if fetch_movie_versions {
-            self.load_streams(&item.media_type, &item.id, &item.name, ctx);
+            let yr = item.release_info.as_deref().unwrap_or("");
+            self.load_streams(&item.media_type, &item.id, &item.name, yr, ctx);
         }
         if let Some((idx, s)) = next_season {
             self.selected_season_idx = idx;
             self.load_episodes(&item.id, s, ctx);
         }
         if let Some(ep) = clicked_ep {
-            let lbl = format!("S{}E{} - {}", ep.season_number, ep.episode_number, ep.name);
+            let lbl = format!("S{:02}E{:02} · {}", ep.season_number, ep.episode_number, ep.name);
+            let yr = item.release_info.as_deref().unwrap_or("");
             self.selected_episode_id = Some(ep.id.clone());
             self.selected_episode_label = Some(lbl.clone());
-            self.load_streams("series", &ep.id, &lbl, ctx);
+            self.load_streams("series", &ep.id, &lbl, yr, ctx);
         }
     }
 
@@ -2277,49 +2722,57 @@ impl StreamFastApp {
         let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut chosen: Option<(usize, StreamVersion)> = None;
 
-        // Darkened backdrop covering the whole window
         let screen = ctx.screen_rect();
         egui::Area::new(egui::Id::new("versions_modal_backdrop"))
-            .order(egui::Order::Foreground)
+            .order(egui::Order::Tooltip)
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
                 let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+                // Lighter scrim so app remains subtly visible
                 ui.painter()
-                    .rect_filled(rect, Rounding::ZERO, Color32::from_black_alpha(195));
+                    .rect_filled(rect, Rounding::ZERO, Color32::from_black_alpha(128));
                 if resp.clicked() {
                     close = true;
                 }
             });
 
-        // Centered modal dialog
-        let modal_w = (screen.width() - 80.0).clamp(420.0, 680.0);
-        let modal_h = (screen.height() - 120.0).clamp(320.0, 520.0);
+        let modal_w = (screen.width() - 80.0).clamp(520.0, 860.0);
+        let modal_h = (screen.height() - 80.0).clamp(380.0, 620.0);
+        let filter_q = self.versions_filter.trim().to_ascii_lowercase();
+
         egui::Area::new(egui::Id::new("versions_modal_box"))
-            .order(egui::Order::Tooltip)
+            .order(egui::Order::Debug)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 egui::Frame::none()
                     .fill(BG_SURFACE)
                     .rounding(Rounding::ZERO)
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(80, 88, 104)))
-                    .inner_margin(Margin::same(20.0))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(84, 92, 108)))
+                    .inner_margin(Margin::same(22.0))
                     .show(ui, |ui| {
                         ui.set_width(modal_w);
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
                                 ui.label(
-                                    RichText::new("Scegli versione")
-                                        .size(19.0)
-                                        .strong()
-                                        .color(Color32::WHITE),
+                                    RichText::new(if self.versions_modal_title.is_empty() {
+                                        "Scegli versione"
+                                    } else {
+                                        &self.versions_modal_title
+                                    })
+                                    .size(21.0)
+                                    .strong()
+                                    .color(Color32::WHITE),
                                 );
-                                if !self.versions_modal_title.is_empty() {
-                                    ui.label(
-                                        RichText::new(truncate_text(&self.versions_modal_title, 62))
-                                            .size(12.5)
-                                            .color(TEXT_MUTED),
-                                    );
-                                }
+                                let sub = if !self.versions_modal_year.is_empty() {
+                                    format!(
+                                        "{}  ·  {} versioni",
+                                        self.versions_modal_year,
+                                        self.streams.len()
+                                    )
+                                } else {
+                                    format!("{} versioni", self.streams.len())
+                                };
+                                ui.label(RichText::new(sub).size(13.0).color(TEXT_MUTED));
                             });
                             ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
                                 if ui
@@ -2341,44 +2794,66 @@ impl StreamFastApp {
                                 }
                             });
                         });
+
                         ui.add_space(12.0);
-                        ui.separator();
-                        ui.add_space(10.0);
+                        ui.add_sized(
+                            [ui.available_width(), 34.0],
+                            egui::TextEdit::singleline(&mut self.versions_filter).hint_text(
+                                RichText::new("Filtra versioni (es. 4K, 1080p, IT, DV, Atmos)...")
+                                    .color(PLACEHOLDER_COLOR),
+                            ),
+                        );
+                        ui.add_space(12.0);
 
                         if self.streams_loading {
                             ui.vertical_centered(|ui| {
-                                ui.add_space(40.0);
+                                ui.add_space(60.0);
                                 ui.spinner();
                                 ui.add_space(8.0);
                                 ui.label(
                                     RichText::new("Ricerca stream su AIOStreams...")
                                         .color(TEXT_MUTED),
                                 );
-                                ui.add_space(40.0);
+                                ui.add_space(60.0);
                             });
                         } else if self.streams.is_empty() {
                             ui.vertical_centered(|ui| {
-                                ui.add_space(40.0);
+                                ui.add_space(60.0);
                                 ui.label(
                                     RichText::new("Nessuna versione trovata.").color(TEXT_MUTED),
                                 );
-                                ui.add_space(40.0);
+                                ui.add_space(60.0);
                             });
                         } else {
                             egui::ScrollArea::vertical()
                                 .id_salt("versions_modal_scroll")
-                                .max_height(modal_h - 110.0)
+                                .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
+                                .max_height(modal_h - 140.0)
                                 .show(ui, |ui| {
                                     for (idx, stream) in self.streams.iter().enumerate() {
+                                        let combined = format!("{} {}", stream.name, stream.title);
+                                        if !filter_q.is_empty()
+                                            && !combined.to_ascii_lowercase().contains(&filter_q)
+                                        {
+                                            continue;
+                                        }
                                         let active = self.active_stream_idx == Some(idx)
                                             && self.view == View::Player;
-                                        let title = clean_display_text(if stream.title.is_empty() {
-                                            &stream.name
-                                        } else {
-                                            &stream.title
-                                        });
+                                        let lines: Vec<String> = stream
+                                            .title
+                                            .lines()
+                                            .map(|l| clean_display_text(l))
+                                            .filter(|l| !l.is_empty())
+                                            .collect();
+                                        let headline = lines
+                                            .first()
+                                            .cloned()
+                                            .unwrap_or_else(|| clean_display_text(&stream.name));
+                                        let meta_line = lines.get(1).cloned().unwrap_or_default();
+
+                                        let row_w = ui.available_width();
                                         let (row_rect, resp) = ui.allocate_exact_size(
-                                            Vec2::new(ui.available_width() - 6.0, 68.0),
+                                            Vec2::new(row_w, 86.0),
                                             egui::Sense::click(),
                                         );
                                         let hovered = resp.hovered();
@@ -2404,55 +2879,62 @@ impl StreamFastApp {
                                             ),
                                         );
 
+                                        // Play icon box on left (AIOStreams style)
+                                        let play_box = Rect::from_min_size(
+                                            Pos2::new(row_rect.left() + 14.0, row_rect.top() + 24.0),
+                                            Vec2::splat(36.0),
+                                        );
+                                        ui.painter().rect_filled(
+                                            play_box,
+                                            Rounding::ZERO,
+                                            if hovered {
+                                                ACCENT_RED
+                                            } else {
+                                                Color32::from_rgb(42, 48, 60)
+                                            },
+                                        );
+                                        let c = play_box.center();
+                                        ui.painter().add(egui::Shape::convex_polygon(
+                                            vec![
+                                                Pos2::new(c.x - 5.0, c.y - 7.0),
+                                                Pos2::new(c.x - 5.0, c.y + 7.0),
+                                                Pos2::new(c.x + 7.0, c.y),
+                                            ],
+                                            Color32::WHITE,
+                                            Stroke::NONE,
+                                        ));
+
                                         let inner = Rect::from_min_max(
-                                            row_rect.min + Vec2::new(14.0, 10.0),
-                                            row_rect.max - Vec2::new(14.0, 8.0),
+                                            Pos2::new(play_box.right() + 16.0, row_rect.top() + 10.0),
+                                            Pos2::new(row_rect.right() - 14.0, row_rect.bottom() - 8.0),
                                         );
                                         #[allow(deprecated)]
                                         ui.allocate_ui_at_rect(inner, |ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.vertical(|ui| {
-                                                    ui.set_max_width(inner.width() - 86.0);
-                                                    ui.label(
-                                                        RichText::new(truncate_text(&title, 78))
-                                                            .size(13.0)
-                                                            .strong()
-                                                            .color(Color32::WHITE),
-                                                    );
-                                                    ui.add_space(5.0);
-                                                    ui.horizontal_wrapped(|ui| {
-                                                        draw_stream_badges(ui, stream);
-                                                    });
-                                                });
-                                                ui.with_layout(
-                                                    Layout::right_to_left(Align::Center),
-                                                    |ui| {
-                                                        if ui
-                                                            .add(
-                                                                egui::Button::new(
-                                                                    RichText::new("Play")
-                                                                        .strong()
-                                                                        .color(Color32::BLACK),
-                                                                )
-                                                                .fill(Color32::WHITE)
-                                                                .stroke(Stroke::NONE)
-                                                                .rounding(Rounding::ZERO)
-                                                                .min_size(Vec2::new(64.0, 32.0)),
-                                                            )
-                                                            .on_hover_cursor(CursorIcon::PointingHand)
-                                                            .clicked()
-                                                        {
-                                                            chosen = Some((idx, stream.clone()));
-                                                        }
-                                                    },
+                                            ui.vertical(|ui| {
+                                                ui.label(
+                                                    RichText::new(truncate_text(&headline, 86))
+                                                        .size(14.0)
+                                                        .strong()
+                                                        .color(Color32::WHITE),
                                                 );
+                                                if !meta_line.is_empty() {
+                                                    ui.label(
+                                                        RichText::new(truncate_text(&meta_line, 86))
+                                                            .size(12.5)
+                                                            .color(TEXT_MUTED),
+                                                    );
+                                                }
+                                                ui.add_space(5.0);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    draw_aiostreams_badges(ui, stream, &combined);
+                                                });
                                             });
                                         });
 
                                         if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                                             chosen = Some((idx, stream.clone()));
                                         }
-                                        ui.add_space(6.0);
+                                        ui.add_space(8.0);
                                     }
                                 });
                         }
@@ -2469,230 +2951,14 @@ impl StreamFastApp {
 
     fn render_player(&mut self, ctx: &egui::Context, status: &PlayerStatus) {
         let mut exit_player = false;
+        let mut seek_delta: Option<f64> = None;
 
-        // Pinned top bar
-        egui::TopBottomPanel::top("player_top")
-            .exact_height(50.0)
-            .frame(
-                egui::Frame::none()
-                    .fill(BG_SURFACE)
-                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                    .inner_margin(Margin::symmetric(16.0, 8.0)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("< Indietro").size(13.5))
-                                .fill(BG_CARD)
-                                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                                .rounding(Rounding::ZERO)
-                                .min_size(Vec2::new(90.0, 32.0)),
-                        )
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        exit_player = true;
-                    }
-                    ui.add_space(14.0);
-                    if let Some(ref title) = self.active_stream_title {
-                        ui.label(
-                            RichText::new(truncate_text(title, 78))
-                                .size(14.0)
-                                .strong()
-                                .color(Color32::WHITE),
-                        );
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if !self.streams.is_empty()
-                            && ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new("Versione").size(13.5).color(Color32::WHITE),
-                                    )
-                                    .fill(if self.show_versions_modal {
-                                        ACCENT_RED
-                                    } else {
-                                        BG_CARD
-                                    })
-                                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                                    .rounding(Rounding::ZERO)
-                                    .min_size(Vec2::new(86.0, 32.0)),
-                                )
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .clicked()
-                        {
-                            self.show_versions_modal = !self.show_versions_modal;
-                        }
-                        ui.add_space(10.0);
-                        let backend_label = self.player.capabilities().backend_name;
-                        badge(
-                            ui,
-                            backend_label,
-                            if backend_label == "libmpv" {
-                                Color32::from_rgb(32, 118, 66)
-                            } else {
-                                Color32::from_rgb(64, 70, 86)
-                            },
-                        );
-                    });
-                });
-            });
-
-        // Pinned bottom control bar
-        egui::TopBottomPanel::bottom("player_bottom")
-            .exact_height(58.0)
-            .frame(
-                egui::Frame::none()
-                    .fill(BG_SURFACE)
-                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                    .inner_margin(Margin::symmetric(16.0, 10.0)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let is_playing = status.state == PlaybackState::Playing;
-                    let toggle_lbl = if is_playing { "Pausa" } else { "Play" };
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(toggle_lbl)
-                                    .size(13.5)
-                                    .strong()
-                                    .color(Color32::BLACK),
-                            )
-                            .fill(Color32::WHITE)
-                            .stroke(Stroke::NONE)
-                            .rounding(Rounding::ZERO)
-                            .min_size(Vec2::new(66.0, 34.0)),
-                        )
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        let res = if is_playing {
-                            self.player.pause()
-                        } else {
-                            self.player.play()
-                        };
-                        if let Err(e) = res {
-                            self.player_error = Some(e);
-                        }
-                    }
-
-                    ui.add_space(10.0);
-                    let dur = status.duration_secs.max(0.0);
-                    let mut pos = self
-                        .seek_drag_secs
-                        .unwrap_or(status.position_secs)
-                        .clamp(0.0, dur.max(0.01));
-                    let slider_w = (ui.available_width() - 340.0).max(80.0);
-                    ui.spacing_mut().slider_width = slider_w;
-                    let resp = ui.add_enabled(
-                        dur > 0.0,
-                        egui::Slider::new(&mut pos, 0.0..=dur.max(0.01)).show_value(false),
-                    );
-                    if resp.dragged() {
-                        self.seek_drag_secs = Some(pos);
-                    }
-                    if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
-                        if let Err(e) = self.player.seek(pos) {
-                            self.player_error = Some(e);
-                        }
-                        self.seek_drag_secs = None;
-                    }
-                    ui.monospace(format!("{} / {}", format_time(pos), format_time(dur)));
-
-                    ui.add_space(12.0);
-                    let audio_tracks = self.player.audio_tracks();
-                    let sub_tracks = self.player.sub_tracks();
-                    let active_audio_label = audio_tracks
-                        .iter()
-                        .find(|t| t.selected)
-                        .map(|t| truncate_text(&t.label, 14))
-                        .unwrap_or_else(|| self.selected_audio.clone());
-                    let active_sub_label = sub_tracks
-                        .iter()
-                        .find(|t| t.selected)
-                        .map(|t| truncate_text(&t.label, 14))
-                        .unwrap_or_else(|| self.selected_sub.clone());
-
-                    let mut pick_audio: Option<i64> = None;
-                    egui::ComboBox::from_id_salt("player_audio_lang")
-                        .selected_text(format!("Audio: {active_audio_label}"))
-                        .width(120.0)
-                        .show_ui(ui, |ui| {
-                            if audio_tracks.is_empty() {
-                                for lang in ["Default", "IT", "EN", "ES", "FR", "DE", "JA"] {
-                                    ui.selectable_value(
-                                        &mut self.selected_audio,
-                                        lang.to_string(),
-                                        lang,
-                                    )
-                                    .on_hover_cursor(CursorIcon::PointingHand);
-                                }
-                            } else {
-                                for t in &audio_tracks {
-                                    if ui
-                                        .selectable_label(t.selected, &t.label)
-                                        .on_hover_cursor(CursorIcon::PointingHand)
-                                        .clicked()
-                                    {
-                                        pick_audio = Some(t.id);
-                                        self.selected_audio = t.label.clone();
-                                    }
-                                }
-                            }
-                        });
-                    if let Some(id) = pick_audio {
-                        self.player.set_audio_track(id);
-                    }
-
-                    let mut pick_sub: Option<i64> = None;
-                    egui::ComboBox::from_id_salt("player_sub_lang")
-                        .selected_text(format!("Sub: {active_sub_label}"))
-                        .width(108.0)
-                        .show_ui(ui, |ui| {
-                            if sub_tracks.is_empty() {
-                                for lang in ["Off", "IT", "EN", "ES", "FR", "DE"] {
-                                    ui.selectable_value(
-                                        &mut self.selected_sub,
-                                        lang.to_string(),
-                                        lang,
-                                    )
-                                    .on_hover_cursor(CursorIcon::PointingHand);
-                                }
-                            } else {
-                                let none_selected = !sub_tracks.iter().any(|t| t.selected);
-                                if ui
-                                    .selectable_label(none_selected, "Off")
-                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                    .clicked()
-                                {
-                                    pick_sub = Some(0);
-                                    self.selected_sub = "Off".to_string();
-                                }
-                                for t in &sub_tracks {
-                                    if ui
-                                        .selectable_label(t.selected, &t.label)
-                                        .on_hover_cursor(CursorIcon::PointingHand)
-                                        .clicked()
-                                    {
-                                        pick_sub = Some(t.id);
-                                        self.selected_sub = t.label.clone();
-                                    }
-                                }
-                            }
-                        });
-                    if let Some(id) = pick_sub {
-                        self.player.set_sub_track(id);
-                    }
-                });
-            });
-
-        // Video canvas filling the center cleanly
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(Color32::BLACK))
             .show(ctx, |ui| {
                 let outer = ui.max_rect();
+
+                // Video frame filling the entire window
                 if let Some(ref tex) = self.video_texture {
                     let tex_size = tex.size_vec2();
                     let aspect = if tex_size.y > 0.0 {
@@ -2720,7 +2986,7 @@ impl StreamFastApp {
                     });
                     let msg_rect = Rect::from_center_size(
                         outer.center(),
-                        Vec2::new((outer.width() - 80.0).clamp(260.0, 620.0), 160.0),
+                        Vec2::new((outer.width() - 80.0).clamp(280.0, 660.0), 170.0),
                     );
                     #[allow(deprecated)]
                     ui.allocate_ui_at_rect(msg_rect, |ui| {
@@ -2766,7 +3032,324 @@ impl StreamFastApp {
                         });
                     });
                 }
+
+                // Floating top bar gradient + minimal back arrow & backend badge
+                let top_grad = Rect::from_min_max(
+                    outer.min,
+                    Pos2::new(outer.right(), outer.top() + 72.0),
+                );
+                paint_vertical_gradient(
+                    ui.painter(),
+                    top_grad,
+                    Color32::from_black_alpha(175),
+                    Color32::TRANSPARENT,
+                );
+                let top_ui_rect = Rect::from_min_max(
+                    outer.min + Vec2::new(20.0, 16.0),
+                    Pos2::new(outer.right() - 20.0, outer.top() + 56.0),
+                );
+                #[allow(deprecated)]
+                ui.allocate_ui_at_rect(top_ui_rect, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("<-")
+                                        .size(20.0)
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                )
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(Stroke::NONE)
+                                .rounding(Rounding::ZERO),
+                            )
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            exit_player = true;
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let backend_label = self.player.capabilities().backend_name;
+                            badge(
+                                ui,
+                                backend_label,
+                                if backend_label == "libmpv" {
+                                    Color32::from_rgb(32, 118, 66)
+                                } else {
+                                    Color32::from_rgba_unmultiplied(40, 44, 56, 210)
+                                },
+                            );
+                        });
+                    });
+                });
+
+                // Floating bottom gradient overlay (Netflix style with app colors)
+                let bot_h = 98.0_f32;
+                let bot_rect = Rect::from_min_max(
+                    Pos2::new(outer.left(), outer.bottom() - bot_h),
+                    outer.right_bottom(),
+                );
+                paint_vertical_gradient(
+                    ui.painter(),
+                    bot_rect,
+                    Color32::TRANSPARENT,
+                    Color32::from_rgba_unmultiplied(10, 12, 16, 232),
+                );
+
+                // Red progress bar with knob + time remaining on the right
+                let dur = status.duration_secs.max(0.0);
+                let mut pos = self
+                    .seek_drag_secs
+                    .unwrap_or(status.position_secs)
+                    .clamp(0.0, dur.max(0.01));
+                let bar_y = outer.bottom() - 58.0;
+                let bar_rect = Rect::from_min_max(
+                    Pos2::new(outer.left() + 24.0, bar_y - 3.0),
+                    Pos2::new(outer.right() - 94.0, bar_y + 3.0),
+                );
+                let bar_resp = ui.interact(
+                    bar_rect.expand2(Vec2::new(0.0, 10.0)),
+                    egui::Id::new("player_seek_bar"),
+                    egui::Sense::click_and_drag(),
+                );
+                if (bar_resp.clicked() || bar_resp.dragged()) && dur > 0.0 {
+                    if let Some(pointer) = bar_resp.interact_pointer_pos() {
+                        let frac =
+                            ((pointer.x - bar_rect.left()) / bar_rect.width()).clamp(0.0, 1.0);
+                        pos = frac as f64 * dur;
+                        self.seek_drag_secs = Some(pos);
+                        if bar_resp.clicked() {
+                            let _ = self.player.seek(pos);
+                            self.seek_drag_secs = None;
+                        }
+                    }
+                }
+                if bar_resp.drag_stopped() {
+                    if let Err(e) = self.player.seek(pos) {
+                        self.player_error = Some(e);
+                    }
+                    self.seek_drag_secs = None;
+                }
+                let _ = bar_resp.on_hover_cursor(CursorIcon::PointingHand);
+
+                let progress = if dur > 0.0 {
+                    (pos / dur).clamp(0.0, 1.0) as f32
+                } else {
+                    0.0
+                };
+                ui.painter()
+                    .rect_filled(bar_rect, Rounding::ZERO, Color32::from_rgb(72, 76, 88));
+                let filled_w = bar_rect.width() * progress;
+                let filled = Rect::from_min_max(
+                    bar_rect.min,
+                    Pos2::new(bar_rect.left() + filled_w, bar_rect.bottom()),
+                );
+                ui.painter().rect_filled(filled, Rounding::ZERO, ACCENT_RED);
+                ui.painter().circle_filled(
+                    Pos2::new(bar_rect.left() + filled_w, bar_rect.center().y),
+                    7.0,
+                    ACCENT_RED,
+                );
+                let remaining = (dur - pos).max(0.0);
+                ui.painter().text(
+                    Pos2::new(outer.right() - 24.0, bar_rect.center().y),
+                    egui::Align2::RIGHT_CENTER,
+                    format_time(remaining),
+                    FontId::monospace(13.0),
+                    Color32::WHITE,
+                );
+
+                // Bottom control row
+                let ctrl_rect = Rect::from_min_max(
+                    Pos2::new(outer.left() + 24.0, outer.bottom() - 44.0),
+                    Pos2::new(outer.right() - 24.0, outer.bottom() - 10.0),
+                );
+                #[allow(deprecated)]
+                ui.allocate_ui_at_rect(ctrl_rect, |ui| {
+                    ui.horizontal(|ui| {
+                        let is_playing = status.state == PlaybackState::Playing;
+                        let toggle_lbl = if is_playing { "||" } else { ">" };
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(toggle_lbl)
+                                        .size(16.0)
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                )
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(Stroke::NONE)
+                                .rounding(Rounding::ZERO)
+                                .min_size(Vec2::new(34.0, 28.0)),
+                            )
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            let res = if is_playing {
+                                self.player.pause()
+                            } else {
+                                self.player.play()
+                            };
+                            if let Err(e) = res {
+                                self.player_error = Some(e);
+                            }
+                        }
+
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("-10").size(13.0).color(Color32::WHITE),
+                                )
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(Stroke::NONE)
+                                .rounding(Rounding::ZERO),
+                            )
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            seek_delta = Some(-10.0);
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("+10").size(13.0).color(Color32::WHITE),
+                                )
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(Stroke::NONE)
+                                .rounding(Rounding::ZERO),
+                            )
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            seek_delta = Some(10.0);
+                        }
+
+                        ui.add_space(16.0);
+                        if let Some(ref title) = self.active_stream_title {
+                            ui.label(
+                                RichText::new(truncate_text(title, 56))
+                                    .size(14.0)
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            );
+                        }
+
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if !self.streams.is_empty()
+                                && ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("Versioni")
+                                                .size(12.5)
+                                                .color(Color32::WHITE),
+                                        )
+                                        .fill(if self.show_versions_modal {
+                                            ACCENT_RED
+                                        } else {
+                                            BG_CARD
+                                        })
+                                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                        .rounding(Rounding::ZERO),
+                                    )
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .clicked()
+                            {
+                                self.show_versions_modal = !self.show_versions_modal;
+                            }
+
+                            ui.add_space(8.0);
+                            let sub_tracks = self.player.sub_tracks();
+                            let active_sub_label = sub_tracks
+                                .iter()
+                                .find(|t| t.selected)
+                                .map(|t| truncate_text(&t.label, 12))
+                                .unwrap_or_else(|| self.selected_sub.clone());
+                            let mut pick_sub: Option<i64> = None;
+                            egui::ComboBox::from_id_salt("player_sub_lang")
+                                .selected_text(format!("Sub: {active_sub_label}"))
+                                .width(104.0)
+                                .show_ui(ui, |ui| {
+                                    if sub_tracks.is_empty() {
+                                        for lang in SUB_LANG_OPTIONS {
+                                            ui.selectable_value(
+                                                &mut self.selected_sub,
+                                                (*lang).to_string(),
+                                                *lang,
+                                            )
+                                            .on_hover_cursor(CursorIcon::PointingHand);
+                                        }
+                                    } else {
+                                        let none_sel = !sub_tracks.iter().any(|t| t.selected);
+                                        if ui
+                                            .selectable_label(none_sel, "Nessuno")
+                                            .on_hover_cursor(CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
+                                            pick_sub = Some(0);
+                                            self.selected_sub = "Nessuno".to_string();
+                                        }
+                                        for t in &sub_tracks {
+                                            if ui
+                                                .selectable_label(t.selected, &t.label)
+                                                .on_hover_cursor(CursorIcon::PointingHand)
+                                                .clicked()
+                                            {
+                                                pick_sub = Some(t.id);
+                                                self.selected_sub = t.label.clone();
+                                            }
+                                        }
+                                    }
+                                });
+                            if let Some(id) = pick_sub {
+                                self.player.set_sub_track(id);
+                            }
+
+                            ui.add_space(8.0);
+                            let audio_tracks = self.player.audio_tracks();
+                            let active_audio_label = audio_tracks
+                                .iter()
+                                .find(|t| t.selected)
+                                .map(|t| truncate_text(&t.label, 12))
+                                .unwrap_or_else(|| self.selected_audio.clone());
+                            let mut pick_audio: Option<i64> = None;
+                            egui::ComboBox::from_id_salt("player_audio_lang")
+                                .selected_text(format!("Audio: {active_audio_label}"))
+                                .width(114.0)
+                                .show_ui(ui, |ui| {
+                                    if audio_tracks.is_empty() {
+                                        for lang in AUDIO_LANG_OPTIONS {
+                                            ui.selectable_value(
+                                                &mut self.selected_audio,
+                                                (*lang).to_string(),
+                                                *lang,
+                                            )
+                                            .on_hover_cursor(CursorIcon::PointingHand);
+                                        }
+                                    } else {
+                                        for t in &audio_tracks {
+                                            if ui
+                                                .selectable_label(t.selected, &t.label)
+                                                .on_hover_cursor(CursorIcon::PointingHand)
+                                                .clicked()
+                                            {
+                                                pick_audio = Some(t.id);
+                                                self.selected_audio = t.label.clone();
+                                            }
+                                        }
+                                    }
+                                });
+                            if let Some(id) = pick_audio {
+                                self.player.set_audio_track(id);
+                            }
+                        });
+                    });
+                });
             });
+
+        if let Some(delta) = seek_delta {
+            let target = (status.position_secs + delta).max(0.0);
+            let _ = self.player.seek(target);
+        }
 
         if exit_player {
             self.player.stop();
@@ -2777,10 +3360,7 @@ impl StreamFastApp {
             self.video_frames_received = 0;
             self.player_error = None;
             self.show_versions_modal = false;
-            self.view = match self.selected_item_id.clone() {
-                Some(id) => View::Detail(id),
-                None => View::Browse,
-            };
+            self.view = View::Browse;
         }
     }
 }
@@ -2819,12 +3399,298 @@ impl eframe::App for StreamFastApp {
                     View::Login => self.render_login(ui, ctx),
                     View::Profiles => self.render_profiles(ui, ctx),
                     View::Browse => self.render_browse(ui, ctx),
-                    View::Detail(id) => self.render_detail(&id, ui, ctx),
                     View::Player => {}
                 });
         }
 
+        self.render_detail_modal(ctx);
         self.render_versions_modal(ctx);
+        self.render_settings_modal(ctx);
+    }
+}
+
+fn spawn_parallel_image_jobs(
+    jobs: Vec<(String, String)>,
+    client: Arc<AioStreamsClient>,
+    tx: Sender<WorkerMsg>,
+    ctx: egui::Context,
+    gen: u64,
+    is_poster: bool,
+) {
+    if jobs.is_empty() {
+        return;
+    }
+    let queue = Arc::new(Mutex::new(jobs));
+    let workers = 6.min(queue.lock().unwrap().len());
+    for _ in 0..workers {
+        let q = Arc::clone(&queue);
+        let c = Arc::clone(&client);
+        let tx = tx.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || loop {
+            let job = q.lock().unwrap().pop();
+            let Some((id, url)) = job else {
+                break;
+            };
+            if let Ok(image) = c.fetch_image(&url) {
+                let msg = if is_poster {
+                    WorkerMsg::PosterLoaded {
+                        gen,
+                        item_id: id,
+                        image,
+                    }
+                } else {
+                    WorkerMsg::EpisodeThumbLoaded {
+                        gen,
+                        episode_id: id,
+                        image,
+                    }
+                };
+                let _ = tx.send(msg);
+                ctx.request_repaint();
+            }
+        });
+    }
+}
+
+fn draw_catalog_row(
+    ui: &mut egui::Ui,
+    row_id: &str,
+    title: &str,
+    items: &[CatalogItem],
+    textures: &HashMap<String, TextureHandle>,
+    offsets: &mut HashMap<String, f32>,
+) -> Option<String> {
+    let mut clicked = None;
+    let mut delta = 0.0_f32;
+
+    ui.horizontal(|ui| {
+        ui.add_space(24.0);
+        ui.label(
+            RichText::new(title)
+                .size(21.0)
+                .strong()
+                .color(TEXT_PRIMARY),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(24.0);
+            if ui
+                .add(
+                    egui::Button::new(RichText::new(">").size(14.0).strong().color(Color32::WHITE))
+                        .fill(BG_CARD)
+                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                        .rounding(Rounding::ZERO)
+                        .min_size(Vec2::splat(28.0)),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
+                delta = 680.0;
+            }
+            ui.add_space(6.0);
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("<").size(14.0).strong().color(Color32::WHITE))
+                        .fill(BG_CARD)
+                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                        .rounding(Rounding::ZERO)
+                        .min_size(Vec2::splat(28.0)),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
+                delta = -680.0;
+            }
+        });
+    });
+    ui.add_space(12.0);
+
+    let step_offset = offsets.get(row_id).copied().unwrap_or(0.0);
+    let max_offset = ((items.len() as f32 * (POSTER_W + 14.0)) - (ui.available_width() - 48.0)).max(0.0);
+    let new_offset = (step_offset + delta).clamp(0.0, max_offset);
+    if delta != 0.0 {
+        offsets.insert(row_id.to_string(), new_offset);
+    }
+
+    let mut sa = egui::ScrollArea::horizontal()
+        .id_salt(format!("row_{row_id}"))
+        .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden);
+    if delta != 0.0 {
+        sa = sa.horizontal_scroll_offset(new_offset);
+    }
+    let out = sa.show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            for item in items {
+                if draw_poster_card(ui, item, textures.get(&item.id), POSTER_W, POSTER_H) {
+                    clicked = Some(item.id.clone());
+                }
+                ui.add_space(14.0);
+            }
+            ui.add_space(18.0);
+        });
+    });
+    if delta == 0.0 {
+        offsets.insert(row_id.to_string(), out.state.offset.x);
+    }
+    clicked
+}
+
+fn draw_poster_grid(
+    ui: &mut egui::Ui,
+    items: &[CatalogItem],
+    textures: &HashMap<String, TextureHandle>,
+) -> Option<String> {
+    let mut clicked = None;
+    let avail = (ui.available_width() - 48.0).max(240.0);
+    let gap = 16.0;
+    let cols = ((avail + gap) / (POSTER_W + gap)).floor().max(2.0) as usize;
+    for chunk in items.chunks(cols) {
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            for item in chunk {
+                if draw_poster_card(ui, item, textures.get(&item.id), POSTER_W, POSTER_H) {
+                    clicked = Some(item.id.clone());
+                }
+                ui.add_space(gap);
+            }
+        });
+        ui.add_space(20.0);
+    }
+    clicked
+}
+
+fn draw_poster_card(
+    ui: &mut egui::Ui,
+    item: &CatalogItem,
+    tex: Option<&TextureHandle>,
+    card_w: f32,
+    poster_h: f32,
+) -> bool {
+    let (card_rect, resp) =
+        ui.allocate_exact_size(Vec2::new(card_w, poster_h + 28.0), egui::Sense::click());
+    let p_rect = Rect::from_min_size(card_rect.min, Vec2::new(card_w, poster_h));
+    let hovered = resp.hovered();
+    let painter = ui.painter();
+    if let Some(tex) = tex {
+        let uv = cover_uv(tex.size_vec2(), p_rect.size());
+        painter.image(
+            tex.id(),
+            p_rect,
+            uv,
+            if hovered {
+                Color32::WHITE
+            } else {
+                Color32::from_gray(236)
+            },
+        );
+    } else {
+        painter.rect_filled(p_rect, Rounding::ZERO, BG_CARD);
+        painter.text(
+            p_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            truncate_text(&item.name, 22),
+            FontId::proportional(13.0),
+            TEXT_MUTED,
+        );
+    }
+    painter.rect_stroke(
+        p_rect,
+        Rounding::ZERO,
+        if hovered {
+            Stroke::new(2.0_f32, Color32::WHITE)
+        } else {
+            Stroke::new(1.0_f32, Color32::from_rgb(32, 36, 46))
+        },
+    );
+    painter.text(
+        Pos2::new(card_rect.left() + 2.0, p_rect.bottom() + 6.0),
+        egui::Align2::LEFT_TOP,
+        truncate_text(&item.name, 26),
+        FontId::proportional(13.5),
+        if hovered { Color32::WHITE } else { TEXT_MUTED },
+    );
+    resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+fn draw_aiostreams_badges(ui: &mut egui::Ui, stream: &StreamVersion, raw: &str) {
+    let up = raw.to_ascii_uppercase();
+
+    // Languages
+    for lang in detect_languages(raw) {
+        badge(ui, &lang, Color32::from_rgb(24, 92, 86));
+    }
+    if up.contains("SUB") && up.contains("IT") {
+        badge(ui, "SUB IT", Color32::from_rgb(130, 98, 28));
+    }
+
+    // Resolution
+    if let Some(ref res) = stream.resolution {
+        let lbl = if res == "2160p" { "4K UHD" } else { res.as_str() };
+        badge(ui, lbl, Color32::from_rgb(48, 56, 72));
+    }
+
+    // Source
+    for (needle, lbl) in [
+        ("REMUX", "REMUX"),
+        ("WEB-DL", "WEB-DL"),
+        ("WEBDL", "WEB-DL"),
+        ("WEBRIP", "WEBRip"),
+        ("BLURAY", "BluRay"),
+        ("BDRIP", "BDRip"),
+    ] {
+        if up.contains(needle) {
+            badge(ui, lbl, Color32::from_rgb(32, 108, 66));
+            break;
+        }
+    }
+
+    // Dynamic range / HDR / Dolby Vision
+    if stream.dynamic_range != DynamicRange::Sdr {
+        let (lbl, col) = match stream.dynamic_range {
+            DynamicRange::DolbyVision => ("DOLBY VISION", Color32::from_rgb(168, 96, 20)),
+            DynamicRange::Hdr10Plus => ("HDR10+", Color32::from_rgb(168, 96, 20)),
+            DynamicRange::Hdr10 => ("HDR10", Color32::from_rgb(150, 90, 24)),
+            DynamicRange::Hlg => ("HLG", Color32::from_rgb(120, 90, 36)),
+            DynamicRange::Sdr => ("SDR", Color32::from_gray(64)),
+        };
+        badge(ui, lbl, col);
+    }
+
+    // Audio
+    if stream.dolby_atmos {
+        badge(ui, "DOLBY ATMOS", Color32::from_rgb(112, 48, 146));
+    }
+    if let Some(ref ac) = stream.audio_codec {
+        let lbl = match ac {
+            AudioCodec::Eac3 => "DOLBY DIGITAL+",
+            AudioCodec::Ac3 => "DD",
+            AudioCodec::TrueHd => "TrueHD",
+            AudioCodec::Dts => "DTS",
+            AudioCodec::Flac => "FLAC",
+            AudioCodec::Opus => "Opus",
+            AudioCodec::Aac => "AAC",
+            AudioCodec::Unknown(s) => s.as_str(),
+        };
+        badge(ui, lbl, Color32::from_rgb(44, 60, 82));
+    }
+    if up.contains("7.1") {
+        badge(ui, "7.1", Color32::from_rgb(52, 58, 70));
+    } else if up.contains("5.1") {
+        badge(ui, "5.1", Color32::from_rgb(52, 58, 70));
+    }
+
+    // Video codec
+    if let Some(ref vc) = stream.video_codec {
+        badge(ui, video_codec_label(vc), Color32::from_rgb(56, 62, 76));
+    }
+
+    // Size & cache
+    if let Some(ref sz) = stream.size_label {
+        badge(ui, sz, Color32::from_gray(54));
+    }
+    if stream.is_cached {
+        badge(ui, "In libreria", Color32::from_rgb(28, 118, 62));
     }
 }
 
@@ -2867,112 +3733,6 @@ fn paint_vertical_gradient(painter: &egui::Painter, rect: Rect, top: Color32, bo
     mesh.add_triangle(idx, idx + 1, idx + 2);
     mesh.add_triangle(idx, idx + 2, idx + 3);
     painter.add(egui::Shape::mesh(mesh));
-}
-
-fn draw_poster_grid(
-    ui: &mut egui::Ui,
-    items: &[CatalogItem],
-    textures: &HashMap<String, TextureHandle>,
-) -> Option<String> {
-    let mut clicked = None;
-    let avail = (ui.available_width() - 48.0).max(200.0);
-    let card_w = 156.0;
-    let gap = 14.0;
-    let cols = ((avail + gap) / (card_w + gap)).floor().max(2.0) as usize;
-    for chunk in items.chunks(cols) {
-        ui.horizontal(|ui| {
-            ui.add_space(24.0);
-            for item in chunk {
-                if draw_poster_card(ui, item, textures.get(&item.id), card_w, 230.0) {
-                    clicked = Some(item.id.clone());
-                }
-                ui.add_space(gap);
-            }
-        });
-        ui.add_space(18.0);
-    }
-    clicked
-}
-
-fn draw_poster_card(
-    ui: &mut egui::Ui,
-    item: &CatalogItem,
-    tex: Option<&TextureHandle>,
-    card_w: f32,
-    poster_h: f32,
-) -> bool {
-    let (card_rect, resp) =
-        ui.allocate_exact_size(Vec2::new(card_w, poster_h + 30.0), egui::Sense::click());
-    let p_rect = Rect::from_min_size(card_rect.min, Vec2::new(card_w, poster_h));
-    let hovered = resp.hovered();
-    let painter = ui.painter();
-    if let Some(tex) = tex {
-        let uv = cover_uv(tex.size_vec2(), p_rect.size());
-        painter.image(
-            tex.id(),
-            p_rect,
-            uv,
-            if hovered {
-                Color32::WHITE
-            } else {
-                Color32::from_gray(236)
-            },
-        );
-    } else {
-        painter.rect_filled(p_rect, Rounding::ZERO, BG_CARD);
-        painter.text(
-            p_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            truncate_text(&item.name, 22),
-            FontId::proportional(12.5),
-            TEXT_MUTED,
-        );
-    }
-    painter.rect_stroke(
-        p_rect,
-        Rounding::ZERO,
-        if hovered {
-            Stroke::new(2.0_f32, Color32::WHITE)
-        } else {
-            Stroke::new(1.0_f32, Color32::from_rgb(32, 36, 46))
-        },
-    );
-    painter.text(
-        Pos2::new(card_rect.left() + 2.0, p_rect.bottom() + 6.0),
-        egui::Align2::LEFT_TOP,
-        truncate_text(&item.name, 22),
-        FontId::proportional(13.0),
-        if hovered { Color32::WHITE } else { TEXT_MUTED },
-    );
-    resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
-}
-
-fn draw_stream_badges(ui: &mut egui::Ui, stream: &StreamVersion) {
-    if let Some(ref res) = stream.resolution {
-        badge(ui, res, Color32::from_rgb(40, 92, 160));
-    }
-    if let Some(ref vc) = stream.video_codec {
-        badge(ui, video_codec_label(vc), Color32::from_rgb(60, 72, 92));
-    }
-    if stream.dynamic_range != DynamicRange::Sdr {
-        badge(
-            ui,
-            dynamic_range_label(stream.dynamic_range),
-            Color32::from_rgb(168, 96, 20),
-        );
-    }
-    if let Some(ref ac) = stream.audio_codec {
-        badge(ui, audio_codec_label(ac), Color32::from_rgb(42, 108, 86));
-    }
-    if stream.dolby_atmos {
-        badge(ui, "Atmos", Color32::from_rgb(122, 52, 152));
-    }
-    if let Some(ref sz) = stream.size_label {
-        badge(ui, sz, Color32::from_gray(64));
-    }
-    if stream.is_cached {
-        badge(ui, "Cached", Color32::from_rgb(32, 128, 66));
-    }
 }
 
 fn is_series(media_type: &str) -> bool {
@@ -3022,9 +3782,9 @@ fn badge(ui: &mut egui::Ui, label: &str, bg: Color32) {
     egui::Frame::none()
         .fill(bg)
         .rounding(Rounding::ZERO)
-        .inner_margin(Margin::symmetric(6.0, 2.0))
+        .inner_margin(Margin::symmetric(7.0, 3.0))
         .show(ui, |ui| {
-            ui.label(RichText::new(label).size(11.5).color(Color32::WHITE));
+            ui.label(RichText::new(label).size(11.0).strong().color(Color32::WHITE));
         });
 }
 
@@ -3043,35 +3803,12 @@ fn format_time(secs: f64) -> String {
     format!("{:02}:{:02}", total / 60, total % 60)
 }
 
-fn dynamic_range_label(dr: DynamicRange) -> &'static str {
-    match dr {
-        DynamicRange::Sdr => "SDR",
-        DynamicRange::Hdr10 => "HDR10",
-        DynamicRange::Hdr10Plus => "HDR10+",
-        DynamicRange::Hlg => "HLG",
-        DynamicRange::DolbyVision => "DV",
-    }
-}
-
 fn video_codec_label(vc: &VideoCodec) -> &str {
     match vc {
-        VideoCodec::H264 => "H.264",
+        VideoCodec::H264 => "AVC",
         VideoCodec::Hevc => "HEVC",
         VideoCodec::Av1 => "AV1",
         VideoCodec::Vp9 => "VP9",
         VideoCodec::Unknown(s) => s.as_str(),
-    }
-}
-
-fn audio_codec_label(ac: &AudioCodec) -> &str {
-    match ac {
-        AudioCodec::Aac => "AAC",
-        AudioCodec::Opus => "Opus",
-        AudioCodec::Flac => "FLAC",
-        AudioCodec::Ac3 => "AC-3",
-        AudioCodec::Eac3 => "E-AC-3",
-        AudioCodec::TrueHd => "TrueHD",
-        AudioCodec::Dts => "DTS",
-        AudioCodec::Unknown(s) => s.as_str(),
     }
 }

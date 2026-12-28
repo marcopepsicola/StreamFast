@@ -6,6 +6,10 @@ pub struct AioConfig {
     pub uuid: String,
     pub password: String,
     pub active_profile_id: Option<String>,
+    #[serde(default)]
+    pub default_audio_lang: Option<String>,
+    #[serde(default)]
+    pub default_sub_lang: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,6 +74,7 @@ pub struct CatalogItem {
     pub media_type: String,
     pub name: String,
     pub poster: Option<String>,
+    pub backdrop: Option<String>,
     pub poster_shape: Option<String>,
     pub description: Option<String>,
     pub release_info: Option<String>,

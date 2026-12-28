@@ -72,6 +72,8 @@ fn probe_streams_non_http_schemes_and_401_500() {
         uuid: "u".into(),
         password: "p".into(),
         active_profile_id: None,
+        default_audio_lang: None,
+        default_sub_lang: None,
     });
 
     let mixed = client.fetch_streams("movie", "mixed").expect("mixed");

@@ -179,6 +179,8 @@ struct JfItem {
     community_rating: Option<f32>,
     #[serde(default, rename = "ImageTags")]
     image_tags: Option<serde_json::Value>,
+    #[serde(default, rename = "BackdropImageTags")]
+    backdrop_image_tags: Vec<String>,
     #[serde(default, rename = "IndexNumber")]
     index_number: Option<u32>,
     #[serde(default, rename = "ParentIndexNumber")]
@@ -288,6 +290,31 @@ impl AioStreamsClient {
             .map_err(|e| format!("failed to parse manifest JSON: {e}"))
     }
 
+    pub fn fetch_continue_watching(&self, profile_id: Option<&str>) -> Result<Vec<CatalogItem>, String> {
+        if !self.is_jellyfin {
+            return Ok(Vec::new());
+        }
+        let sess = self.jf_ensure_session()?;
+        let uid = profile_id
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&sess.user_id);
+        let url = format!(
+            "{}/Users/{}/Items/Resume?Recursive=true&IncludeItemTypes=Movie,Episode,Series&Fields=Overview,CommunityRating,ProductionYear,ImageTags,BackdropImageTags&Limit=20",
+            self.config.base_url,
+            percent_encode(uid),
+        );
+        let body = self
+            .jf_get_bytes(&url, Some(&sess.access_token))
+            .map_err(HttpError::into_string)?;
+        let env: JfItemsEnvelope = serde_json::from_slice(&body)
+            .map_err(|e| format!("failed to parse Resume items: {e}"))?;
+        Ok(env
+            .items
+            .into_iter()
+            .map(|it| self.jf_map_item(it, &sess.access_token, "movie"))
+            .collect())
+    }
+
     pub fn search(&self, query: &str, catalogs: &[CatalogRef]) -> Result<Vec<CatalogItem>, String> {
         let q = query.trim();
         if q.is_empty() {
@@ -318,6 +345,7 @@ impl AioStreamsClient {
                                     media_type: m.media_type,
                                     name: m.name,
                                     poster: m.poster,
+                                    backdrop: None,
                                     poster_shape: m.poster_shape,
                                     description: m.description,
                                     release_info: m.release_info,
@@ -371,6 +399,7 @@ impl AioStreamsClient {
                 media_type: m.media_type,
                 name: m.name,
                 poster: m.poster,
+                backdrop: None,
                 poster_shape: m.poster_shape,
                 description: m.description,
                 release_info: m.release_info,
@@ -551,7 +580,7 @@ impl AioStreamsClient {
                     .map(|t| (t / 600_000_000) as u32)
                     .filter(|&m| m > 0);
                 let image_url = Some(format!(
-                    "{}/Items/{}/Images/Primary?maxWidth=480&api_key={}",
+                    "{}/Items/{}/Images/Primary?maxWidth=360&quality=75&api_key={}",
                     self.config.base_url,
                     percent_encode(&it.id),
                     percent_encode(&sess.access_token),
@@ -675,7 +704,7 @@ impl AioStreamsClient {
         for u in list {
             let avatar_url = u.primary_image_tag.as_ref().map(|tag| {
                 format!(
-                    "{}/Users/{}/Images/Primary?tag={}&maxWidth=128&api_key={}",
+                    "{}/Users/{}/Images/Primary?tag={}&maxWidth=160&quality=80&api_key={}",
                     self.config.base_url,
                     percent_encode(&u.id),
                     percent_encode(tag),
@@ -738,7 +767,7 @@ impl AioStreamsClient {
     fn jf_search(&self, query: &str) -> Result<Vec<CatalogItem>, String> {
         let sess = self.jf_ensure_session()?;
         let url = format!(
-            "{}/Users/{}/Items?SearchTerm={}&Recursive=true&IncludeItemTypes=Movie,Series&Fields=Overview,CommunityRating,ProductionYear,ImageTags&Limit=40",
+            "{}/Users/{}/Items?SearchTerm={}&Recursive=true&IncludeItemTypes=Movie,Series&Fields=Overview,CommunityRating,ProductionYear,ImageTags,BackdropImageTags&Limit=40",
             self.config.base_url,
             percent_encode(&sess.user_id),
             percent_encode(query),
@@ -763,18 +792,27 @@ impl AioStreamsClient {
             .and_then(|v| v.as_str());
         let poster = Some(match primary_tag {
             Some(tag) if !tag.is_empty() => format!(
-                "{}/Items/{}/Images/Primary?tag={}&maxWidth=480&api_key={}",
+                "{}/Items/{}/Images/Primary?tag={}&maxWidth=300&quality=78&api_key={}",
                 self.config.base_url,
                 percent_encode(&it.id),
                 percent_encode(tag),
                 percent_encode(token),
             ),
             _ => format!(
-                "{}/Items/{}/Images/Primary?maxWidth=480&api_key={}",
+                "{}/Items/{}/Images/Primary?maxWidth=300&quality=78&api_key={}",
                 self.config.base_url,
                 percent_encode(&it.id),
                 percent_encode(token),
             ),
+        });
+        let backdrop = it.backdrop_image_tags.first().map(|tag| {
+            format!(
+                "{}/Items/{}/Images/Backdrop/0?tag={}&maxWidth=960&quality=78&api_key={}",
+                self.config.base_url,
+                percent_encode(&it.id),
+                percent_encode(tag),
+                percent_encode(token),
+            )
         });
         let item_media_type = match it.item_type.as_deref() {
             Some("Series") => "series".to_string(),
@@ -786,6 +824,7 @@ impl AioStreamsClient {
             media_type: item_media_type,
             name: it.name,
             poster,
+            backdrop,
             poster_shape: Some("poster".to_string()),
             description: it.overview,
             release_info: it.production_year.map(|y| y.to_string()),
@@ -797,7 +836,7 @@ impl AioStreamsClient {
     fn jf_fetch_catalog(&self, media_type: &str, catalog_id: &str) -> Result<Vec<CatalogItem>, String> {
         let sess = self.jf_ensure_session()?;
         let url = format!(
-            "{}/Users/{}/Items?ParentId={}&Recursive=true&IncludeItemTypes=Movie,Series&Fields=Overview,CommunityRating,ProductionYear,ImageTags&Limit=60",
+            "{}/Users/{}/Items?ParentId={}&Recursive=true&IncludeItemTypes=Movie,Series&Fields=Overview,CommunityRating,ProductionYear,ImageTags,BackdropImageTags&Limit=60",
             self.config.base_url,
             percent_encode(&sess.user_id),
             percent_encode(catalog_id),
