@@ -217,8 +217,10 @@ pub struct StreamFastApp {
     backdrop_textures: HashMap<String, TextureHandle>,
     backdrops_requested: HashSet<String>,
 
-    // Series seasons & episodes state
+    // Series seasons & episodes state (cached in memory for instant reopening)
     seasons: Vec<Season>,
+    seasons_cache: HashMap<String, Vec<Season>>,
+    episodes_cache: HashMap<String, Vec<Episode>>,
     seasons_series_id: Option<String>,
     selected_season_idx: usize,
     episodes: Vec<Episode>,
@@ -386,6 +388,8 @@ impl StreamFastApp {
             backdrop_textures: HashMap::new(),
             backdrops_requested: HashSet::new(),
             seasons: Vec::new(),
+            seasons_cache: HashMap::new(),
+            episodes_cache: HashMap::new(),
             seasons_series_id: None,
             selected_season_idx: 0,
             episodes: Vec::new(),
@@ -727,10 +731,20 @@ impl StreamFastApp {
     }
 
     fn load_seasons(&mut self, series_id: &str, ctx: &egui::Context) {
+        self.seasons_series_id = Some(series_id.to_string());
+        if let Some(cached) = self.seasons_cache.get(series_id).cloned() {
+            self.seasons = cached;
+            self.selected_season_idx = 0;
+            if let Some(first) = self.seasons.first().cloned() {
+                self.load_episodes(series_id, first, ctx);
+            } else {
+                self.episodes_loading = false;
+            }
+            return;
+        }
         let Some(ref client) = self.client else {
             return;
         };
-        self.seasons_series_id = Some(series_id.to_string());
         self.episodes_loading = true;
         let gen = self.generation;
         let client = Arc::clone(client);
@@ -750,6 +764,15 @@ impl StreamFastApp {
     }
 
     fn load_episodes(&mut self, series_id: &str, season: Season, ctx: &egui::Context) {
+        let cache_key = format!("{series_id}:{}", season.id);
+        if let Some(cached) = self.episodes_cache.get(&cache_key).cloned() {
+            self.episodes = cached;
+            self.episodes_loading = false;
+            self.selected_episode_id = None;
+            self.selected_episode_label = None;
+            self.streams.clear();
+            return;
+        }
         let Some(ref client) = self.client else {
             return;
         };
@@ -1118,6 +1141,7 @@ impl StreamFastApp {
                 } if gen == self.generation && self.seasons_series_id.as_deref() == Some(&series_id) => {
                     match res {
                         Ok(seasons) => {
+                            self.seasons_cache.insert(series_id.clone(), seasons.clone());
                             self.seasons = seasons;
                             self.selected_season_idx = 0;
                             if let Some(first) = self.seasons.first().cloned() {
@@ -1140,6 +1164,10 @@ impl StreamFastApp {
                     self.episodes_loading = false;
                     match res {
                         Ok(eps) => {
+                            if let Some(season) = self.seasons.get(self.selected_season_idx) {
+                                let cache_key = format!("{series_id}:{}", season.id);
+                                self.episodes_cache.insert(cache_key, eps.clone());
+                            }
                             self.load_episode_thumbs(&eps, ctx);
                             self.episodes = eps;
                         }
