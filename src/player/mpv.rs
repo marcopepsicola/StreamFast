@@ -57,6 +57,7 @@ type FnMpvGetProperty =
 type FnMpvGetPropertyString = unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_char;
 type FnMpvFree = unsafe extern "C" fn(*mut c_void);
 type FnMpvCommand = unsafe extern "C" fn(*mut c_void, *const *const c_char) -> c_int;
+type FnMpvCommandAsync = unsafe extern "C" fn(*mut c_void, u64, *const *const c_char) -> c_int;
 type FnMpvWaitEvent = unsafe extern "C" fn(*mut c_void, f64) -> *mut MpvEvent;
 type FnMpvRenderContextCreate =
     unsafe extern "C" fn(*mut *mut c_void, *mut c_void, *mut MpvRenderParam) -> c_int;
@@ -173,6 +174,7 @@ struct MpvApi {
     get_property_string: FnMpvGetPropertyString,
     free: FnMpvFree,
     command: FnMpvCommand,
+    command_async: FnMpvCommandAsync,
     wait_event: FnMpvWaitEvent,
     render_context_create: FnMpvRenderContextCreate,
     render_context_render: FnMpvRenderContextRender,
@@ -243,6 +245,7 @@ impl MpvApi {
                         get_property_string: lib.sym("mpv_get_property_string")?,
                         free: lib.sym("mpv_free")?,
                         command: lib.sym("mpv_command")?,
+                        command_async: lib.sym("mpv_command_async")?,
                         wait_event: lib.sym("mpv_wait_event")?,
                         render_context_create: lib.sym("mpv_render_context_create")?,
                         render_context_render: lib.sym("mpv_render_context_render")?,
@@ -314,6 +317,7 @@ impl MpvPlayer {
         p.set_option("demuxer-max-back-bytes", "128MiB");
         p.set_option("demuxer-readahead-secs", "60");
         p.set_option("tone-mapping", "auto");
+        p.set_option("network-timeout", "15");
         p.set_option("sub-auto", "fuzzy");
         p.set_option("audio-channels", "auto");
         p.set_option("terminal", "no");
@@ -437,6 +441,21 @@ impl MpvPlayer {
         let s = unsafe { CStr::from_ptr(ptr).to_string_lossy().into_owned() };
         unsafe { (self.api.free)(ptr.cast()) };
         Some(s)
+    }
+
+    fn command_async(&self, args: &[&str]) -> Result<(), String> {
+        let c_args: Vec<CString> = args
+            .iter()
+            .map(|a| CString::new(*a).map_err(|e| format!("mpv arg error: {e}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut ptrs: Vec<*const c_char> = c_args.iter().map(|c| c.as_ptr()).collect();
+        ptrs.push(std::ptr::null());
+        let rc = unsafe { (self.api.command_async)(self.handle, 0, ptrs.as_ptr()) };
+        if rc < 0 {
+            Err(format!("mpv command_async error ({rc})"))
+        } else {
+            Ok(())
+        }
     }
 
     fn command(&self, args: &[&str]) -> Result<(), String> {
@@ -602,7 +621,8 @@ impl MediaPlayer for MpvPlayer {
         self.tracks = MediaTrackInfo::default();
         self.state = PlaybackState::Loading;
         self.set_flag("pause", false);
-        self.command(&["loadfile", url_or_path, "replace"])
+        // Non-blocking async load so UI never freezes or crashes on slow streams
+        self.command_async(&["loadfile", url_or_path, "replace"])
     }
 
     fn play(&mut self) -> Result<(), String> {
@@ -630,7 +650,7 @@ impl MediaPlayer for MpvPlayer {
     }
 
     fn stop(&mut self) {
-        let _ = self.command(&["stop"]);
+        let _ = self.command_async(&["stop"]);
         self.state = PlaybackState::Idle;
         self.tracks = MediaTrackInfo::default();
     }

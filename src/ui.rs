@@ -620,7 +620,7 @@ impl StreamFastApp {
                 });
                 ctx_m.request_repaint();
 
-                for cat in catalogs.into_iter().take(10) {
+                for cat in catalogs.into_iter().take(6) {
                     let cc = Arc::clone(&c);
                     let tx_c = tx_m.clone();
                     let ctx_c = ctx_m.clone();
@@ -1079,11 +1079,15 @@ impl StreamFastApp {
                     self.search_loading = false;
                     match res {
                         Ok(items) => {
+                            let mut seen: HashSet<String> =
+                                self.search_results.iter().map(|i| i.id.clone()).collect();
                             for it in &items {
                                 self.items_by_id.insert(it.id.clone(), it.clone());
+                                if seen.insert(it.id.clone()) {
+                                    self.search_results.push(it.clone());
+                                }
                             }
                             self.load_posters(&items, ctx);
-                            self.search_results = items;
                             self.search_error = None;
                         }
                         Err(e) => {
@@ -1484,11 +1488,26 @@ impl StreamFastApp {
                             );
                             if resp.changed() {
                                 self.search_last_change = Some(Instant::now());
-                                if self.search_query.trim().is_empty() {
+                                let q = self.search_query.trim().to_ascii_lowercase();
+                                if q.is_empty() {
                                     self.search_submitted.clear();
                                     self.search_results.clear();
                                     self.search_error = None;
                                     self.search_loading = false;
+                                } else {
+                                    // Instant 0ms local results while remote AIOStreams search loads
+                                    self.search_submitted = self.search_query.trim().to_string();
+                                    self.search_results = self
+                                        .items_by_id
+                                        .values()
+                                        .filter(|it| it.name.to_ascii_lowercase().contains(&q))
+                                        .cloned()
+                                        .collect();
+                                    self.show_detail_modal = false;
+                                    self.show_versions_modal = false;
+                                    if self.view != View::Browse {
+                                        self.view = View::Browse;
+                                    }
                                 }
                             }
                             if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -1539,11 +1558,11 @@ impl StreamFastApp {
             self.search_last_change = None;
             self.trigger_search(ctx);
         } else if let Some(changed_at) = self.search_last_change {
-            if changed_at.elapsed() >= Duration::from_millis(320) {
+            if changed_at.elapsed() >= Duration::from_millis(180) {
                 self.search_last_change = None;
                 self.trigger_search(ctx);
             } else {
-                ctx.request_repaint_after(Duration::from_millis(90));
+                ctx.request_repaint_after(Duration::from_millis(60));
             }
         }
 
@@ -2447,6 +2466,7 @@ impl StreamFastApp {
         let mut fetch_movie_versions = false;
         let mut next_season: Option<(usize, Season)> = None;
         let mut clicked_ep: Option<Episode> = None;
+        let mut switch_detail_id: Option<String> = None;
 
         let screen = ctx.screen_rect();
         // Scrim MUST be strictly BELOW the modal box (Middle < Foreground) so clicks work!
@@ -2829,16 +2849,58 @@ impl StreamFastApp {
                                                     {
                                                         clicked_ep = Some(ep.clone());
                                                     }
-                                                    ui.add_space(8.0);
+                                                    ui.add_space(12.0);
                                                 }
                                             }
+                                        } else {
+                                            // Movie "Altri titoli simili" section so Movie modal feels rich
+                                            let similar: Vec<CatalogItem> = self
+                                                .items_by_id
+                                                .values()
+                                                .filter(|it| {
+                                                    it.id != item.id && !is_series(&it.media_type)
+                                                })
+                                                .take(4)
+                                                .cloned()
+                                                .collect();
+                                            if !similar.is_empty() {
+                                                ui.add_space(22.0);
+                                                ui.label(
+                                                    RichText::new("Altri titoli simili")
+                                                        .size(18.0)
+                                                        .strong()
+                                                        .color(Color32::WHITE),
+                                                );
+                                                ui.add_space(12.0);
+                                                ui.horizontal(|ui| {
+                                                    let sim_w = ((modal_w - 56.0 - 36.0) / 4.0)
+                                                        .clamp(120.0, 190.0);
+                                                    let sim_h = sim_w * 1.46;
+                                                    for sim in &similar {
+                                                        if draw_poster_card(
+                                                            ui,
+                                                            sim,
+                                                            self.poster_textures.get(&sim.id),
+                                                            sim_w,
+                                                            sim_h,
+                                                        ) {
+                                                            switch_detail_id = Some(sim.id.clone());
+                                                        }
+                                                        ui.add_space(12.0);
+                                                    }
+                                                });
+                                            }
                                         }
-                                        ui.add_space(20.0);
+                                        ui.add_space(28.0);
                                     });
                             });
                     });
             });
 
+        if let Some(next_id) = switch_detail_id {
+            self.open_detail(next_id, ctx);
+            return;
+        }
         if close {
             self.show_detail_modal = false;
         }
@@ -2881,8 +2943,9 @@ impl StreamFastApp {
                 }
             });
 
-        let modal_w = (screen.width() - 80.0).clamp(520.0, 860.0);
-        let modal_h = (screen.height() - 80.0).clamp(380.0, 620.0);
+        let modal_w = (screen.width() - 120.0).clamp(480.0, 680.0);
+        let modal_h = (screen.height() - 90.0).clamp(460.0, 740.0);
+        let scroll_h = (modal_h - 150.0).max(320.0);
         let filter_q = self.versions_filter.trim().to_ascii_lowercase();
 
         egui::Area::new(egui::Id::new("versions_modal_box"))
@@ -2987,12 +3050,17 @@ impl StreamFastApp {
                                 ui.add_space(60.0);
                             });
                         } else {
-                            egui::ScrollArea::vertical()
-                                .id_salt("versions_modal_scroll")
-                                .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
-                                .max_height(modal_h - 140.0)
-                                .show(ui, |ui| {
-                                    for (idx, stream) in self.streams.iter().enumerate() {
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(ui.available_width(), scroll_h),
+                                Layout::top_down(Align::LEFT),
+                                |ui| {
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("versions_modal_scroll")
+                                        .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
+                                        .max_height(scroll_h)
+                                        .show(ui, |ui| {
+                                            ui.set_min_height(scroll_h);
+                                            for (idx, stream) in self.streams.iter().enumerate() {
                                         let combined = format!("{} {}", stream.name, stream.title);
                                         if !filter_q.is_empty()
                                             && !combined.to_ascii_lowercase().contains(&filter_q)
@@ -3136,9 +3204,11 @@ impl StreamFastApp {
                                         {
                                             chosen = Some((idx, stream.clone()));
                                         }
-                                        ui.add_space(8.0);
+                                        ui.add_space(10.0);
                                     }
                                 });
+                                },
+                            );
                         }
                     });
             });

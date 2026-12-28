@@ -257,9 +257,9 @@ impl AioStreamsClient {
         config.base_url = normalized;
         let crypto = Arc::new(rustls_rustcrypto::provider());
         let agent = Agent::config_builder()
-            .timeout_connect(Some(Duration::from_secs(6)))
-            .timeout_recv_response(Some(Duration::from_secs(12)))
-            .timeout_recv_body(Some(Duration::from_secs(12)))
+            .timeout_connect(Some(Duration::from_secs(4)))
+            .timeout_recv_response(Some(Duration::from_secs(8)))
+            .timeout_recv_body(Some(Duration::from_secs(8)))
             .tls_config(
                 TlsConfig::builder()
                     .provider(TlsProvider::Rustls)

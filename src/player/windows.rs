@@ -654,6 +654,10 @@ impl MediaPlayer for WindowsPlayer {
 
     fn stop(&mut self) {
         if let Some(engine) = self.engine.take() {
+            // Reset callback state first to prevent post-stop races
+            self.notify_state.can_play.store(false, Ordering::Release);
+            self.notify_state.ended.store(false, Ordering::Release);
+            self.notify_state.error_code.store(0, Ordering::Release);
             unsafe {
                 let _ = engine.Pause();
                 let _ = engine.Shutdown();
@@ -747,6 +751,10 @@ impl MediaPlayer for WindowsPlayer {
     fn poll_video_frame(&mut self) -> Option<VideoFrame> {
         let engine = self.engine.as_ref()?.clone();
         unsafe {
+            // Do not attempt frame transfer before MediaFoundation has loaded enough data
+            if engine.GetReadyState() < 2 {
+                return None;
+            }
             if !engine.HasVideo().as_bool() || engine.OnVideoStreamTick().is_err() {
                 return None;
             }
