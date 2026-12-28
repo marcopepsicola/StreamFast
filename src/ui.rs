@@ -34,8 +34,11 @@ const PLACEHOLDER_COLOR: Color32 = Color32::from_rgb(102, 110, 124);
 
 const POSTER_W: f32 = 212.0;
 const POSTER_H: f32 = 312.0;
+const LANDSCAPE_W: f32 = 304.0;
+const LANDSCAPE_H: f32 = 171.0;
 const HERO_H: f32 = 460.0;
-const SCRIM_COLOR: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 138);
+const SCRIM_COLOR: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 128);
+const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(600);
 
 const PUBLIC_INSTANCES: &[(&str, &str)] = &[
     ("Personalizzato...", ""),
@@ -196,6 +199,7 @@ pub struct StreamFastApp {
     available_update: Option<UpdateInfo>,
     update_in_progress: bool,
     update_status: Option<String>,
+    last_update_check: Instant,
     libmpv_installing: bool,
     libmpv_status: Option<String>,
 
@@ -361,6 +365,7 @@ impl StreamFastApp {
             available_update: None,
             update_in_progress: false,
             update_status: None,
+            last_update_check: Instant::now(),
             libmpv_installing: false,
             libmpv_status: None,
             client: None,
@@ -574,53 +579,63 @@ impl StreamFastApp {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
 
-        thread::spawn(move || {
-            let profiles_res = client.fetch_profiles();
-            let _ = tx.send(WorkerMsg::ProfilesLoaded {
-                gen,
-                res: profiles_res,
-            });
-            ctx.request_repaint();
-
-            let manifest_res = client.fetch_manifest();
-            let catalogs = manifest_res
-                .as_ref()
-                .ok()
-                .map(|m| m.catalogs.clone())
-                .unwrap_or_default();
-            let _ = tx.send(WorkerMsg::ManifestLoaded {
-                gen,
-                res: manifest_res,
-            });
-            ctx.request_repaint();
-
-            // Fetch Continue Watching row in parallel
-            {
-                let c = Arc::clone(&client);
-                let tx_r = tx.clone();
-                let ctx_r = ctx.clone();
-                thread::spawn(move || {
-                    let res = c.fetch_continue_watching(active_pid.as_deref());
-                    let _ = tx_r.send(WorkerMsg::ResumeLoaded { gen, res });
-                    ctx_r.request_repaint();
+        // Launch Profiles, Manifest->Catalogs, and Continue Watching ALL in parallel!
+        {
+            let c = Arc::clone(&client);
+            let tx_p = tx.clone();
+            let ctx_p = ctx.clone();
+            thread::spawn(move || {
+                let profiles_res = c.fetch_profiles();
+                let _ = tx_p.send(WorkerMsg::ProfilesLoaded {
+                    gen,
+                    res: profiles_res,
                 });
-            }
+                ctx_p.request_repaint();
+            });
+        }
+        {
+            let c = Arc::clone(&client);
+            let tx_r = tx.clone();
+            let ctx_r = ctx.clone();
+            thread::spawn(move || {
+                let res = c.fetch_continue_watching(active_pid.as_deref());
+                let _ = tx_r.send(WorkerMsg::ResumeLoaded { gen, res });
+                ctx_r.request_repaint();
+            });
+        }
+        {
+            let c = Arc::clone(&client);
+            let tx_m = tx.clone();
+            let ctx_m = ctx.clone();
+            thread::spawn(move || {
+                let manifest_res = c.fetch_manifest();
+                let catalogs = manifest_res
+                    .as_ref()
+                    .ok()
+                    .map(|m| m.catalogs.clone())
+                    .unwrap_or_default();
+                let _ = tx_m.send(WorkerMsg::ManifestLoaded {
+                    gen,
+                    res: manifest_res,
+                });
+                ctx_m.request_repaint();
 
-            for cat in catalogs.into_iter().take(10) {
-                let c = Arc::clone(&client);
-                let tx_c = tx.clone();
-                let ctx_c = ctx.clone();
-                thread::spawn(move || {
-                    let res = c.fetch_catalog(&cat.media_type, &cat.id);
-                    let _ = tx_c.send(WorkerMsg::CatalogLoaded {
-                        gen,
-                        catalog_id: cat.id,
-                        res,
+                for cat in catalogs.into_iter().take(10) {
+                    let cc = Arc::clone(&c);
+                    let tx_c = tx_m.clone();
+                    let ctx_c = ctx_m.clone();
+                    thread::spawn(move || {
+                        let res = cc.fetch_catalog(&cat.media_type, &cat.id);
+                        let _ = tx_c.send(WorkerMsg::CatalogLoaded {
+                            gen,
+                            catalog_id: cat.id,
+                            res,
+                        });
+                        ctx_c.request_repaint();
                     });
-                    ctx_c.request_repaint();
-                });
-            }
-        });
+                }
+            });
+        }
     }
 
     fn load_continue_watching(&mut self, ctx: &egui::Context) {
@@ -2323,18 +2338,21 @@ impl StreamFastApp {
                     ui.add_space(32.0);
                 }
 
-                // Continue Watching row (synced with Jellyfin per profile)
+                // Continue Watching row (16:9 landscape cards, synced per profile, opens versions directly)
                 if self.nav == NavFilter::Home && !self.resume_items.is_empty() {
                     let resume_copy = self.resume_items.clone();
-                    if let Some(id) = draw_catalog_row(
+                    if let Some(id) = draw_landscape_row(
                         ui,
                         "resume_row",
                         "Continua a guardare",
                         &resume_copy,
                         &self.poster_textures,
+                        &self.backdrop_textures,
                         &mut self.row_scroll_offsets,
                     ) {
-                        open_detail_id = Some(id);
+                        if let Some(it) = self.items_by_id.get(&id).cloned() {
+                            play_item = Some(it);
+                        }
                     }
                     ui.add_space(30.0);
                 }
@@ -2404,12 +2422,10 @@ impl StreamFastApp {
             self.open_detail(id, ctx);
         }
         if let Some(item) = play_item {
-            if is_series(&item.media_type) {
-                self.open_detail(item.id.clone(), ctx);
-            } else {
-                let yr = item.release_info.as_deref().unwrap_or("");
-                self.load_streams(&item.media_type, &item.id, &item.name, yr, ctx);
-            }
+            // Direct versions modal (works for Movies AND Continue Watching Episodes without opening Series detail!)
+            let yr = item.release_info.as_deref().unwrap_or("");
+            self.selected_item_id = Some(item.id.clone());
+            self.load_streams(&item.media_type, &item.id, &item.name, yr, ctx);
         }
     }
 
@@ -2433,14 +2449,14 @@ impl StreamFastApp {
         let mut clicked_ep: Option<Episode> = None;
 
         let screen = ctx.screen_rect();
-        // Lightened scrim so background remains pleasantly visible
+        // Scrim MUST be strictly BELOW the modal box (Middle < Foreground) so clicks work!
         egui::Area::new(egui::Id::new("detail_modal_backdrop"))
-            .order(egui::Order::Foreground)
+            .order(egui::Order::Middle)
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
                 let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
                 ui.painter().rect_filled(rect, Rounding::ZERO, SCRIM_COLOR);
-                if resp.clicked() && !self.show_versions_modal {
+                if resp.clicked() && !self.show_versions_modal && !self.show_settings_modal {
                     close = true;
                 }
             });
@@ -2450,7 +2466,7 @@ impl StreamFastApp {
         let bd_h = 280.0_f32;
 
         egui::Area::new(egui::Id::new("detail_modal_box"))
-            .order(egui::Order::Middle)
+            .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 egui::Frame::none()
@@ -3676,6 +3692,7 @@ impl eframe::App for StreamFastApp {
                 }
             }
             if self.mode == AppMode::Normal {
+                self.last_update_check = Instant::now();
                 self.check_update_async(ctx);
                 if self.auto_login_pending {
                     self.auto_login_pending = false;
@@ -3684,6 +3701,13 @@ impl eframe::App for StreamFastApp {
             } else if self.mode == AppMode::MockDemo && self.generation == 0 {
                 self.connect(ctx);
             }
+        } else if self.mode == AppMode::Normal
+            && !self.update_in_progress
+            && self.available_update.is_none()
+            && self.last_update_check.elapsed() >= UPDATE_CHECK_INTERVAL
+        {
+            self.last_update_check = Instant::now();
+            self.check_update_async(ctx);
         }
 
         self.process_messages(ctx);
@@ -3755,6 +3779,94 @@ fn spawn_parallel_image_jobs(
             }
         });
     }
+}
+
+fn draw_landscape_row(
+    ui: &mut egui::Ui,
+    row_id: &str,
+    title: &str,
+    items: &[CatalogItem],
+    poster_textures: &HashMap<String, TextureHandle>,
+    backdrop_textures: &HashMap<String, TextureHandle>,
+    offsets: &mut HashMap<String, f32>,
+) -> Option<String> {
+    let mut clicked = None;
+    let mut delta = 0.0_f32;
+
+    ui.horizontal(|ui| {
+        ui.add_space(24.0);
+        ui.label(
+            RichText::new(title)
+                .size(21.0)
+                .strong()
+                .color(TEXT_PRIMARY),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(24.0);
+            if ui
+                .add(
+                    egui::Button::new(RichText::new(">").size(14.0).strong().color(Color32::WHITE))
+                        .fill(BG_CARD)
+                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                        .rounding(Rounding::ZERO)
+                        .min_size(Vec2::splat(28.0)),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
+                delta = 640.0;
+            }
+            ui.add_space(6.0);
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("<").size(14.0).strong().color(Color32::WHITE))
+                        .fill(BG_CARD)
+                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                        .rounding(Rounding::ZERO)
+                        .min_size(Vec2::splat(28.0)),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
+                delta = -640.0;
+            }
+        });
+    });
+    ui.add_space(12.0);
+
+    let step_offset = offsets.get(row_id).copied().unwrap_or(0.0);
+    let max_offset =
+        ((items.len() as f32 * (LANDSCAPE_W + 14.0)) - (ui.available_width() - 48.0)).max(0.0);
+    let new_offset = (step_offset + delta).clamp(0.0, max_offset);
+    if delta != 0.0 {
+        offsets.insert(row_id.to_string(), new_offset);
+    }
+
+    let mut sa = egui::ScrollArea::horizontal()
+        .id_salt(format!("row_{row_id}"))
+        .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden);
+    if delta != 0.0 {
+        sa = sa.horizontal_scroll_offset(new_offset);
+    }
+    let out = sa.show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            for item in items {
+                let tex = backdrop_textures
+                    .get(&item.id)
+                    .or_else(|| poster_textures.get(&item.id));
+                if draw_poster_card(ui, item, tex, LANDSCAPE_W, LANDSCAPE_H) {
+                    clicked = Some(item.id.clone());
+                }
+                ui.add_space(14.0);
+            }
+            ui.add_space(18.0);
+        });
+    });
+    if delta == 0.0 {
+        offsets.insert(row_id.to_string(), out.state.offset.x);
+    }
+    clicked
 }
 
 fn draw_catalog_row(

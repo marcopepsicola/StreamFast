@@ -8,6 +8,10 @@ use streamfast::ui::StreamFastApp;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--cleanup-old") {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+    }
+    streamfast::updater::cleanup_old_files();
     let smoke_test = args.iter().any(|a| a == "--smoke-test");
     let mock_demo = args.iter().any(|a| a == "--mock-demo");
 

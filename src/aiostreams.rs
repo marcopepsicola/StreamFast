@@ -356,7 +356,14 @@ impl AioStreamsClient {
         Ok(env
             .items
             .into_iter()
-            .map(|it| self.jf_map_item(it, &sess.access_token, "movie"))
+            .map(|it| {
+                let mut item = self.jf_map_item(it, &sess.access_token, "movie");
+                // Higher-quality landscape image for Continue Watching cards
+                if let Some(ref mut p) = item.poster {
+                    *p = p.replace("maxWidth=300&quality=78", "maxWidth=560&quality=85");
+                }
+                item
+            })
             .collect())
     }
 
@@ -773,7 +780,8 @@ impl AioStreamsClient {
             users
         };
         let mut out = Vec::with_capacity(list.len());
-        for u in list {
+        let mut urls = Vec::with_capacity(list.len());
+        for u in &list {
             let avatar_url = u.primary_image_tag.as_ref().map(|tag| {
                 format!(
                     "{}/Users/{}/Images/Primary?tag={}&maxWidth=160&quality=80&api_key={}",
@@ -783,9 +791,20 @@ impl AioStreamsClient {
                     percent_encode(&sess.access_token),
                 )
             });
-            let avatar_rgba = avatar_url
-                .as_deref()
-                .and_then(|url| self.fetch_image(url).ok());
+            urls.push(avatar_url);
+        }
+        // Fetch all profile avatars in parallel so startup isn't blocked by sequential HTTP calls
+        let avatars: Vec<Option<ImageRgba>> = std::thread::scope(|s| {
+            let handles: Vec<_> = urls
+                .iter()
+                .map(|opt_url| {
+                    let u = opt_url.clone();
+                    s.spawn(move || u.as_deref().and_then(|url| self.fetch_image(url).ok()))
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().ok().flatten()).collect()
+        });
+        for (u, (avatar_url, avatar_rgba)) in list.into_iter().zip(urls.into_iter().zip(avatars)) {
             out.push(Profile {
                 id: u.id,
                 name: u.name,

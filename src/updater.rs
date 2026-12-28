@@ -110,6 +110,31 @@ pub fn check_for_update() -> Result<Option<UpdateInfo>, String> {
     }))
 }
 
+pub fn cleanup_old_files() {
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    {
+        if let Ok(exe) = std::env::current_exe() {
+            let old = exe.with_extension("old");
+            if old.exists() {
+                let _ = std::fs::remove_file(&old);
+            }
+            if let Some(parent) = exe.parent() {
+                if let Ok(entries) = std::fs::read_dir(parent) {
+                    for entry in entries.flatten() {
+                        let name = entry.file_name();
+                        let name_str = name.to_string_lossy();
+                        if name_str.starts_with(".streamfast-update-")
+                            || name_str.ends_with(".old")
+                        {
+                            let _ = std::fs::remove_file(entry.path());
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn download_and_install(info: &UpdateInfo) -> Result<String, String> {
     let agent = build_agent();
     let resp = agent
@@ -173,7 +198,9 @@ pub fn download_and_install(info: &UpdateInfo) -> Result<String, String> {
             return Err(format!("Impossibile installare aggiornamento: {e}"));
         }
 
-        let _ = std::process::Command::new(&exe).spawn();
+        let _ = std::process::Command::new(&exe)
+            .arg("--cleanup-old")
+            .spawn();
         std::process::exit(0);
     }
 
