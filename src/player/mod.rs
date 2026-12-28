@@ -6,6 +6,14 @@ pub mod macos;
 pub mod windows;
 #[cfg(target_os = "linux")]
 pub mod linux;
+pub mod mpv;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackOption {
+    pub id: i64,
+    pub label: String,
+    pub selected: bool,
+}
 
 pub trait MediaPlayer: Send {
     fn capabilities(&self) -> &CodecCapabilities;
@@ -17,9 +25,24 @@ pub trait MediaPlayer: Send {
     fn stop(&mut self);
     fn status(&mut self) -> PlayerStatus;
     fn poll_video_frame(&mut self) -> Option<VideoFrame>;
+    fn audio_tracks(&mut self) -> Vec<TrackOption> {
+        Vec::new()
+    }
+    fn sub_tracks(&mut self) -> Vec<TrackOption> {
+        Vec::new()
+    }
+    fn set_audio_track(&mut self, _id: i64) {}
+    fn set_sub_track(&mut self, _id: i64) {}
 }
 
 pub fn create_player() -> Box<dyn MediaPlayer> {
+    if let Some(mpv_player) = mpv::MpvPlayer::try_new() {
+        return Box::new(mpv_player);
+    }
+    create_native_player()
+}
+
+pub fn create_native_player() -> Box<dyn MediaPlayer> {
     #[cfg(target_os = "macos")]
     {
         Box::new(macos::MacOsPlayer::new())

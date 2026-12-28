@@ -2524,6 +2524,17 @@ impl StreamFastApp {
                         {
                             self.show_versions_modal = !self.show_versions_modal;
                         }
+                        ui.add_space(10.0);
+                        let backend_label = self.player.capabilities().backend_name;
+                        badge(
+                            ui,
+                            backend_label,
+                            if backend_label == "libmpv" {
+                                Color32::from_rgb(32, 118, 66)
+                            } else {
+                                Color32::from_rgb(64, 70, 86)
+                            },
+                        );
                     });
                 });
             });
@@ -2591,33 +2602,89 @@ impl StreamFastApp {
                     ui.monospace(format!("{} / {}", format_time(pos), format_time(dur)));
 
                     ui.add_space(12.0);
-                    egui::ComboBox::from_id_salt("player_audio_lang")
-                        .selected_text(format!("Audio: {}", self.selected_audio))
-                        .width(104.0)
-                        .show_ui(ui, |ui| {
-                            for lang in ["Default", "IT", "EN", "ES", "FR", "DE", "JA"] {
-                                ui.selectable_value(
-                                    &mut self.selected_audio,
-                                    lang.to_string(),
-                                    lang,
-                                )
-                                .on_hover_cursor(CursorIcon::PointingHand);
-                            }
-                        });
+                    let audio_tracks = self.player.audio_tracks();
+                    let sub_tracks = self.player.sub_tracks();
+                    let active_audio_label = audio_tracks
+                        .iter()
+                        .find(|t| t.selected)
+                        .map(|t| truncate_text(&t.label, 14))
+                        .unwrap_or_else(|| self.selected_audio.clone());
+                    let active_sub_label = sub_tracks
+                        .iter()
+                        .find(|t| t.selected)
+                        .map(|t| truncate_text(&t.label, 14))
+                        .unwrap_or_else(|| self.selected_sub.clone());
 
-                    egui::ComboBox::from_id_salt("player_sub_lang")
-                        .selected_text(format!("Sub: {}", self.selected_sub))
-                        .width(92.0)
+                    let mut pick_audio: Option<i64> = None;
+                    egui::ComboBox::from_id_salt("player_audio_lang")
+                        .selected_text(format!("Audio: {active_audio_label}"))
+                        .width(120.0)
                         .show_ui(ui, |ui| {
-                            for lang in ["Off", "IT", "EN", "ES", "FR", "DE"] {
-                                ui.selectable_value(
-                                    &mut self.selected_sub,
-                                    lang.to_string(),
-                                    lang,
-                                )
-                                .on_hover_cursor(CursorIcon::PointingHand);
+                            if audio_tracks.is_empty() {
+                                for lang in ["Default", "IT", "EN", "ES", "FR", "DE", "JA"] {
+                                    ui.selectable_value(
+                                        &mut self.selected_audio,
+                                        lang.to_string(),
+                                        lang,
+                                    )
+                                    .on_hover_cursor(CursorIcon::PointingHand);
+                                }
+                            } else {
+                                for t in &audio_tracks {
+                                    if ui
+                                        .selectable_label(t.selected, &t.label)
+                                        .on_hover_cursor(CursorIcon::PointingHand)
+                                        .clicked()
+                                    {
+                                        pick_audio = Some(t.id);
+                                        self.selected_audio = t.label.clone();
+                                    }
+                                }
                             }
                         });
+                    if let Some(id) = pick_audio {
+                        self.player.set_audio_track(id);
+                    }
+
+                    let mut pick_sub: Option<i64> = None;
+                    egui::ComboBox::from_id_salt("player_sub_lang")
+                        .selected_text(format!("Sub: {active_sub_label}"))
+                        .width(108.0)
+                        .show_ui(ui, |ui| {
+                            if sub_tracks.is_empty() {
+                                for lang in ["Off", "IT", "EN", "ES", "FR", "DE"] {
+                                    ui.selectable_value(
+                                        &mut self.selected_sub,
+                                        lang.to_string(),
+                                        lang,
+                                    )
+                                    .on_hover_cursor(CursorIcon::PointingHand);
+                                }
+                            } else {
+                                let none_selected = !sub_tracks.iter().any(|t| t.selected);
+                                if ui
+                                    .selectable_label(none_selected, "Off")
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    pick_sub = Some(0);
+                                    self.selected_sub = "Off".to_string();
+                                }
+                                for t in &sub_tracks {
+                                    if ui
+                                        .selectable_label(t.selected, &t.label)
+                                        .on_hover_cursor(CursorIcon::PointingHand)
+                                        .clicked()
+                                    {
+                                        pick_sub = Some(t.id);
+                                        self.selected_sub = t.label.clone();
+                                    }
+                                }
+                            }
+                        });
+                    if let Some(id) = pick_sub {
+                        self.player.set_sub_track(id);
+                    }
                 });
             });
 
