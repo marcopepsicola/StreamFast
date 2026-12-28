@@ -11,10 +11,20 @@ fn main() {
     let smoke_test = args.iter().any(|a| a == "--smoke-test");
     let mock_demo = args.iter().any(|a| a == "--mock-demo");
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1240.0, 760.0])
+        .with_min_inner_size([900.0, 560.0]);
+    if let Ok(img) = image::load_from_memory(include_bytes!("../assets/icon.png")) {
+        let rgba = img.to_rgba8();
+        let (width, height) = rgba.dimensions();
+        viewport = viewport.with_icon(egui::IconData {
+            rgba: rgba.into_raw(),
+            width,
+            height,
+        });
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1240.0, 760.0])
-            .with_min_inner_size([900.0, 560.0]),
+        viewport,
         ..Default::default()
     };
 
