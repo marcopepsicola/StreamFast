@@ -1,0 +1,162 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AioConfig {
+    pub base_url: String,
+    pub uuid: String,
+    pub password: String,
+    pub active_profile_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageRgba {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Profile {
+    pub id: String,
+    pub name: String,
+    pub uuid: String,
+    pub password: Option<String>,
+    pub avatar_url: Option<String>,
+    pub avatar_rgba: Option<ImageRgba>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogRef {
+    #[serde(rename = "type")]
+    pub media_type: String,
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Manifest {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: Option<String>,
+    pub logo: Option<String>,
+    #[serde(default)]
+    pub types: Vec<String>,
+    #[serde(default)]
+    pub catalogs: Vec<CatalogRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogItem {
+    pub id: String,
+    pub media_type: String,
+    pub name: String,
+    pub poster: Option<String>,
+    pub poster_shape: Option<String>,
+    pub description: Option<String>,
+    pub release_info: Option<String>,
+    pub imdb_rating: Option<String>,
+    pub poster_rgba: Option<ImageRgba>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VideoCodec {
+    H264,
+    Hevc,
+    Av1,
+    Vp9,
+    Unknown(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AudioCodec {
+    Aac,
+    Opus,
+    Flac,
+    Ac3,
+    Eac3,
+    TrueHd,
+    Dts,
+    Unknown(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum DynamicRange {
+    #[default]
+    Sdr,
+    Hdr10,
+    Hdr10Plus,
+    Hlg,
+    DolbyVision,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamVersion {
+    pub name: String,
+    pub title: String,
+    pub url: String,
+    pub resolution: Option<String>,
+    pub video_codec: Option<VideoCodec>,
+    pub audio_codec: Option<AudioCodec>,
+    pub dynamic_range: DynamicRange,
+    pub dolby_atmos: bool,
+    pub size_label: Option<String>,
+    pub is_cached: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CodecCapabilities {
+    pub backend_name: &'static str,
+    pub h264: bool,
+    pub hevc: bool,
+    pub av1: bool,
+    pub vp9: bool,
+    pub aac: bool,
+    pub opus: bool,
+    pub flac: bool,
+    pub dolby_digital_ac3: bool,
+    pub dolby_digital_plus_eac3: bool,
+    pub hdr10: bool,
+    pub hlg: bool,
+    pub dolby_vision: bool,
+    pub dolby_atmos: bool,
+    pub hdr_display_eligible: bool,
+    pub hardware_accelerated: bool,
+    pub details: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum PlaybackState {
+    #[default]
+    Idle,
+    Loading,
+    Playing,
+    Paused,
+    Ended,
+    Error(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MediaTrackInfo {
+    pub video_codec: Option<String>,
+    pub audio_codec: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub dynamic_range: DynamicRange,
+    pub dolby_atmos: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoFrame {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PlayerStatus {
+    pub state: PlaybackState,
+    pub position_secs: f64,
+    pub duration_secs: f64,
+    pub tracks: MediaTrackInfo,
+}

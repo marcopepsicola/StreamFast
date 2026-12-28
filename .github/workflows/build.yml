@@ -1,0 +1,88 @@
+name: Build Cross-Platform
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.os_label }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            os_label: windows-x86_64
+            binary: target/release/streamfast.exe
+            archive: streamfast-windows-x86_64.zip
+          - runner: ubuntu-22.04
+            os_label: linux-x86_64
+            binary: target/release/streamfast
+            archive: streamfast-linux-x86_64.tar.gz
+          - runner: macos-latest
+            os_label: macos-arm64
+            binary: target/release/streamfast
+            archive: streamfast-macos-arm64.tar.gz
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libx11-dev \
+            libxcursor-dev \
+            libxrandr-dev \
+            libxi-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libgl1-mesa-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests
+        run: cargo test --lib
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Run macOS smoke test
+        if: runner.os == 'macOS'
+        run: ./target/release/streamfast --smoke-test
+
+      - name: Package binary (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path "${{ matrix.binary }}" -DestinationPath "${{ matrix.archive }}"
+
+      - name: Package binary (Unix)
+        if: runner.os != 'Windows'
+        run: tar -czf "${{ matrix.archive }}" -C target/release streamfast
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.os_label }}
+          path: ${{ matrix.archive }}
+
+      - name: Attach to GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ matrix.archive }}

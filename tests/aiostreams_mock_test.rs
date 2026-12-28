@@ -1,0 +1,265 @@
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::thread;
+
+use streamfast::aiostreams::{parse_stream_metadata, AioStreamsClient};
+use streamfast::fixtures::encode_png_rgba;
+use streamfast::mock_server::MockAioStreamsServer;
+use streamfast::types::{AioConfig, AudioCodec, DynamicRange, VideoCodec};
+
+#[test]
+fn fetches_profiles_with_decoded_avatars_and_normalizes_base_url() {
+    let server = MockAioStreamsServer::start().expect("start mock server");
+    let mut cfg = server.default_config();
+    cfg.base_url = format!("  {}/  ", server.base_url());
+
+    let client = AioStreamsClient::new(cfg);
+    assert_eq!(client.config.base_url, server.base_url());
+
+    let profiles = client.fetch_profiles().expect("fetch profiles");
+    assert!(profiles.len() >= 2, "expected at least 2 profiles");
+    assert_ne!(profiles[0].name, profiles[1].name);
+
+    for p in &profiles {
+        let avatar = p.avatar_rgba.as_ref().expect("decoded avatar RGBA");
+        assert!(avatar.width > 0 && avatar.height > 0);
+        assert_eq!(avatar.pixels.len(), (avatar.width * avatar.height * 4) as usize);
+    }
+}
+
+#[test]
+fn fetches_manifest_catalogs_and_poster_images() {
+    let server = MockAioStreamsServer::start().expect("start mock server");
+    let client = AioStreamsClient::new(server.default_config());
+
+    let manifest = client.fetch_manifest().expect("fetch manifest");
+    assert!(manifest.types.iter().any(|t| t == "movie"));
+    assert!(manifest.types.iter().any(|t| t == "series"));
+    assert!(manifest.catalogs.len() >= 2);
+
+    let first_cat = &manifest.catalogs[0];
+    let items = client
+        .fetch_catalog(&first_cat.media_type, &first_cat.id)
+        .expect("fetch catalog");
+    assert!(!items.is_empty());
+
+    for item in &items {
+        assert!(item.poster_rgba.is_none(), "catalog fetch leaves poster_rgba None");
+        let poster_url = item.poster.as_deref().expect("poster url");
+        let img = client.fetch_image(poster_url).expect("fetch poster image");
+        assert!(img.width > 0 && img.height > 0);
+        assert_eq!(img.pixels.len(), (img.width * img.height * 4) as usize);
+    }
+}
+
+#[test]
+fn fetches_and_parses_streams_while_skipping_non_http_entries() {
+    let server = MockAioStreamsServer::start().expect("start mock server");
+    let client = AioStreamsClient::new(server.default_config());
+
+    let streams = client
+        .fetch_streams("movie", "tt1254207")
+        .expect("fetch streams");
+    // Mock server serves 6 HTTP streams + 1 infoHash-only stream that must be skipped.
+    assert_eq!(streams.len(), 6);
+
+    let sdr = &streams[0];
+    assert_eq!(sdr.resolution.as_deref(), Some("1080p"));
+    assert_eq!(sdr.video_codec, Some(VideoCodec::H264));
+    assert_eq!(sdr.audio_codec, Some(AudioCodec::Aac));
+    assert_eq!(sdr.dynamic_range, DynamicRange::Sdr);
+    assert!(sdr.is_cached);
+    assert!(sdr.url.ends_with("/media/sample.mp4"));
+
+    let dv = streams
+        .iter()
+        .find(|s| s.dynamic_range == DynamicRange::DolbyVision)
+        .expect("Dolby Vision stream");
+    assert_eq!(dv.resolution.as_deref(), Some("2160p"));
+    assert_eq!(dv.video_codec, Some(VideoCodec::Hevc));
+    assert!(dv.dolby_atmos);
+    assert_eq!(dv.size_label.as_deref(), Some("18.4 GB"));
+
+    let hdr10 = streams
+        .iter()
+        .find(|s| s.dynamic_range == DynamicRange::Hdr10)
+        .expect("HDR10 stream");
+    assert_eq!(hdr10.resolution.as_deref(), Some("2160p"));
+    assert_eq!(hdr10.video_codec, Some(VideoCodec::Hevc));
+    assert_eq!(hdr10.audio_codec, Some(AudioCodec::Eac3));
+    assert_eq!(hdr10.size_label.as_deref(), Some("12.1 GB"));
+
+    let hlg = streams
+        .iter()
+        .find(|s| s.dynamic_range == DynamicRange::Hlg)
+        .expect("HLG stream");
+    assert_eq!(hlg.audio_codec, Some(AudioCodec::Ac3));
+}
+
+#[test]
+fn returns_401_on_invalid_credentials() {
+    let server = MockAioStreamsServer::start().expect("start mock server");
+    let bad_cfg = AioConfig {
+        base_url: server.base_url().to_string(),
+        uuid: "wrong-uuid".to_string(),
+        password: "wrong-password".to_string(),
+        active_profile_id: None,
+    };
+    let client = AioStreamsClient::new(bad_cfg);
+
+    let prof_err = client.fetch_profiles().unwrap_err();
+    assert!(prof_err.contains("401"), "expected 401 error, got: {prof_err}");
+
+    let man_err = client.fetch_manifest().unwrap_err();
+    assert!(man_err.contains("401"), "expected 401 error, got: {man_err}");
+}
+
+#[test]
+fn media_endpoint_supports_http_range_and_head() {
+    let server = MockAioStreamsServer::start().expect("start mock server");
+    let media_url = format!("{}/media/sample.mp4", server.base_url());
+    let agent = ureq::Agent::new_with_defaults();
+
+    // Full download
+    let full = agent
+        .get(&media_url)
+        .call()
+        .expect("GET full mp4")
+        .into_body()
+        .read_to_vec()
+        .expect("read full mp4");
+    assert!(full.len() > 64);
+    assert_eq!(&full[4..8], b"ftyp");
+
+    // HEAD request
+    let head_resp = agent.head(&media_url).call().expect("HEAD mp4");
+    assert_eq!(head_resp.status(), 200);
+    assert_eq!(
+        head_resp.headers().get("Accept-Ranges").and_then(|v| v.to_str().ok()),
+        Some("bytes")
+    );
+    assert_eq!(
+        head_resp.headers().get("Content-Length").and_then(|v| v.to_str().ok()),
+        Some(full.len().to_string().as_str())
+    );
+    let head_body = head_resp.into_body().read_to_vec().unwrap_or_default();
+    assert!(head_body.is_empty());
+
+    // Range: bytes=0-1
+    let r1 = agent
+        .get(&media_url)
+        .header("Range", "bytes=0-1")
+        .call()
+        .expect("GET bytes=0-1");
+    assert_eq!(r1.status(), 206);
+    assert_eq!(
+        r1.headers().get("Content-Range").and_then(|v| v.to_str().ok()),
+        Some(format!("bytes 0-1/{}", full.len()).as_str())
+    );
+    let r1_bytes = r1.into_body().read_to_vec().expect("read range 0-1");
+    assert_eq!(r1_bytes, &full[0..=1]);
+
+    // Range: bytes=10-
+    let r2 = agent
+        .get(&media_url)
+        .header("Range", "bytes=10-")
+        .call()
+        .expect("GET bytes=10-");
+    assert_eq!(r2.status(), 206);
+    let r2_bytes = r2.into_body().read_to_vec().expect("read range 10-");
+    assert_eq!(r2_bytes, &full[10..]);
+
+    // Range: bytes=-16
+    let r3 = agent
+        .get(&media_url)
+        .header("Range", "bytes=-16")
+        .call()
+        .expect("GET bytes=-16");
+    assert_eq!(r3.status(), 206);
+    let r3_bytes = r3.into_body().read_to_vec().expect("read range -16");
+    assert_eq!(r3_bytes, &full[full.len() - 16..]);
+
+    // Codec probe endpoints
+    for name in ["hdr10.mp4", "hlg.mp4", "dv.mp4", "dd.mp4", "atmos.mp4"] {
+        let probe_url = format!("{}/media/{name}", server.base_url());
+        let resp = agent.get(&probe_url).call().expect("GET codec probe mp4");
+        assert_eq!(resp.status(), 200);
+        let bytes = resp.into_body().read_to_vec().expect("read probe mp4");
+        assert_eq!(&bytes[4..8], b"ftyp");
+    }
+}
+
+#[test]
+fn profiles_404_falls_back_to_user_and_manifest() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind temp server");
+    let addr = listener.local_addr().unwrap();
+    let logo_png = encode_png_rgba(4, 4, &[255u8; 4 * 4 * 4]);
+
+    let handle = thread::spawn(move || {
+        for _ in 0..4 {
+            let Ok((mut stream, _)) = listener.accept() else { break };
+            let mut reader = BufReader::new(&stream);
+            let mut req_line = String::new();
+            let _ = reader.read_line(&mut req_line);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                    break;
+                }
+            }
+            let path = req_line.split_whitespace().nth(1).unwrap_or("/");
+            let (status, ctype, body): (&str, &str, Vec<u8>) = if path == "/api/v1/profiles" {
+                ("404 Not Found", "application/json", b"{}".to_vec())
+            } else if path == "/api/v1/user" {
+                (
+                    "200 OK",
+                    "application/json",
+                    br#"{"success":true,"data":{"uuid":"u1","name":"Solo User"}}"#.to_vec(),
+                )
+            } else if path.ends_with("/manifest.json") {
+                (
+                    "200 OK",
+                    "application/json",
+                    br#"{"id":"m","name":"Solo","version":"1","logo":"/logo.png"}"#.to_vec(),
+                )
+            } else {
+                ("200 OK", "image/png", logo_png.clone())
+            };
+            let hdr = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(hdr.as_bytes());
+            let _ = stream.write_all(&body);
+        }
+    });
+
+    let client = AioStreamsClient::new(AioConfig {
+        base_url: format!("http://{addr}"),
+        uuid: "u1".to_string(),
+        password: "p1".to_string(),
+        active_profile_id: None,
+    });
+    let profiles = client.fetch_profiles().expect("fallback profile");
+    assert_eq!(profiles.len(), 1);
+    assert_eq!(profiles[0].name, "Solo User");
+    assert_eq!(profiles[0].avatar_rgba.as_ref().map(|i| (i.width, i.height)), Some((4, 4)));
+
+    let _ = handle.join();
+}
+
+#[test]
+fn parse_stream_metadata_handles_edge_cases() {
+    let v = parse_stream_metadata(
+        "[RD+] Torrentio 4K",
+        "Movie.2025.2160p.HDR10+.AV1.TrueHD.Atmos [42.5 GiB]",
+        "http://example.com/v.mp4",
+    );
+    assert_eq!(v.resolution.as_deref(), Some("2160p"));
+    assert_eq!(v.video_codec, Some(VideoCodec::Av1));
+    assert_eq!(v.audio_codec, Some(AudioCodec::TrueHd));
+    assert_eq!(v.dynamic_range, DynamicRange::Hdr10Plus);
+    assert!(v.dolby_atmos);
+    assert!(v.is_cached);
+    assert_eq!(v.size_label.as_deref(), Some("42.5 GIB"));
+}

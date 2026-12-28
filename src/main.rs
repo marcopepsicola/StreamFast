@@ -1,0 +1,76 @@
+use std::sync::{Arc, Mutex};
+
+use eframe::egui;
+use streamfast::mock_server::MockAioStreamsServer;
+use streamfast::ui::StreamFastApp;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let smoke_test = args.iter().any(|a| a == "--smoke-test");
+    let mock_demo = args.iter().any(|a| a == "--mock-demo");
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1240.0, 760.0])
+            .with_min_inner_size([900.0, 560.0]),
+        ..Default::default()
+    };
+
+    if smoke_test {
+        let server = match MockAioStreamsServer::start() {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("Failed to start mock server: {e}");
+                std::process::exit(1);
+            }
+        };
+        let outcome = Arc::new(Mutex::new(None));
+        let outcome_ui = Arc::clone(&outcome);
+        let run_res = eframe::run_native(
+            "StreamFast (Smoke Test)",
+            options,
+            Box::new(move |cc| Ok(Box::new(StreamFastApp::new_smoke_test(cc, server, outcome_ui)))),
+        );
+        if let Err(e) = run_res {
+            eprintln!("Smoke test failed to launch GUI: {e}");
+            std::process::exit(1);
+        }
+        let result = outcome.lock().unwrap().take();
+        match result {
+            Some(Ok(summary)) => {
+                println!("{summary}");
+            }
+            Some(Err(err)) => {
+                eprintln!("Smoke test failed: {err}");
+                std::process::exit(1);
+            }
+            None => {
+                eprintln!("Smoke test closed before verification completed");
+                std::process::exit(1);
+            }
+        }
+    } else if mock_demo {
+        let server = match MockAioStreamsServer::start() {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("Failed to start mock server: {e}");
+                std::process::exit(1);
+            }
+        };
+        if let Err(e) = eframe::run_native(
+            "StreamFast (Mock Demo)",
+            options,
+            Box::new(move |cc| Ok(Box::new(StreamFastApp::new_mock_demo(cc, server)))),
+        ) {
+            eprintln!("Application error: {e}");
+            std::process::exit(1);
+        }
+    } else if let Err(e) = eframe::run_native(
+        "StreamFast",
+        options,
+        Box::new(|cc| Ok(Box::new(StreamFastApp::new(cc)))),
+    ) {
+        eprintln!("Application error: {e}");
+        std::process::exit(1);
+    }
+}
