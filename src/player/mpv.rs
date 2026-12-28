@@ -337,8 +337,12 @@ impl MpvPlayer {
         };
 
         // Universal playback + remux streaming options
+        // IMPORTANT: Use `auto-copy` (NOT `auto-safe`) with MPV_RENDER_API_TYPE_SW so
+        // hardware-decoded frames are copied back to system RAM instead of staying on a
+        // DX11/Vulkan GPU surface (which causes black video + audio only on Windows).
         p.set_option("vo", "libmpv");
-        p.set_option("hwdec", "auto-safe");
+        p.set_option("hwdec", "auto-copy");
+        p.set_option("hwdec-codecs", "all");
         p.set_option("keep-open", "yes");
         p.set_option("cache", "yes");
         p.set_option("demuxer-max-bytes", "512MiB");

@@ -2510,8 +2510,8 @@ impl StreamFastApp {
             });
 
         let modal_w = (screen.width() - 96.0).clamp(520.0, 860.0);
-        let modal_h = (screen.height() - 64.0).clamp(440.0, 720.0);
-        let bd_h = 280.0_f32;
+        let modal_h = (screen.height() - 64.0).clamp(440.0, 740.0);
+        let bd_h = 220.0_f32;
 
         egui::Area::new(egui::Id::new("detail_modal_box"))
             .order(egui::Order::Foreground)
@@ -2903,7 +2903,7 @@ impl StreamFastApp {
                                                 ui.horizontal(|ui| {
                                                     let sim_w = ((modal_w - 56.0 - 36.0) / 4.0)
                                                         .clamp(120.0, 190.0);
-                                                    let sim_h = sim_w * 1.46;
+                                                    let sim_h = (sim_w * 1.42).min(210.0);
                                                     for sim in &similar {
                                                         if draw_poster_card(
                                                             ui,
@@ -2971,9 +2971,9 @@ impl StreamFastApp {
                 }
             });
 
-        let modal_w = (screen.width() - 120.0).clamp(480.0, 680.0);
+        let modal_w = (screen.width() - 96.0).clamp(560.0, 860.0);
         let modal_h = (screen.height() - 90.0).clamp(460.0, 740.0);
-        let scroll_h = (modal_h - 150.0).max(320.0);
+        let scroll_h = (modal_h - 150.0).max(340.0);
         let filter_q = self.versions_filter.trim().to_ascii_lowercase();
 
         egui::Area::new(egui::Id::new("versions_modal_box"))
@@ -3418,18 +3418,6 @@ impl StreamFastApp {
                         if back_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                             exit_player = true;
                         }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let backend_label = self.player.capabilities().backend_name;
-                            badge(
-                                ui,
-                                backend_label,
-                                if backend_label == "libmpv" {
-                                    Color32::from_rgb(32, 118, 66)
-                                } else {
-                                    Color32::from_rgba_unmultiplied(40, 44, 56, 210)
-                                },
-                            );
-                        });
                     });
                 });
 
@@ -4327,7 +4315,15 @@ fn badge(ui: &mut egui::Ui, label: &str, bg: Color32) {
         .rounding(Rounding::ZERO)
         .inner_margin(Margin::symmetric(7.0, 3.0))
         .show(ui, |ui| {
-            ui.label(RichText::new(label).size(11.0).strong().color(Color32::WHITE));
+            ui.add(
+                egui::Label::new(
+                    RichText::new(label)
+                        .size(11.0)
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .wrap_mode(egui::TextWrapMode::Extend),
+            );
         });
 }
 
