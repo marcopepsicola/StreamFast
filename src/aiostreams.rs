@@ -162,6 +162,20 @@ struct JfItemsEnvelope {
 }
 
 #[derive(Debug, Deserialize)]
+struct JfUserData {
+    #[serde(default, rename = "PlayedPercentage")]
+    played_percentage: Option<f32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct JfPerson {
+    #[serde(default, rename = "Name")]
+    name: String,
+    #[serde(default, rename = "Type")]
+    role_type: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 struct JfItem {
     #[serde(rename = "Id")]
     id: String,
@@ -181,6 +195,12 @@ struct JfItem {
     image_tags: Option<serde_json::Value>,
     #[serde(default, rename = "BackdropImageTags")]
     backdrop_image_tags: Vec<String>,
+    #[serde(default, rename = "UserData")]
+    user_data: Option<JfUserData>,
+    #[serde(default, rename = "Genres")]
+    genres: Vec<String>,
+    #[serde(default, rename = "People")]
+    people: Vec<JfPerson>,
     #[serde(default, rename = "IndexNumber")]
     index_number: Option<u32>,
     #[serde(default, rename = "ParentIndexNumber")]
@@ -290,6 +310,31 @@ impl AioStreamsClient {
             .map_err(|e| format!("failed to parse manifest JSON: {e}"))
     }
 
+    pub fn report_playback_stopped(&self, item_id: &str, position_secs: f64) {
+        if !self.is_jellyfin || !position_secs.is_finite() || position_secs < 1.0 {
+            return;
+        }
+        let Ok(sess) = self.jf_ensure_session() else {
+            return;
+        };
+        let url = format!("{}/Sessions/Playing/Stopped", self.config.base_url);
+        let ticks = (position_secs.max(0.0) * 10_000_000.0) as u64;
+        let payload = serde_json::json!({
+            "ItemId": item_id,
+            "PositionTicks": ticks,
+        });
+        if let Ok(body) = serde_json::to_vec(&payload) {
+            let _ = self
+                .agent
+                .post(&url)
+                .header("Content-Type", "application/json")
+                .header("Authorization", JF_AUTH_HEADER)
+                .header("X-Emby-Authorization", JF_AUTH_HEADER)
+                .header("X-Emby-Token", &sess.access_token)
+                .send(&body[..]);
+        }
+    }
+
     pub fn fetch_continue_watching(&self, profile_id: Option<&str>) -> Result<Vec<CatalogItem>, String> {
         if !self.is_jellyfin {
             return Ok(Vec::new());
@@ -299,7 +344,7 @@ impl AioStreamsClient {
             .filter(|s| !s.is_empty())
             .unwrap_or(&sess.user_id);
         let url = format!(
-            "{}/Users/{}/Items/Resume?Recursive=true&IncludeItemTypes=Movie,Episode,Series&Fields=Overview,CommunityRating,ProductionYear,ImageTags,BackdropImageTags&Limit=20",
+            "{}/Users/{}/Items/Resume?Recursive=true&IncludeItemTypes=Movie,Episode,Series&Fields=Overview,CommunityRating,ProductionYear,ImageTags,BackdropImageTags,Genres,People&Limit=20",
             self.config.base_url,
             percent_encode(uid),
         );
@@ -354,6 +399,9 @@ impl AioStreamsClient {
                                         serde_json::Value::Number(n) => Some(n.to_string()),
                                         _ => None,
                                     }),
+                                    progress_percent: None,
+                                    genres: Vec::new(),
+                                    cast: Vec::new(),
                                     poster_rgba: None,
                                 });
                             }
@@ -408,6 +456,9 @@ impl AioStreamsClient {
                     serde_json::Value::Number(n) => Some(n.to_string()),
                     _ => None,
                 }),
+                progress_percent: None,
+                genres: Vec::new(),
+                cast: Vec::new(),
                 poster_rgba: None,
             })
             .collect())
@@ -604,13 +655,18 @@ impl AioStreamsClient {
 
     pub fn fetch_image(&self, url: &str) -> Result<ImageRgba, String> {
         let resolved = self.resolve_url(url);
-        let bytes = if self.is_jellyfin {
-            let token = self.jf_session.lock().unwrap().as_ref().map(|s| s.access_token.clone());
-            self.jf_get_bytes(&resolved, token.as_deref())
-                .map_err(HttpError::into_string)?
+        let use_disk_cache =
+            !resolved.contains("127.0.0.1") && !resolved.contains("localhost");
+        let bytes = if use_disk_cache {
+            if let Some(cached) = crate::cache::load_image_bytes(&resolved) {
+                cached
+            } else {
+                let fetched = self.fetch_image_network(&resolved)?;
+                crate::cache::save_image_bytes(&resolved, &fetched);
+                fetched
+            }
         } else {
-            self.get_bytes(&resolved, false)
-                .map_err(HttpError::into_string)?
+            self.fetch_image_network(&resolved)?
         };
         let img = image::load_from_memory(&bytes)
             .map_err(|e| format!("failed to decode image from {resolved}: {e}"))?;
@@ -621,6 +677,22 @@ impl AioStreamsClient {
             height,
             pixels: rgba.into_raw(),
         })
+    }
+
+    fn fetch_image_network(&self, resolved: &str) -> Result<Vec<u8>, String> {
+        if self.is_jellyfin {
+            let token = self
+                .jf_session
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|s| s.access_token.clone());
+            self.jf_get_bytes(resolved, token.as_deref())
+                .map_err(HttpError::into_string)
+        } else {
+            self.get_bytes(resolved, false)
+                .map_err(HttpError::into_string)
+        }
     }
 
     fn jf_ensure_session(&self) -> Result<JellyfinSession, String> {
@@ -767,7 +839,7 @@ impl AioStreamsClient {
     fn jf_search(&self, query: &str) -> Result<Vec<CatalogItem>, String> {
         let sess = self.jf_ensure_session()?;
         let url = format!(
-            "{}/Users/{}/Items?SearchTerm={}&Recursive=true&IncludeItemTypes=Movie,Series&Fields=Overview,CommunityRating,ProductionYear,ImageTags,BackdropImageTags&Limit=40",
+            "{}/Users/{}/Items?SearchTerm={}&Recursive=true&IncludeItemTypes=Movie,Series&Fields=Overview,CommunityRating,ProductionYear,ImageTags,BackdropImageTags,Genres,People&Limit=40",
             self.config.base_url,
             percent_encode(&sess.user_id),
             percent_encode(query),
@@ -819,6 +891,20 @@ impl AioStreamsClient {
             Some("Movie") => "movie".to_string(),
             _ => fallback_type.to_string(),
         };
+        let progress_percent = it
+            .user_data
+            .and_then(|ud| ud.played_percentage)
+            .filter(|&p| p > 0.5 && p < 99.5);
+        let cast: Vec<String> = it
+            .people
+            .into_iter()
+            .filter(|p| {
+                !p.name.is_empty()
+                    && matches!(p.role_type.as_deref(), Some("Actor") | None)
+            })
+            .take(5)
+            .map(|p| p.name)
+            .collect();
         CatalogItem {
             id: it.id,
             media_type: item_media_type,
@@ -829,6 +915,9 @@ impl AioStreamsClient {
             description: it.overview,
             release_info: it.production_year.map(|y| y.to_string()),
             imdb_rating: it.community_rating.map(|r| format!("{r:.1}")),
+            progress_percent,
+            genres: it.genres.into_iter().take(4).collect(),
+            cast,
             poster_rgba: None,
         }
     }
@@ -836,7 +925,7 @@ impl AioStreamsClient {
     fn jf_fetch_catalog(&self, media_type: &str, catalog_id: &str) -> Result<Vec<CatalogItem>, String> {
         let sess = self.jf_ensure_session()?;
         let url = format!(
-            "{}/Users/{}/Items?ParentId={}&Recursive=true&IncludeItemTypes=Movie,Series&Fields=Overview,CommunityRating,ProductionYear,ImageTags,BackdropImageTags&Limit=60",
+            "{}/Users/{}/Items?ParentId={}&Recursive=true&IncludeItemTypes=Movie,Series&Fields=Overview,CommunityRating,ProductionYear,ImageTags,BackdropImageTags,Genres,People&Limit=60",
             self.config.base_url,
             percent_encode(&sess.user_id),
             percent_encode(catalog_id),

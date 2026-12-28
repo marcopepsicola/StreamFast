@@ -745,4 +745,13 @@ impl MediaPlayer for MpvPlayer {
             self.set_prop_str("sid", &id.to_string());
         }
     }
+
+    fn set_volume(&mut self, volume_0_to_100: f64) {
+        let clamped = volume_0_to_100.clamp(0.0, 100.0);
+        self.set_prop_str("volume", &format!("{clamped:.0}"));
+    }
+
+    fn set_muted(&mut self, muted: bool) {
+        self.set_flag("mute", muted);
+    }
 }

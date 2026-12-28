@@ -182,3 +182,61 @@ pub fn download_and_install(info: &UpdateInfo) -> Result<String, String> {
         Err("Auto-aggiornamento non supportato su questa piattaforma.".to_string())
     }
 }
+
+pub fn local_libmpv_path() -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .map(|d| std::path::PathBuf::from(d).join("StreamFast").join("libmpv-2.dll"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
+pub fn download_libmpv() -> Result<String, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let dest = local_libmpv_path()
+            .ok_or_else(|| "Impossibile trovare LOCALAPPDATA".to_string())?;
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Errore creazione cartella: {e}"))?;
+        }
+        let url =
+            "https://github.com/marcopepsicola/StreamFast/releases/latest/download/libmpv-2.dll";
+        let agent = build_agent();
+        let resp = agent
+            .get(url)
+            .header("User-Agent", &format!("StreamFast/{CURRENT_VERSION}"))
+            .call()
+            .map_err(|e| format!("Download libmpv-2.dll fallito: {e}"))?;
+        let bytes = resp
+            .into_body()
+            .read_to_vec()
+            .map_err(|e| format!("Errore lettura libmpv-2.dll: {e}"))?;
+        if bytes.len() < 100_000 {
+            return Err("File libmpv-2.dll scaricato non valido o troppo piccolo.".to_string());
+        }
+        let tmp = dest.with_extension("dll.tmp");
+        std::fs::write(&tmp, &bytes)
+            .map_err(|e| format!("Errore scrittura libmpv-2.dll: {e}"))?;
+        let _ = std::fs::remove_file(&dest);
+        std::fs::rename(&tmp, &dest)
+            .map_err(|e| format!("Errore installazione libmpv-2.dll: {e}"))?;
+        Ok("libmpv installato! Motore universale attivo.".to_string())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Err("Su macOS installa libmpv con: brew install mpv".to_string())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Err("Su Linux installa libmpv con: sudo apt install libmpv2".to_string())
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        Err("Piattaforma non supportata.".to_string())
+    }
+}

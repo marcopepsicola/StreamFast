@@ -11,6 +11,7 @@ use eframe::egui::{
 };
 
 use crate::aiostreams::AioStreamsClient;
+use crate::cache;
 use crate::config;
 use crate::mock_server::MockAioStreamsServer;
 use crate::player::{create_player, MediaPlayer};
@@ -139,6 +140,7 @@ enum WorkerMsg {
     },
     UpdateChecked(Option<UpdateInfo>),
     UpdateFinished(Result<String, String>),
+    LibmpvInstalled(Result<String, String>),
 }
 
 struct SmokeState {
@@ -194,6 +196,8 @@ pub struct StreamFastApp {
     available_update: Option<UpdateInfo>,
     update_in_progress: bool,
     update_status: Option<String>,
+    libmpv_installing: bool,
+    libmpv_status: Option<String>,
 
     client: Option<Arc<AioStreamsClient>>,
     mock_server: Option<MockAioStreamsServer>,
@@ -229,12 +233,18 @@ pub struct StreamFastApp {
     video_texture: Option<TextureHandle>,
     active_stream_url: Option<String>,
     active_stream_title: Option<String>,
+    active_playback_item_id: Option<String>,
     video_frames_received: usize,
     player_error: Option<String>,
     seek_drag_secs: Option<f64>,
     selected_audio: String,
     selected_sub: String,
     applied_default_tracks: bool,
+    volume: f32,
+    muted: bool,
+    is_fullscreen: bool,
+    last_pointer_pos: Option<Pos2>,
+    last_mouse_move: Instant,
 
     tx: Sender<WorkerMsg>,
     rx: Receiver<WorkerMsg>,
@@ -351,9 +361,15 @@ impl StreamFastApp {
             available_update: None,
             update_in_progress: false,
             update_status: None,
+            libmpv_installing: false,
+            libmpv_status: None,
             client: None,
             mock_server,
-            profiles: Vec::new(),
+            profiles: if auto_login_pending {
+                cache::load_profiles()
+            } else {
+                Vec::new()
+            },
             profile_textures: HashMap::new(),
             manifest: None,
             resume_items: Vec::new(),
@@ -381,12 +397,18 @@ impl StreamFastApp {
             video_texture: None,
             active_stream_url: None,
             active_stream_title: None,
+            active_playback_item_id: None,
             video_frames_received: 0,
             player_error: None,
             seek_drag_secs: None,
             selected_audio: default_audio_lang,
             selected_sub: default_sub_lang,
             applied_default_tracks: false,
+            volume: 100.0,
+            muted: false,
+            is_fullscreen: false,
+            last_pointer_pos: None,
+            last_mouse_move: Instant::now(),
             tx,
             rx,
             generation: 0,
@@ -476,6 +498,21 @@ impl StreamFastApp {
         });
     }
 
+    fn install_libmpv_async(&mut self, ctx: &egui::Context) {
+        if self.libmpv_installing {
+            return;
+        }
+        self.libmpv_installing = true;
+        self.libmpv_status = Some("Scaricamento libmpv...".to_string());
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let res = updater::download_libmpv();
+            let _ = tx.send(WorkerMsg::LibmpvInstalled(res));
+            ctx.request_repaint();
+        });
+    }
+
     fn start_mock_and_connect(&mut self, ctx: &egui::Context) {
         if self.mock_server.is_none() {
             match MockAioStreamsServer::start() {
@@ -509,8 +546,10 @@ impl StreamFastApp {
         self.is_loading = true;
         self.error_text = None;
         self.status_text = "Connessione...".to_string();
-        self.profiles.clear();
-        self.profile_textures.clear();
+        if self.mode != AppMode::Normal {
+            self.profiles.clear();
+            self.profile_textures.clear();
+        }
         self.manifest = None;
         self.resume_items.clear();
         self.catalog_rows.clear();
@@ -852,6 +891,11 @@ impl StreamFastApp {
         self.applied_default_tracks = false;
         self.active_stream_idx = idx;
         self.active_stream_url = Some(stream.url.clone());
+        self.active_playback_item_id = self
+            .selected_episode_id
+            .clone()
+            .or_else(|| self.selected_item_id.clone());
+        self.last_mouse_move = Instant::now();
         let raw_title = if stream.title.is_empty() {
             stream.name.clone()
         } else {
@@ -916,8 +960,25 @@ impl StreamFastApp {
                         Err(err) => self.update_status = Some(format!("Errore update: {err}")),
                     }
                 }
+                WorkerMsg::LibmpvInstalled(res) => {
+                    self.libmpv_installing = false;
+                    match res {
+                        Ok(msg) => {
+                            self.libmpv_status = Some(msg);
+                            // Hot-reload player backend to pick up libmpv immediately
+                            self.player.stop();
+                            self.player = create_player();
+                        }
+                        Err(err) => {
+                            self.libmpv_status = Some(err);
+                        }
+                    }
+                }
                 WorkerMsg::ProfilesLoaded { gen, res } if gen == self.generation => match res {
                     Ok(profiles) => {
+                        if self.mode == AppMode::Normal {
+                            cache::save_profiles(&profiles);
+                        }
                         for p in &profiles {
                             if let Some(ref img) = p.avatar_rgba {
                                 let tex =
@@ -1550,6 +1611,7 @@ impl StreamFastApp {
                 self.profile_picked = false;
                 if self.mode == AppMode::Normal {
                     config::clear_config();
+                    cache::clear_profiles();
                 }
                 self.view = View::Login;
             }
@@ -1673,6 +1735,41 @@ impl StreamFastApp {
                             .size(12.0)
                             .color(PLACEHOLDER_COLOR),
                         );
+
+                        if backend_name != "libmpv" {
+                            ui.add_space(12.0);
+                            if self.libmpv_installing {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.label(
+                                        RichText::new("Installazione libmpv in corso...")
+                                            .size(12.5)
+                                            .color(TEXT_MUTED),
+                                    );
+                                });
+                            } else if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Installa libmpv (codec universali)")
+                                            .size(13.0)
+                                            .strong()
+                                            .color(Color32::WHITE),
+                                    )
+                                    .fill(ACCENT_RED)
+                                    .stroke(Stroke::NONE)
+                                    .rounding(Rounding::ZERO)
+                                    .min_size(Vec2::new(240.0, 34.0)),
+                                )
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                self.install_libmpv_async(ctx);
+                            }
+                        }
+                        if let Some(ref st) = self.libmpv_status {
+                            ui.add_space(6.0);
+                            ui.label(RichText::new(st).size(12.0).color(TEXT_MUTED));
+                        }
                     });
             });
 
@@ -2495,6 +2592,37 @@ impl StreamFastApp {
                                                 .wrap(),
                                             );
                                         }
+                                        if !item.genres.is_empty() || !item.cast.is_empty() {
+                                            ui.add_space(10.0);
+                                            if !item.cast.is_empty() {
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.label(
+                                                        RichText::new("Cast:")
+                                                            .size(12.5)
+                                                            .color(PLACEHOLDER_COLOR),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(item.cast.join(", "))
+                                                            .size(12.5)
+                                                            .color(TEXT_MUTED),
+                                                    );
+                                                });
+                                            }
+                                            if !item.genres.is_empty() {
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.label(
+                                                        RichText::new("Generi:")
+                                                            .size(12.5)
+                                                            .color(PLACEHOLDER_COLOR),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(item.genres.join(", "))
+                                                            .size(12.5)
+                                                            .color(TEXT_MUTED),
+                                                    );
+                                                });
+                                            }
+                                        }
 
                                         // Series Seasons Dropdown & Episodes
                                         if series_mode {
@@ -2721,6 +2849,7 @@ impl StreamFastApp {
         }
         let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut chosen: Option<(usize, StreamVersion)> = None;
+        let mut do_refresh = false;
 
         let screen = ctx.screen_rect();
         egui::Area::new(egui::Id::new("versions_modal_backdrop"))
@@ -2791,6 +2920,23 @@ impl StreamFastApp {
                                     .clicked()
                                 {
                                     close = true;
+                                }
+                                ui.add_space(6.0);
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("Aggiorna")
+                                                .size(12.5)
+                                                .color(TEXT_PRIMARY),
+                                        )
+                                        .fill(BG_CARD)
+                                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                        .rounding(Rounding::ZERO),
+                                    )
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    do_refresh = true;
                                 }
                             });
                         });
@@ -2906,20 +3052,20 @@ impl StreamFastApp {
 
                                         let inner = Rect::from_min_max(
                                             Pos2::new(play_box.right() + 16.0, row_rect.top() + 10.0),
-                                            Pos2::new(row_rect.right() - 14.0, row_rect.bottom() - 8.0),
+                                            Pos2::new(row_rect.right() - 78.0, row_rect.bottom() - 8.0),
                                         );
                                         #[allow(deprecated)]
                                         ui.allocate_ui_at_rect(inner, |ui| {
                                             ui.vertical(|ui| {
                                                 ui.label(
-                                                    RichText::new(truncate_text(&headline, 86))
+                                                    RichText::new(truncate_text(&headline, 76))
                                                         .size(14.0)
                                                         .strong()
                                                         .color(Color32::WHITE),
                                                 );
                                                 if !meta_line.is_empty() {
                                                     ui.label(
-                                                        RichText::new(truncate_text(&meta_line, 86))
+                                                        RichText::new(truncate_text(&meta_line, 76))
                                                             .size(12.5)
                                                             .color(TEXT_MUTED),
                                                     );
@@ -2931,7 +3077,47 @@ impl StreamFastApp {
                                             });
                                         });
 
-                                        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                        // Copy stream URL button on right
+                                        let copy_rect = Rect::from_min_size(
+                                            Pos2::new(row_rect.right() - 68.0, row_rect.top() + 26.0),
+                                            Vec2::new(56.0, 32.0),
+                                        );
+                                        let copy_resp = ui.interact(
+                                            copy_rect,
+                                            egui::Id::new(("copy_stream", idx)),
+                                            egui::Sense::click(),
+                                        );
+                                        ui.painter().rect_filled(
+                                            copy_rect,
+                                            Rounding::ZERO,
+                                            if copy_resp.hovered() {
+                                                Color32::from_rgb(56, 64, 80)
+                                            } else {
+                                                Color32::from_rgb(32, 36, 46)
+                                            },
+                                        );
+                                        ui.painter().rect_stroke(
+                                            copy_rect,
+                                            Rounding::ZERO,
+                                            Stroke::new(1.0_f32, BORDER_SUBTLE),
+                                        );
+                                        ui.painter().text(
+                                            copy_rect.center(),
+                                            egui::Align2::CENTER_CENTER,
+                                            "Copia",
+                                            FontId::proportional(11.5),
+                                            Color32::WHITE,
+                                        );
+                                        if copy_resp
+                                            .on_hover_cursor(CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
+                                            ctx.copy_text(stream.url.clone());
+                                            self.status_text = "Link copiato".to_string();
+                                        } else if resp
+                                            .on_hover_cursor(CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
                                             chosen = Some((idx, stream.clone()));
                                         }
                                         ui.add_space(8.0);
@@ -2941,6 +3127,18 @@ impl StreamFastApp {
                     });
             });
 
+        if do_refresh {
+            if let Some(ep_id) = self.selected_episode_id.clone() {
+                let lbl = self.selected_episode_label.clone().unwrap_or_default();
+                let yr = self.versions_modal_year.clone();
+                self.load_streams("series", &ep_id, &lbl, &yr, ctx);
+            } else if let Some(id) = self.selected_item_id.clone() {
+                if let Some(item) = self.items_by_id.get(&id).cloned() {
+                    let yr = item.release_info.as_deref().unwrap_or("");
+                    self.load_streams(&item.media_type, &item.id, &item.name, yr, ctx);
+                }
+            }
+        }
         if close {
             self.show_versions_modal = false;
         }
@@ -2952,6 +3150,22 @@ impl StreamFastApp {
     fn render_player(&mut self, ctx: &egui::Context, status: &PlayerStatus) {
         let mut exit_player = false;
         let mut seek_delta: Option<f64> = None;
+        let mut trigger_install_mpv = false;
+        let mut toggle_fullscreen = false;
+
+        // Track mouse activity for 3s auto-hide
+        let pointer_pos = ctx.input(|i| i.pointer.hover_pos());
+        if pointer_pos != self.last_pointer_pos {
+            self.last_pointer_pos = pointer_pos;
+            self.last_mouse_move = Instant::now();
+        }
+        let show_controls = status.state != PlaybackState::Playing
+            || self.player_error.is_some()
+            || self.show_versions_modal
+            || self.last_mouse_move.elapsed() < Duration::from_secs(3);
+        if show_controls && status.state == PlaybackState::Playing {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
 
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(Color32::BLACK))
@@ -3002,23 +3216,47 @@ impl StreamFastApp {
                                 );
                                 if !self.streams.is_empty() {
                                     ui.add_space(16.0);
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new("Scegli un'altra versione")
-                                                    .strong()
-                                                    .color(Color32::BLACK),
+                                    ui.horizontal(|ui| {
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new("Scegli un'altra versione")
+                                                        .strong()
+                                                        .color(Color32::BLACK),
+                                                )
+                                                .fill(Color32::WHITE)
+                                                .stroke(Stroke::NONE)
+                                                .rounding(Rounding::ZERO)
+                                                .min_size(Vec2::new(200.0, 38.0)),
                                             )
-                                            .fill(Color32::WHITE)
-                                            .stroke(Stroke::NONE)
-                                            .rounding(Rounding::ZERO)
-                                            .min_size(Vec2::new(200.0, 38.0)),
-                                        )
-                                        .on_hover_cursor(CursorIcon::PointingHand)
-                                        .clicked()
-                                    {
-                                        self.show_versions_modal = true;
-                                    }
+                                            .on_hover_cursor(CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
+                                            self.show_versions_modal = true;
+                                        }
+                                        if self.player.capabilities().backend_name != "libmpv"
+                                            && !self.libmpv_installing
+                                        {
+                                            ui.add_space(10.0);
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new("Installa libmpv")
+                                                            .strong()
+                                                            .color(Color32::WHITE),
+                                                    )
+                                                    .fill(ACCENT_RED)
+                                                    .stroke(Stroke::NONE)
+                                                    .rounding(Rounding::ZERO)
+                                                    .min_size(Vec2::new(150.0, 38.0)),
+                                                )
+                                                .on_hover_cursor(CursorIcon::PointingHand)
+                                                .clicked()
+                                            {
+                                                trigger_install_mpv = true;
+                                            }
+                                        }
+                                    });
                                 }
                             } else {
                                 ui.spinner();
@@ -3033,7 +3271,8 @@ impl StreamFastApp {
                     });
                 }
 
-                // Floating top bar gradient + minimal back arrow & backend badge
+                // Floating top & bottom overlays (auto-hide after 3s during playback)
+                if show_controls {
                 let top_grad = Rect::from_min_max(
                     outer.min,
                     Pos2::new(outer.right(), outer.top() + 72.0),
@@ -3045,27 +3284,24 @@ impl StreamFastApp {
                     Color32::TRANSPARENT,
                 );
                 let top_ui_rect = Rect::from_min_max(
-                    outer.min + Vec2::new(20.0, 16.0),
+                    outer.min + Vec2::new(20.0, 14.0),
                     Pos2::new(outer.right() - 20.0, outer.top() + 56.0),
                 );
                 #[allow(deprecated)]
                 ui.allocate_ui_at_rect(top_ui_rect, |ui| {
                     ui.horizontal(|ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("<-")
-                                        .size(20.0)
-                                        .strong()
-                                        .color(Color32::WHITE),
-                                )
-                                .fill(Color32::TRANSPARENT)
-                                .stroke(Stroke::NONE)
-                                .rounding(Rounding::ZERO),
-                            )
-                            .on_hover_cursor(CursorIcon::PointingHand)
-                            .clicked()
-                        {
+                        let (back_r, back_resp) =
+                            ui.allocate_exact_size(Vec2::splat(34.0), egui::Sense::click());
+                        draw_icon_back(
+                            ui.painter(),
+                            back_r.center(),
+                            if back_resp.hovered() {
+                                ACCENT_RED
+                            } else {
+                                Color32::WHITE
+                            },
+                        );
+                        if back_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                             exit_player = true;
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -3159,7 +3395,7 @@ impl StreamFastApp {
                     Color32::WHITE,
                 );
 
-                // Bottom control row
+                // Bottom control row with vector icons, volume, fullscreen
                 let ctrl_rect = Rect::from_min_max(
                     Pos2::new(outer.left() + 24.0, outer.bottom() - 44.0),
                     Pos2::new(outer.right() - 24.0, outer.bottom() - 10.0),
@@ -3168,23 +3404,19 @@ impl StreamFastApp {
                 ui.allocate_ui_at_rect(ctrl_rect, |ui| {
                     ui.horizontal(|ui| {
                         let is_playing = status.state == PlaybackState::Playing;
-                        let toggle_lbl = if is_playing { "||" } else { ">" };
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(toggle_lbl)
-                                        .size(16.0)
-                                        .strong()
-                                        .color(Color32::WHITE),
-                                )
-                                .fill(Color32::TRANSPARENT)
-                                .stroke(Stroke::NONE)
-                                .rounding(Rounding::ZERO)
-                                .min_size(Vec2::new(34.0, 28.0)),
-                            )
-                            .on_hover_cursor(CursorIcon::PointingHand)
-                            .clicked()
-                        {
+                        let (pp_r, pp_resp) =
+                            ui.allocate_exact_size(Vec2::splat(30.0), egui::Sense::click());
+                        let pp_col = if pp_resp.hovered() {
+                            ACCENT_RED
+                        } else {
+                            Color32::WHITE
+                        };
+                        if is_playing {
+                            draw_icon_pause(ui.painter(), pp_r.center(), pp_col);
+                        } else {
+                            draw_icon_play(ui.painter(), pp_r.center(), pp_col);
+                        }
+                        if pp_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                             let res = if is_playing {
                                 self.player.pause()
                             } else {
@@ -3195,10 +3427,11 @@ impl StreamFastApp {
                             }
                         }
 
+                        ui.add_space(4.0);
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("-10").size(13.0).color(Color32::WHITE),
+                                    RichText::new("-10s").size(12.5).color(Color32::WHITE),
                                 )
                                 .fill(Color32::TRANSPARENT)
                                 .stroke(Stroke::NONE)
@@ -3212,7 +3445,7 @@ impl StreamFastApp {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("+10").size(13.0).color(Color32::WHITE),
+                                    RichText::new("+10s").size(12.5).color(Color32::WHITE),
                                 )
                                 .fill(Color32::TRANSPARENT)
                                 .stroke(Stroke::NONE)
@@ -3224,17 +3457,62 @@ impl StreamFastApp {
                             seek_delta = Some(10.0);
                         }
 
-                        ui.add_space(16.0);
+                        ui.add_space(8.0);
+                        let (vol_r, vol_resp) =
+                            ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::click());
+                        draw_icon_volume(
+                            ui.painter(),
+                            vol_r.center(),
+                            self.muted || self.volume <= 0.1,
+                            if vol_resp.hovered() {
+                                ACCENT_RED
+                            } else {
+                                Color32::WHITE
+                            },
+                        );
+                        if vol_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                            self.muted = !self.muted;
+                            self.player.set_muted(self.muted);
+                        }
+                        ui.spacing_mut().slider_width = 64.0;
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut self.volume, 0.0..=100.0).show_value(false),
+                            )
+                            .changed()
+                        {
+                            self.muted = self.volume <= 0.1;
+                            self.player.set_volume(self.volume as f64);
+                            self.player.set_muted(self.muted);
+                        }
+
+                        ui.add_space(14.0);
                         if let Some(ref title) = self.active_stream_title {
                             ui.label(
-                                RichText::new(truncate_text(title, 56))
-                                    .size(14.0)
+                                RichText::new(truncate_text(title, 44))
+                                    .size(13.5)
                                     .strong()
                                     .color(Color32::WHITE),
                             );
                         }
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let (fs_r, fs_resp) =
+                                ui.allocate_exact_size(Vec2::splat(28.0), egui::Sense::click());
+                            draw_icon_fullscreen(
+                                ui.painter(),
+                                fs_r.center(),
+                                if fs_resp.hovered() {
+                                    ACCENT_RED
+                                } else {
+                                    Color32::WHITE
+                                },
+                            );
+                            if fs_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                toggle_fullscreen = true;
+                            }
+
+                            ui.add_space(8.0);
                             if !self.streams.is_empty()
                                 && ui
                                     .add(
@@ -3344,14 +3622,33 @@ impl StreamFastApp {
                         });
                     });
                 });
+                }
             });
 
+        if trigger_install_mpv {
+            self.install_libmpv_async(ctx);
+        }
+        if toggle_fullscreen {
+            self.is_fullscreen = !self.is_fullscreen;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.is_fullscreen));
+        }
         if let Some(delta) = seek_delta {
             let target = (status.position_secs + delta).max(0.0);
             let _ = self.player.seek(target);
         }
 
         if exit_player {
+            let stop_pos = status.position_secs;
+            if let (Some(ref client), Some(item_id)) =
+                (&self.client, self.active_playback_item_id.take())
+            {
+                let c = Arc::clone(client);
+                thread::spawn(move || c.report_playback_stopped(&item_id, stop_pos));
+            }
+            if self.is_fullscreen {
+                self.is_fullscreen = false;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            }
             self.player.stop();
             self.video_texture = None;
             self.seek_drag_secs = None;
@@ -3371,6 +3668,13 @@ impl eframe::App for StreamFastApp {
 
         if !self.startup_done {
             self.startup_done = true;
+            // Immediately upload any disk-cached profile avatars on frame 0
+            for p in &self.profiles {
+                if let Some(ref img) = p.avatar_rgba {
+                    let tex = texture_from_rgba(ctx, &format!("avatar_{}", p.id), img);
+                    self.profile_textures.insert(p.id.clone(), tex);
+                }
+            }
             if self.mode == AppMode::Normal {
                 self.check_update_async(ctx);
                 if self.auto_login_pending {
@@ -3603,6 +3907,19 @@ fn draw_poster_card(
             Stroke::new(1.0_f32, Color32::from_rgb(32, 36, 46))
         },
     );
+    if let Some(pct) = item.progress_percent {
+        let frac = (pct / 100.0).clamp(0.0, 1.0);
+        let bg_bar = Rect::from_min_max(
+            Pos2::new(p_rect.left(), p_rect.bottom() - 4.0),
+            p_rect.right_bottom(),
+        );
+        let fg_bar = Rect::from_min_max(
+            bg_bar.min,
+            Pos2::new(bg_bar.left() + bg_bar.width() * frac, bg_bar.bottom()),
+        );
+        painter.rect_filled(bg_bar, Rounding::ZERO, Color32::from_black_alpha(180));
+        painter.rect_filled(fg_bar, Rounding::ZERO, ACCENT_RED);
+    }
     painter.text(
         Pos2::new(card_rect.left() + 2.0, p_rect.bottom() + 6.0),
         egui::Align2::LEFT_TOP,
@@ -3620,8 +3937,24 @@ fn draw_aiostreams_badges(ui: &mut egui::Ui, stream: &StreamVersion, raw: &str) 
     for lang in detect_languages(raw) {
         badge(ui, &lang, Color32::from_rgb(24, 92, 86));
     }
-    if up.contains("SUB") && up.contains("IT") {
-        badge(ui, "SUB IT", Color32::from_rgb(130, 98, 28));
+    if up.contains("SUB") {
+        let mut found_sub = false;
+        for (code, keys) in [
+            ("SUB IT", &["ITA", " IT"][..]),
+            ("SUB EN", &["ENG", " EN"][..]),
+            ("SUB ES", &["SPA", "ESP", " ES"][..]),
+            ("SUB FR", &["FRA", "FRE", " FR"][..]),
+            ("SUB DE", &["DEU", "GER", " DE"][..]),
+            ("SUB JA", &["JPN", "JAP", " JA"][..]),
+        ] {
+            if keys.iter().any(|k| up.contains(k)) {
+                badge(ui, code, Color32::from_rgb(130, 98, 28));
+                found_sub = true;
+            }
+        }
+        if !found_sub {
+            badge(ui, "SUB", Color32::from_rgb(130, 98, 28));
+        }
     }
 
     // Resolution
@@ -3801,6 +4134,80 @@ fn truncate_text(s: &str, max_chars: usize) -> String {
 fn format_time(secs: f64) -> String {
     let total = secs.max(0.0) as u64;
     format!("{:02}:{:02}", total / 60, total % 60)
+}
+
+fn draw_icon_back(painter: &egui::Painter, c: Pos2, color: Color32) {
+    let s = Stroke::new(2.2_f32, color);
+    painter.line_segment([Pos2::new(c.x - 8.0, c.y), Pos2::new(c.x + 8.0, c.y)], s);
+    painter.line_segment([Pos2::new(c.x - 8.0, c.y), Pos2::new(c.x - 2.0, c.y - 6.0)], s);
+    painter.line_segment([Pos2::new(c.x - 8.0, c.y), Pos2::new(c.x - 2.0, c.y + 6.0)], s);
+}
+
+fn draw_icon_play(painter: &egui::Painter, c: Pos2, color: Color32) {
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            Pos2::new(c.x - 6.0, c.y - 8.0),
+            Pos2::new(c.x - 6.0, c.y + 8.0),
+            Pos2::new(c.x + 8.0, c.y),
+        ],
+        color,
+        Stroke::NONE,
+    ));
+}
+
+fn draw_icon_pause(painter: &egui::Painter, c: Pos2, color: Color32) {
+    painter.rect_filled(
+        Rect::from_min_max(Pos2::new(c.x - 6.0, c.y - 8.0), Pos2::new(c.x - 2.0, c.y + 8.0)),
+        Rounding::ZERO,
+        color,
+    );
+    painter.rect_filled(
+        Rect::from_min_max(Pos2::new(c.x + 2.0, c.y - 8.0), Pos2::new(c.x + 6.0, c.y + 8.0)),
+        Rounding::ZERO,
+        color,
+    );
+}
+
+fn draw_icon_volume(painter: &egui::Painter, c: Pos2, muted: bool, color: Color32) {
+    painter.rect_filled(
+        Rect::from_min_max(Pos2::new(c.x - 7.0, c.y - 3.0), Pos2::new(c.x - 3.0, c.y + 3.0)),
+        Rounding::ZERO,
+        color,
+    );
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            Pos2::new(c.x - 3.0, c.y - 3.0),
+            Pos2::new(c.x + 2.0, c.y - 7.0),
+            Pos2::new(c.x + 2.0, c.y + 7.0),
+            Pos2::new(c.x - 3.0, c.y + 3.0),
+        ],
+        color,
+        Stroke::NONE,
+    ));
+    let s = Stroke::new(1.8_f32, color);
+    if muted {
+        painter.line_segment([Pos2::new(c.x + 4.0, c.y - 4.0), Pos2::new(c.x + 9.0, c.y + 4.0)], s);
+        painter.line_segment([Pos2::new(c.x + 9.0, c.y - 4.0), Pos2::new(c.x + 4.0, c.y + 4.0)], s);
+    } else {
+        painter.line_segment([Pos2::new(c.x + 5.0, c.y - 3.0), Pos2::new(c.x + 6.0, c.y)], s);
+        painter.line_segment([Pos2::new(c.x + 6.0, c.y), Pos2::new(c.x + 5.0, c.y + 3.0)], s);
+        painter.line_segment([Pos2::new(c.x + 8.0, c.y - 5.0), Pos2::new(c.x + 9.5, c.y)], s);
+        painter.line_segment([Pos2::new(c.x + 9.5, c.y), Pos2::new(c.x + 8.0, c.y + 5.0)], s);
+    }
+}
+
+fn draw_icon_fullscreen(painter: &egui::Painter, c: Pos2, color: Color32) {
+    let s = Stroke::new(2.0_f32, color);
+    let r = 7.0_f32;
+    let l = 4.0_f32;
+    painter.line_segment([Pos2::new(c.x - r, c.y - r), Pos2::new(c.x - r + l, c.y - r)], s);
+    painter.line_segment([Pos2::new(c.x - r, c.y - r), Pos2::new(c.x - r, c.y - r + l)], s);
+    painter.line_segment([Pos2::new(c.x + r, c.y - r), Pos2::new(c.x + r - l, c.y - r)], s);
+    painter.line_segment([Pos2::new(c.x + r, c.y - r), Pos2::new(c.x + r, c.y - r + l)], s);
+    painter.line_segment([Pos2::new(c.x - r, c.y + r), Pos2::new(c.x - r + l, c.y + r)], s);
+    painter.line_segment([Pos2::new(c.x - r, c.y + r), Pos2::new(c.x - r, c.y + r - l)], s);
+    painter.line_segment([Pos2::new(c.x + r, c.y + r), Pos2::new(c.x + r - l, c.y + r)], s);
+    painter.line_segment([Pos2::new(c.x + r, c.y + r), Pos2::new(c.x + r, c.y + r - l)], s);
 }
 
 fn video_codec_label(vc: &VideoCodec) -> &str {

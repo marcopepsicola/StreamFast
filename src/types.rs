@@ -68,7 +68,7 @@ pub struct Episode {
     pub image_url: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CatalogItem {
     pub id: String,
     pub media_type: String,
@@ -79,6 +79,9 @@ pub struct CatalogItem {
     pub description: Option<String>,
     pub release_info: Option<String>,
     pub imdb_rating: Option<String>,
+    pub progress_percent: Option<f32>,
+    pub genres: Vec<String>,
+    pub cast: Vec<String>,
     pub poster_rgba: Option<ImageRgba>,
 }
 

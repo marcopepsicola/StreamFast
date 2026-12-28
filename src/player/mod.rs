@@ -33,6 +33,8 @@ pub trait MediaPlayer: Send {
     }
     fn set_audio_track(&mut self, _id: i64) {}
     fn set_sub_track(&mut self, _id: i64) {}
+    fn set_volume(&mut self, _volume_0_to_100: f64) {}
+    fn set_muted(&mut self, _muted: bool) {}
 }
 
 pub fn create_player() -> Box<dyn MediaPlayer> {
