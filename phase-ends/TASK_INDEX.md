@@ -19,3 +19,9 @@
 1.3 | T6 | done | Azioni sui titoli: avvisare quando preferito, visto, voto o rimozione falliscono | - | phase-1.3/tasks/T6.md | phase-1.3/logs/T6.md | R1.3-002
 1.3 | T7 | done | Pulizia della fase: spostare ciò che serve ancora fuori da .run/1.3/ | - | phase-1.3/tasks/T7.md | phase-1.3/logs/T7.md | -
 1.3 | T8 | done | Lingue preferite: riconoscere le tracce con codice a tre lettere | - | phase-1.3/tasks/T8.md | phase-1.3/logs/T8.md | -
+1.4 | T1 | done | Versione 1.2.0: aggiornare il numero nei quattro punti e scrivere le note di rilascio | - | phase-1.4/tasks/T1.md | phase-1.4/logs/T1.md | R1.4-001,R1.4-002
+1.4 | T2 | review | Prova sull'istanza vera: costruire l'app definitiva e farla provare allo sviluppatore | - | phase-1.4/tasks/T2.md | phase-1.4/logs/T2.md | R1.4-001,R1.4-002,R0-002
+1.4 | T5 | done | Difetti della prova: il progresso non si salva (film ed episodio ripartono da capo) e l'app ha richiesto di nuovo l'accesso | - | phase-1.4/tasks/T5.md | phase-1.4/logs/T5.md | R0-003,R1.4-003
+1.4 | T6 | review | Riprova sull'istanza vera: ricostruire l'exe 1.2.0 e far ripetere allo sviluppatore le prove fallite (accesso e progresso) | - | phase-1.4/tasks/T6.md | phase-1.4/logs/T6.md | -
+1.4 | T3 | done | Release pronta: creare il tag v1.2.0 e preparare la riga di push | - | phase-1.4/tasks/T3.md | phase-1.4/logs/T3.md | R1.4-001
+1.4 | T4 | done | Pulizia della fase: spostare ciò che serve ancora fuori da .run/1.4/ | - | phase-1.4/tasks/T4.md | phase-1.4/logs/T4.md | -
