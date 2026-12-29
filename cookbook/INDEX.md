@@ -12,3 +12,4 @@ C0009 | Test that the watch position survives closing the video or the app | tes
 C0010 | Test which catalogs the client keeps from a server list | test,http,catalogs,jellyfin,stremio,cache | 2026-12-29 | 2.1/T1 | -
 C0011 | Measure simultaneous catalog requests, a slow and a failing catalog | test,http,catalogs,concurrency,errors | 2026-12-29 | 2.1/T2 | -
 C0012 | Test which Home rows are asked while scrolling | test,ui,catalogs,scroll,egui | 2026-12-29 | 2.1/T3 | -
+C0013 | Test which posters are asked, drawn and evicted while scrolling | test,ui,posters,scroll,memory,egui | 2026-12-29 | 2.1/T4 | -
