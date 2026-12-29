@@ -1,10 +1,15 @@
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::collections::HashSet;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Barrier};
 use std::thread;
+use std::time::Instant;
 
 use streamfast::aiostreams::{parse_stream_metadata, AioStreamsClient};
 use streamfast::fixtures::encode_png_rgba;
-use streamfast::mock_server::MockAioStreamsServer;
+use streamfast::mock_server::{
+    MockAioStreamsServer, FAILING_CATALOG_ID, SLOW_CATALOG_DELAY, SLOW_CATALOG_ID,
+};
 use streamfast::types::{AioConfig, AudioCodec, DynamicRange, VideoCodec};
 
 #[test]
@@ -430,6 +435,325 @@ fn manifest_keeps_server_order_in_both_search_and_catalogs() {
     let search_ids: Vec<&str> = manifest.search_catalogs.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(search_ids, vec!["m_search_only", "b_both"]);
     handle.join().expect("join manifest server");
+}
+
+#[test]
+fn mock_client_keeps_36_catalogs_and_hides_tv_genre_and_search_only() {
+    let server = MockAioStreamsServer::start().expect("start mock server");
+    let client = AioStreamsClient::new(server.default_config());
+    let manifest = client.fetch_manifest().expect("fetch manifest");
+
+    assert_eq!(manifest.catalogs.len(), 36);
+    assert_eq!(manifest.catalogs[0].id, "popular_movies");
+    assert_eq!(manifest.catalogs[1].id, "top_series");
+    assert!(manifest.catalogs.iter().any(|c| c.media_type == "movie"));
+    assert!(manifest.catalogs.iter().any(|c| c.media_type == "series"));
+
+    for hidden in ["mock_tv", "mock_genre_required", "mock_search_only"] {
+        assert!(
+            manifest.catalogs.iter().all(|c| c.id != hidden),
+            "{hidden} must not be in manifest.catalogs"
+        );
+    }
+    assert!(manifest
+        .search_catalogs
+        .iter()
+        .any(|c| c.id == "mock_search_only"));
+    assert!(manifest.catalogs.iter().all(|c| c.id != FAILING_CATALOG_ID));
+    assert!(manifest
+        .search_catalogs
+        .iter()
+        .all(|c| c.id != FAILING_CATALOG_ID));
+}
+
+fn raw_get(base_url: &str, path: &str) -> (String, String) {
+    let addr = base_url.strip_prefix("http://").expect("http base url");
+    let mut stream = TcpStream::connect(addr).expect("connect mock server");
+    let request = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+    stream
+        .write_all(request.as_bytes())
+        .expect("write raw request");
+    let mut reader = BufReader::new(stream);
+    let mut status_line = String::new();
+    reader.read_line(&mut status_line).expect("read status line");
+    let mut content_length = 0usize;
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("read header line");
+        if line.trim_end_matches(['\r', '\n']).is_empty() {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("content-length") {
+                content_length = value.trim().parse().expect("content length");
+            }
+        }
+    }
+    let mut body = vec![0u8; content_length];
+    reader.read_exact(&mut body).expect("read body");
+    (
+        status_line.trim().to_string(),
+        String::from_utf8(body).expect("utf8 body"),
+    )
+}
+
+#[test]
+fn mock_raw_manifest_lists_hidden_catalogs_in_the_middle() {
+    let server = MockAioStreamsServer::start().expect("start mock server");
+    let cfg = server.default_config();
+    let path = format!("/stremio/{}/{}/manifest.json", cfg.uuid, cfg.password);
+    let (status, body) = raw_get(server.base_url(), &path);
+    assert!(status.contains("200"), "unexpected status {status}");
+
+    let value: serde_json::Value = serde_json::from_str(&body).expect("parse raw manifest");
+    let types = value["types"].as_array().expect("types array");
+    assert!(types.iter().any(|t| t == "tv"));
+
+    let catalogs = value["catalogs"].as_array().expect("catalogs array");
+    assert_eq!(catalogs.len(), 39);
+    let ids: Vec<&str> = catalogs
+        .iter()
+        .map(|c| c["id"].as_str().expect("catalog id"))
+        .collect();
+    for hidden in ["mock_tv", "mock_genre_required", "mock_search_only"] {
+        let pos = ids
+            .iter()
+            .position(|id| *id == hidden)
+            .unwrap_or_else(|| panic!("missing raw catalog {hidden}"));
+        assert!(pos >= 6, "{hidden} is too early at {pos}");
+        assert!(pos < ids.len() / 2, "{hidden} is not in the middle at {pos}");
+    }
+
+    let tv = catalogs
+        .iter()
+        .find(|c| c["id"] == "mock_tv")
+        .expect("mock_tv entry");
+    assert_eq!(tv["type"], "tv");
+    for id in ["popular_movies", "top_series"] {
+        let entry = catalogs
+            .iter()
+            .find(|c| c["id"] == id)
+            .expect("seeded entry");
+        assert_eq!(entry["extra"][0]["name"], "search");
+        assert_eq!(entry["extra"][0]["isRequired"], false);
+    }
+    let genre_required = catalogs
+        .iter()
+        .find(|c| c["id"] == "mock_genre_required")
+        .expect("mock_genre_required entry");
+    assert_eq!(genre_required["extra"][0]["name"], "genre");
+    assert_eq!(genre_required["extra"][0]["isRequired"], true);
+    let search_only = catalogs
+        .iter()
+        .find(|c| c["id"] == "mock_search_only")
+        .expect("mock_search_only entry");
+    assert_eq!(search_only["extra"][0]["name"], "search");
+    assert_eq!(search_only["extra"][0]["isRequired"], true);
+}
+
+#[test]
+fn mock_all_36_catalogs_return_unique_titles_of_their_own_type() {
+    let server = MockAioStreamsServer::start().expect("start mock server");
+    let client = AioStreamsClient::new(server.default_config());
+    let manifest = client.fetch_manifest().expect("fetch manifest");
+    assert_eq!(manifest.catalogs.len(), 36);
+
+    let catalogs = manifest.catalogs;
+    let barrier = Arc::new(Barrier::new(6));
+    let mut handles = Vec::new();
+    for worker_idx in 0..6 {
+        let chunk: Vec<_> = catalogs
+            .iter()
+            .skip(worker_idx)
+            .step_by(6)
+            .cloned()
+            .collect();
+        let worker = client.clone();
+        let barrier = Arc::clone(&barrier);
+        handles.push(thread::spawn(move || {
+            barrier.wait();
+            let mut out = Vec::new();
+            for cat in chunk {
+                let items = worker
+                    .fetch_catalog(&cat.media_type, &cat.id)
+                    .unwrap_or_else(|e| panic!("catalog {} failed: {e}", cat.id));
+                assert!(
+                    items.len() >= 20,
+                    "catalog {} returned {} items",
+                    cat.id,
+                    items.len()
+                );
+                for item in items {
+                    assert_eq!(
+                        item.media_type, cat.media_type,
+                        "item {} in {}",
+                        item.id, cat.id
+                    );
+                    out.push((item.id, item.name));
+                }
+            }
+            out
+        }));
+    }
+
+    let mut ids = HashSet::new();
+    let mut names = HashSet::new();
+    for handle in handles {
+        let pairs = handle.join().expect("join catalog worker");
+        for (id, name) in pairs {
+            assert!(ids.insert(id.clone()), "duplicate id {id}");
+            assert!(names.insert(name.clone()), "duplicate name {name}");
+        }
+    }
+    assert!(ids.len() >= 36 * 20);
+}
+
+#[test]
+fn mock_slow_catalog_takes_its_delay_while_another_catalog_arrives_first() {
+    let server = MockAioStreamsServer::start().expect("start mock server");
+    let client = AioStreamsClient::new(server.default_config());
+    let slow_client = client.clone();
+    let barrier = Arc::new(Barrier::new(2));
+    let slow_barrier = Arc::clone(&barrier);
+    let slow_handle = thread::spawn(move || {
+        slow_barrier.wait();
+        let started = Instant::now();
+        let res = slow_client.fetch_catalog("movie", SLOW_CATALOG_ID);
+        (started.elapsed(), res)
+    });
+
+    barrier.wait();
+    let fast_started = Instant::now();
+    let fast = client
+        .fetch_catalog("movie", "popular_movies")
+        .expect("fetch fast catalog");
+    let fast_elapsed = fast_started.elapsed();
+    let (slow_elapsed, slow_res) = slow_handle.join().expect("join slow fetch");
+    let slow = slow_res.expect("fetch slow catalog");
+
+    assert!(
+        slow_elapsed >= SLOW_CATALOG_DELAY,
+        "slow catalog took {slow_elapsed:?}"
+    );
+    assert!(
+        fast_elapsed < slow_elapsed,
+        "fast {fast_elapsed:?} slow {slow_elapsed:?}"
+    );
+    assert!(!fast.is_empty());
+    assert!(!slow.is_empty());
+}
+
+#[test]
+fn mock_failing_catalog_is_listed_and_fails_only_when_enabled() {
+    let server = MockAioStreamsServer::start().expect("start mock server");
+    let client = AioStreamsClient::new(server.default_config());
+
+    server.set_failing_catalog(true);
+    let manifest = client.fetch_manifest().expect("fetch manifest on");
+    let pos = manifest
+        .catalogs
+        .iter()
+        .position(|c| c.id == FAILING_CATALOG_ID)
+        .expect("failing catalog listed while on");
+    assert_eq!(pos, 5);
+    assert_eq!(manifest.catalogs.len(), 37);
+    assert!(client
+        .fetch_catalog("movie", FAILING_CATALOG_ID)
+        .is_err());
+    let other = client
+        .fetch_catalog("movie", "popular_movies")
+        .expect("other catalog answers while failing is on");
+    assert!(!other.is_empty());
+
+    server.set_failing_catalog(false);
+    let manifest = client.fetch_manifest().expect("fetch manifest off");
+    assert_eq!(manifest.catalogs.len(), 36);
+    assert!(manifest
+        .catalogs
+        .iter()
+        .all(|c| c.id != FAILING_CATALOG_ID));
+    assert!(client
+        .fetch_catalog("movie", FAILING_CATALOG_ID)
+        .is_err());
+}
+
+#[test]
+fn mock_peak_open_catalog_requests_is_zero_then_one_for_sequential_fetches() {
+    let server = MockAioStreamsServer::start().expect("start mock server");
+    assert_eq!(server.max_open_catalog_requests(), 0);
+
+    let client = AioStreamsClient::new(server.default_config());
+    let manifest = client.fetch_manifest().expect("fetch manifest");
+    let selected: Vec<_> = manifest
+        .catalogs
+        .iter()
+        .filter(|c| c.id != SLOW_CATALOG_ID)
+        .take(5)
+        .collect();
+    assert_eq!(selected.len(), 5);
+    for cat in selected {
+        let items = client
+            .fetch_catalog(&cat.media_type, &cat.id)
+            .expect("fetch catalog");
+        assert!(!items.is_empty());
+    }
+    assert_eq!(server.max_open_catalog_requests(), 1);
+}
+
+#[test]
+fn mock_peak_open_catalog_requests_is_four_for_concurrent_slow_catalog() {
+    let server = MockAioStreamsServer::start().expect("start mock server");
+    let client = AioStreamsClient::new(server.default_config());
+    let barrier = Arc::new(Barrier::new(4));
+    let mut handles = Vec::new();
+    for _ in 0..4 {
+        let worker = client.clone();
+        let barrier = Arc::clone(&barrier);
+        handles.push(thread::spawn(move || {
+            barrier.wait();
+            worker.fetch_catalog("movie", SLOW_CATALOG_ID)
+        }));
+    }
+    for handle in handles {
+        let items = handle
+            .join()
+            .expect("join slow worker")
+            .expect("fetch slow catalog");
+        assert!(!items.is_empty());
+    }
+    assert_eq!(server.max_open_catalog_requests(), 4);
+}
+
+#[test]
+fn mock_unknown_catalog_id_returns_error() {
+    let server = MockAioStreamsServer::start().expect("start mock server");
+    let client = AioStreamsClient::new(server.default_config());
+    assert!(client
+        .fetch_catalog("movie", "no_such_catalog")
+        .is_err());
+    assert!(client.fetch_catalog("series", "popular_movies").is_err());
+}
+
+#[test]
+fn mock_search_route_answers_with_that_catalog_titles_for_any_query() {
+    let server = MockAioStreamsServer::start().expect("start mock server");
+    let client = AioStreamsClient::new(server.default_config());
+    let manifest = client.fetch_manifest().expect("fetch manifest");
+    let search_catalog = manifest
+        .search_catalogs
+        .iter()
+        .find(|c| c.id == "mock_search_only")
+        .cloned()
+        .expect("mock_search_only in search_catalogs");
+    let direct = client
+        .fetch_catalog(&search_catalog.media_type, &search_catalog.id)
+        .expect("fetch catalog directly");
+    let searched = client
+        .search("qualunque cosa", &[search_catalog])
+        .expect("search catalog");
+    let direct_ids: Vec<_> = direct.iter().map(|item| item.id.clone()).collect();
+    let searched_ids: Vec<_> = searched.iter().map(|item| item.id.clone()).collect();
+    assert_eq!(searched_ids, direct_ids);
 }
 
 #[test]

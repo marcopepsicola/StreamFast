@@ -327,6 +327,8 @@ impl StreamFastApp {
         _cc: &eframe::CreationContext<'_>,
         server: MockAioStreamsServer,
     ) -> Self {
+        // Demo keeps the failing catalog on; the smoke test must not (an error closes it as failed).
+        server.set_failing_catalog(true);
         Self::build(AppMode::MockDemo, Some(server), None)
     }
 

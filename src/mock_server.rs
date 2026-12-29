@@ -1,9 +1,11 @@
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
+
+use serde_json::json;
 
 use crate::aiostreams::base64_encode;
 use crate::fixtures::{
@@ -15,6 +17,119 @@ const PRIMARY_UUID: &str = "demo-user-uuid";
 const PRIMARY_PASS: &str = "demo-pass-123";
 const SECONDARY_UUID: &str = "cinema-4k-uuid";
 const SECONDARY_PASS: &str = "cinema-pass-456";
+
+pub const SLOW_CATALOG_ID: &str = "mock_slow";
+pub const FAILING_CATALOG_ID: &str = "mock_failing";
+pub const SLOW_CATALOG_DELAY: Duration = Duration::from_secs(2);
+
+// Every catalog request waits briefly so local requests overlap; without it
+// local requests would finish before the next one starts and the open-request
+// peak below would mean nothing.
+const CATALOG_LATENCY: Duration = Duration::from_millis(30);
+
+const ITEMS_PER_CATALOG: usize = 24;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CatalogKind {
+    Plain,
+    Slow,
+    Failing,
+    SearchOptional,
+    RequiredGenre,
+    SearchOnly,
+}
+
+struct CatalogSpec {
+    media_type: &'static str,
+    id: &'static str,
+    name: &'static str,
+    kind: CatalogKind,
+}
+
+// 36 catalogs the client shows (plus three hidden in the middle and the
+// switchable failing one at the 6th slot). Order is the manifest order.
+const CATALOGS: &[CatalogSpec] = &[
+    CatalogSpec { media_type: "movie", id: "popular_movies", name: "Popular Movies", kind: CatalogKind::SearchOptional },
+    CatalogSpec { media_type: "series", id: "top_series", name: "Top Series", kind: CatalogKind::SearchOptional },
+    CatalogSpec { media_type: "series", id: "mock_crime", name: "Serie Crime", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "movie", id: SLOW_CATALOG_ID, name: "Lentezza Assoluta", kind: CatalogKind::Slow },
+    CatalogSpec { media_type: "movie", id: "mock_azione", name: "Azione e Adrenalina", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "movie", id: FAILING_CATALOG_ID, name: "Catalogo che non risponde", kind: CatalogKind::Failing },
+    CatalogSpec { media_type: "series", id: "mock_commedia", name: "Commedie Brillanti", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "movie", id: "mock_anni2000", name: "Capolavori degli Anni 2000", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "tv", id: "mock_tv", name: "Canali TV", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "movie", id: "mock_fantascienza", name: "Fantascienza Italiana", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "series", id: "mock_thriller", name: "Thriller Mozzafiato", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "movie", id: "mock_animazione", name: "Animazione per Tutti", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "series", id: "mock_documentari", name: "Documentari Sorprendenti", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "movie", id: "mock_genre_required", name: "Genere Obbligatorio", kind: CatalogKind::RequiredGenre },
+    CatalogSpec { media_type: "movie", id: "mock_romantici", name: "Storie Romantiche", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "series", id: "mock_horror", name: "Notte Horror", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "movie", id: "mock_search_only", name: "Solo Ricerca", kind: CatalogKind::SearchOnly },
+    CatalogSpec { media_type: "movie", id: "mock_avventura", name: "Avventure Epiche", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "series", id: "mock_polizieschi", name: "Polizieschi Classici", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "series", id: "mock_famiglia", name: "Film per la Famiglia", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "movie", id: "mock_drammatici", name: "Drammi Intensi", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "series", id: "mock_storici", name: "Grandi Eventi Storici", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "movie", id: "mock_musical", name: "Musical Indimenticabili", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "series", id: "mock_guerra", name: "Racconti di Guerra", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "movie", id: "mock_west", name: "Western Solitari", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "series", id: "mock_biografie", name: "Biografie Illustri", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "movie", id: "mock_mistero", name: "Misteri Irrisolti", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "series", id: "mock_sport", name: "Storie di Sport", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "movie", id: "mock_cucina", name: "Cinema e Cucina", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "series", id: "mock_viaggi", name: "Viaggi Straordinari", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "movie", id: "mock_natura", name: "Meraviglie della Natura", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "series", id: "mock_arte", name: "Arte e Cultura", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "movie", id: "mock_musica", name: "Note e Melodie", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "series", id: "mock_letteratura", name: "Classici della Letteratura", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "movie", id: "mock_spionaggio", name: "Spionaggio Internazionale", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "series", id: "mock_mitologia", name: "Miti e Leggende", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "movie", id: "mock_giallo", name: "Gialli da Brivido", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "series", id: "mock_satira", name: "Satira Tagliente", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "movie", id: "mock_danze", name: "Danza e Spettacolo", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "series", id: "mock_fantasy", name: "Mondi Fantastici", kind: CatalogKind::Plain },
+];
+
+const ADJECTIVES: [&str; 40] = [
+    "Antico", "Brillante", "Celato", "Dorato", "Eterno", "Fuggente", "Gelido", "Impetuoso",
+    "Lontano", "Lucente", "Misterioso", "Nascosto", "Ombroso", "Perduto", "Quieto", "Radioso",
+    "Segreto", "Tenace", "Unico", "Vivido", "Zaffiro", "Ardente", "Calmo", "Deciso",
+    "Errante", "Fedele", "Gentile", "Inquieto", "Leggero", "Maestoso", "Nobile", "Oscuro",
+    "Pacifico", "Rapido", "Sereno", "Tranquillo", "Vetusto", "Selvaggio", "Prezioso", "Silenzioso",
+];
+
+const NOUNS: [&str; 25] = [
+    "Orizzonte", "Cristallo", "Sentiero", "Faro", "Giardino", "Palazzo", "Ponte", "Bosco",
+    "Fiume", "Deserto", "Castello", "Specchio", "Tamburo", "Giglio", "Corvo", "Cometa",
+    "Lanterna", "Radura", "Vela", "Campanile", "Mosaico", "Meridiano", "Rifugio", "Aurora",
+    "Vespro",
+];
+
+struct MockState {
+    fixtures: MediaFixtures,
+    failing_catalog: AtomicBool,
+    open_catalog_requests: AtomicUsize,
+    max_open_catalog_requests: AtomicUsize,
+}
+
+struct OpenCatalogGuard<'a> {
+    state: &'a MockState,
+}
+
+impl Drop for OpenCatalogGuard<'_> {
+    fn drop(&mut self) {
+        self.state.open_catalog_requests.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl MockState {
+    fn begin_catalog_request(&self) -> OpenCatalogGuard<'_> {
+        let open = self.open_catalog_requests.fetch_add(1, Ordering::SeqCst) + 1;
+        self.max_open_catalog_requests.fetch_max(open, Ordering::SeqCst);
+        OpenCatalogGuard { state: self }
+    }
+}
 
 struct MediaFixtures {
     sample_mp4: Vec<u8>,
@@ -54,6 +169,7 @@ pub struct MockAioStreamsServer {
     addr: SocketAddr,
     base_url: String,
     stop: Arc<AtomicBool>,
+    state: Arc<MockState>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -70,7 +186,13 @@ impl MockAioStreamsServer {
         let base_url = format!("http://{addr}");
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = Arc::clone(&stop);
-        let fixtures = Arc::new(MediaFixtures::generate());
+        let state = Arc::new(MockState {
+            fixtures: MediaFixtures::generate(),
+            failing_catalog: AtomicBool::new(false),
+            open_catalog_requests: AtomicUsize::new(0),
+            max_open_catalog_requests: AtomicUsize::new(0),
+        });
+        let state_bg = Arc::clone(&state);
 
         let handle = thread::spawn(move || {
             while !stop_bg.load(Ordering::Acquire) {
@@ -80,8 +202,8 @@ impl MockAioStreamsServer {
                             break;
                         }
                         let _ = stream.set_nonblocking(false);
-                        let fx = Arc::clone(&fixtures);
-                        thread::spawn(move || handle_connection(stream, &fx));
+                        let state = Arc::clone(&state_bg);
+                        thread::spawn(move || handle_connection(stream, &state));
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(10));
@@ -95,12 +217,21 @@ impl MockAioStreamsServer {
             addr,
             base_url,
             stop,
+            state,
             handle: Some(handle),
         })
     }
 
     pub fn base_url(&self) -> &str {
         &self.base_url
+    }
+
+    pub fn set_failing_catalog(&self, on: bool) {
+        self.state.failing_catalog.store(on, Ordering::Release);
+    }
+
+    pub fn max_open_catalog_requests(&self) -> usize {
+        self.state.max_open_catalog_requests.load(Ordering::Acquire)
     }
 
     pub fn default_config(&self) -> AioConfig {
@@ -131,7 +262,7 @@ impl Drop for MockAioStreamsServer {
     }
 }
 
-fn handle_connection(mut stream: TcpStream, fixtures: &MediaFixtures) {
+fn handle_connection(mut stream: TcpStream, state: &MockState) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
@@ -263,37 +394,37 @@ fn handle_connection(mut stream: TcpStream, fixtures: &MediaFixtures) {
         }
 
         if route == "manifest.json" {
-            let body = r#"{
-  "id": "com.streamfast.mock.aiostreams",
-  "name": "AIOStreams Mock",
-  "version": "1.0.0",
-  "description": "Local pure-Rust mock AIOStreams server",
-  "logo": "/assets/profile/1.png",
-  "types": ["movie", "series"],
-  "catalogs": [
-    { "type": "movie", "id": "popular_movies", "name": "Popular Movies" },
-    { "type": "series", "id": "top_series", "name": "Top Series" }
-  ]
-}"#;
+            let body = manifest_json(state.failing_catalog.load(Ordering::Acquire));
             write_response(&mut stream, "200 OK", "application/json", body.as_bytes(), is_head, &[]);
             return;
         }
 
-        if let Some(cat_rest) = route.strip_prefix("catalog/") {
-            if let Some((media_type, cat_file)) = cat_rest.split_once('/') {
-                if let Some(cat_id) = cat_file.strip_suffix(".json") {
-                    let body = catalog_json(media_type, cat_id);
-                    write_response(
-                        &mut stream,
-                        "200 OK",
-                        "application/json",
-                        body.as_bytes(),
-                        is_head,
-                        &[],
-                    );
-                    return;
+        if let Some((media_type, cat_id)) = parse_catalog_route(route) {
+            let guard = state.begin_catalog_request();
+            let delay = if cat_id == SLOW_CATALOG_ID {
+                SLOW_CATALOG_DELAY
+            } else {
+                CATALOG_LATENCY
+            };
+            thread::sleep(delay);
+            let failing_on = state.failing_catalog.load(Ordering::Acquire);
+            let (status, body) = match find_catalog(media_type, &cat_id) {
+                Some((_, spec)) if spec.kind == CatalogKind::Failing => {
+                    if failing_on {
+                        (
+                            "500 Internal Server Error",
+                            r#"{"error":"Internal Server Error"}"#.to_string(),
+                        )
+                    } else {
+                        ("404 Not Found", r#"{"error":"Not Found"}"#.to_string())
+                    }
                 }
-            }
+                Some((pos, spec)) => ("200 OK", catalog_json(pos, spec)),
+                None => ("404 Not Found", r#"{"error":"Not Found"}"#.to_string()),
+            };
+            drop(guard);
+            write_response(&mut stream, status, "application/json", body.as_bytes(), is_head, &[]);
+            return;
         }
 
         if let Some(stream_rest) = route.strip_prefix("stream/") {
@@ -335,7 +466,7 @@ fn handle_connection(mut stream: TcpStream, fixtures: &MediaFixtures) {
     }
 
     if let Some(media_name) = path.strip_prefix("/media/") {
-        if let Some(bytes) = fixtures.get(media_name) {
+        if let Some(bytes) = state.fixtures.get(media_name) {
             serve_ranged_mp4(&mut stream, bytes, range_header.as_deref(), is_head);
             return;
         }
@@ -391,60 +522,159 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-fn catalog_json(media_type: &str, catalog_id: &str) -> String {
-    if media_type == "series" || catalog_id == "top_series" {
-        r#"{
-  "metas": [
-    {
-      "id": "tt0903747",
-      "type": "series",
-      "name": "Signal Horizon",
-      "poster": "/assets/poster/tt0903747.png",
-      "posterShape": "poster",
-      "description": "High-bitrate synthetic test series for StreamFast.",
-      "releaseInfo": "2024",
-      "imdbRating": "9.1"
-    },
-    {
-      "id": "tt7366338",
-      "type": "series",
-      "name": "Chromatic Pulse",
-      "poster": "/assets/poster/tt7366338.png",
-      "posterShape": "poster",
-      "description": "HDR and Dolby Audio verification series.",
-      "releaseInfo": "2025",
-      "imdbRating": "8.7"
+fn manifest_json(failing_on: bool) -> String {
+    let mut catalogs = Vec::new();
+    for spec in CATALOGS {
+        if spec.kind == CatalogKind::Failing && !failing_on {
+            continue;
+        }
+        let extra = match spec.kind {
+            CatalogKind::SearchOptional => {
+                Some(json!([{ "name": "search", "isRequired": false }]))
+            }
+            CatalogKind::RequiredGenre => {
+                Some(json!([{ "name": "genre", "isRequired": true }]))
+            }
+            CatalogKind::SearchOnly => {
+                Some(json!([{ "name": "search", "isRequired": true }]))
+            }
+            _ => None,
+        };
+        let entry = match extra {
+            Some(extra) => json!({
+                "type": spec.media_type,
+                "id": spec.id,
+                "name": spec.name,
+                "extra": extra,
+            }),
+            None => json!({
+                "type": spec.media_type,
+                "id": spec.id,
+                "name": spec.name,
+            }),
+        };
+        catalogs.push(entry);
     }
-  ]
-}"#
-        .to_string()
-    } else {
-        r#"{
-  "metas": [
-    {
-      "id": "tt1254207",
-      "type": "movie",
-      "name": "Big Buck Synthetic",
-      "poster": "/assets/poster/tt1254207.png",
-      "posterShape": "poster",
-      "description": "Playable H.264/AAC & HDR/Dolby test feature.",
-      "releaseInfo": "2025",
-      "imdbRating": "8.5"
-    },
-    {
-      "id": "tt3896198",
-      "type": "movie",
-      "name": "Nebula Frame",
-      "poster": "/assets/poster/tt3896198.png",
-      "posterShape": "poster",
-      "description": "4K Dolby Vision and Dolby Atmos sample entry.",
-      "releaseInfo": "2026",
-      "imdbRating": "8.9"
+    json!({
+        "id": "com.streamfast.mock.aiostreams",
+        "name": "AIOStreams Mock",
+        "version": "1.0.0",
+        "description": "Local pure-Rust mock AIOStreams server",
+        "logo": "/assets/profile/1.png",
+        "types": ["movie", "series", "tv"],
+        "catalogs": catalogs,
+    })
+    .to_string()
+}
+
+fn parse_catalog_route(route: &str) -> Option<(&str, String)> {
+    let cat_rest = route.strip_prefix("catalog/")?;
+    let (media_type, cat_file) = cat_rest.split_once('/')?;
+    if media_type.is_empty() {
+        return None;
     }
-  ]
-}"#
-        .to_string()
+    let without_json = cat_file.strip_suffix(".json")?;
+    let raw_id = match without_json.split_once("/search=") {
+        Some((id, _query)) => id,
+        None => {
+            if without_json.contains('/') {
+                return None;
+            }
+            without_json
+        }
+    };
+    if raw_id.is_empty() {
+        return None;
     }
+    Some((media_type, percent_decode(raw_id)))
+}
+
+fn find_catalog(media_type: &str, catalog_id: &str) -> Option<(usize, &'static CatalogSpec)> {
+    CATALOGS
+        .iter()
+        .enumerate()
+        .find(|(_, spec)| spec.media_type == media_type && spec.id == catalog_id)
+}
+
+fn catalog_json(table_pos: usize, spec: &CatalogSpec) -> String {
+    let mut metas = Vec::with_capacity(ITEMS_PER_CATALOG);
+    for item_pos in 0..ITEMS_PER_CATALOG {
+        let item = legacy_item(spec.id, item_pos)
+            .unwrap_or_else(|| generated_item(table_pos, item_pos, spec));
+        metas.push(item);
+    }
+    json!({ "metas": metas }).to_string()
+}
+
+fn legacy_item(catalog_id: &str, item_pos: usize) -> Option<serde_json::Value> {
+    match (catalog_id, item_pos) {
+        ("popular_movies", 0) => Some(json!({
+            "id": "tt1254207",
+            "type": "movie",
+            "name": "Big Buck Synthetic",
+            "poster": "/assets/poster/tt1254207.png",
+            "posterShape": "poster",
+            "description": "Playable H.264/AAC & HDR/Dolby test feature.",
+            "releaseInfo": "2025",
+            "imdbRating": "8.5"
+        })),
+        ("popular_movies", 1) => Some(json!({
+            "id": "tt3896198",
+            "type": "movie",
+            "name": "Nebula Frame",
+            "poster": "/assets/poster/tt3896198.png",
+            "posterShape": "poster",
+            "description": "4K Dolby Vision and Dolby Atmos sample entry.",
+            "releaseInfo": "2026",
+            "imdbRating": "8.9"
+        })),
+        ("top_series", 0) => Some(json!({
+            "id": "tt0903747",
+            "type": "series",
+            "name": "Signal Horizon",
+            "poster": "/assets/poster/tt0903747.png",
+            "posterShape": "poster",
+            "description": "High-bitrate synthetic test series for StreamFast.",
+            "releaseInfo": "2024",
+            "imdbRating": "9.1"
+        })),
+        ("top_series", 1) => Some(json!({
+            "id": "tt7366338",
+            "type": "series",
+            "name": "Chromatic Pulse",
+            "poster": "/assets/poster/tt7366338.png",
+            "posterShape": "poster",
+            "description": "HDR and Dolby Audio verification series.",
+            "releaseInfo": "2025",
+            "imdbRating": "8.7"
+        })),
+        _ => None,
+    }
+}
+
+fn generated_item(table_pos: usize, item_pos: usize, spec: &CatalogSpec) -> serde_json::Value {
+    let word_index = table_pos * ITEMS_PER_CATALOG + item_pos;
+    let name = format!(
+        "{} {}",
+        ADJECTIVES[word_index / NOUNS.len()],
+        NOUNS[word_index % NOUNS.len()]
+    );
+    let id = format!("mock-{}-{:02}", spec.id, item_pos);
+    let poster = format!("/assets/poster/{id}.png");
+    let description = format!("Titolo di prova generato per il catalogo {}.", spec.name);
+    let release_info = (2010 + (word_index % 15)).to_string();
+    let rating_tenths = 60 + (word_index % 35);
+    let imdb_rating = format!("{}.{}", rating_tenths / 10, rating_tenths % 10);
+    json!({
+        "id": id,
+        "type": spec.media_type,
+        "name": name,
+        "poster": poster,
+        "posterShape": "poster",
+        "description": description,
+        "releaseInfo": release_info,
+        "imdbRating": imdb_rating
+    })
 }
 
 fn streams_json() -> String {
