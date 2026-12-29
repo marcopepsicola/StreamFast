@@ -3,3 +3,4 @@
 C0001 | Simulate missing libmpv or ffmpeg for the player tests | test,libmpv,ffmpeg,windows | 2026-12-29 | 1.1/T2 | -
 C0002 | Test a versions list still loading without network | test,ui,streams,async | 2026-12-29 | 1.2/T3 | -
 C0003 | Position a scrolling list once and test the row is visible | test,ui,egui,scroll | 2026-12-29 | 1.2/T4 | -
+C0004 | Test which address a UI action asks the server | test,ui,streams,http | 2026-12-29 | 1.3/T2 | -
