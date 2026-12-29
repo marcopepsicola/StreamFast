@@ -6,3 +6,8 @@
 graphify-out/
 assets/libmpv-2.dll
 .agents/
+
+# Project Architect 3.0
+.run/
+__pycache__/
+.claude-state/journal/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/
