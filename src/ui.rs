@@ -27,7 +27,10 @@ use crate::types::{
     PlaybackState, PlayerStatus, Profile, Season, StreamVersion, VideoCodec,
 };
 use crate::updater::{self, UpdateInfo};
-use crate::watch_positions::{is_finished, WatchStep, WatchStore, WatchTracker, SAVE_INTERVAL};
+use crate::resume_recovery::load_resume;
+use crate::watch_positions::{
+    is_finished, UseGuard, WatchStep, WatchStore, WatchTracker, SAVE_INTERVAL,
+};
 
 pub(crate) const BG_DARK: Color32 = Color32::from_rgb(10, 12, 16);
 const BG_HERO: Color32 = Color32::from_rgb(16, 18, 25);
@@ -324,6 +327,7 @@ pub struct StreamFastApp {
     pending_start_secs: Option<f64>,
     watch_store: Option<WatchStore>,
     watch_tracker: Option<WatchTracker>,
+    watch_use: Option<UseGuard>,
     play_reports: Option<ReportSchedule>,
     // Result of the last report that left; true when the server accepted it.
     report_lane: Option<Receiver<bool>>,
@@ -589,6 +593,7 @@ impl StreamFastApp {
             pending_start_secs: None,
             watch_store,
             watch_tracker: None,
+            watch_use: None,
             play_reports: None,
             report_lane: None,
             stop_reports: Vec::new(),
@@ -829,6 +834,14 @@ impl StreamFastApp {
         let active_pid = cfg.active_profile_id.clone();
         let client = Arc::new(AioStreamsClient::new(cfg));
         self.client = Some(Arc::clone(&client));
+        let watch = self.watch_target();
+        if let Some((store, profile)) = watch.as_ref() {
+            for (title, pos) in store.local_points(profile) {
+                if pos.is_finite() && pos >= 1.0 {
+                    self.resume_positions.insert(title, pos);
+                }
+            }
+        }
         let tx = self.tx.clone();
         let ctx = ctx.clone();
 
@@ -851,13 +864,14 @@ impl StreamFastApp {
             let tx_r = tx.clone();
             let ctx_r = ctx.clone();
             thread::spawn(move || {
-                let res = c.fetch_continue_watching(active_pid.as_deref());
-                let _ = tx_r.send(WorkerMsg::ResumeLoaded {
-                    gen,
-                    profile_id: active_pid,
-                    res,
+                load_resume(&c, watch.as_ref(), active_pid.as_deref(), |res| {
+                    let _ = tx_r.send(WorkerMsg::ResumeLoaded {
+                        gen,
+                        profile_id: active_pid.clone(),
+                        res,
+                    });
+                    ctx_r.request_repaint();
                 });
-                ctx_r.request_repaint();
             });
         }
         {
@@ -952,16 +966,18 @@ impl StreamFastApp {
         let gen = self.generation;
         let client = Arc::clone(client);
         let pid = self.active_profile_id.clone();
+        let watch = self.watch_target();
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         thread::spawn(move || {
-            let res = client.fetch_continue_watching(pid.as_deref());
-            let _ = tx.send(WorkerMsg::ResumeLoaded {
-                gen,
-                profile_id: pid,
-                res,
+            load_resume(&client, watch.as_ref(), pid.as_deref(), |res| {
+                let _ = tx.send(WorkerMsg::ResumeLoaded {
+                    gen,
+                    profile_id: pid.clone(),
+                    res,
+                });
+                ctx.request_repaint();
             });
-            ctx.request_repaint();
         });
     }
 
@@ -1186,6 +1202,13 @@ impl StreamFastApp {
             }
             self.resume_items.clear();
             self.resume_positions.clear();
+            if let Some((store, profile)) = self.watch_target() {
+                for (title, pos) in store.local_points(&profile) {
+                    if pos.is_finite() && pos >= 1.0 {
+                        self.resume_positions.insert(title, pos);
+                    }
+                }
+            }
             self.load_continue_watching(ctx);
             self.view = View::Browse;
         } else {
@@ -1448,6 +1471,12 @@ impl StreamFastApp {
         self.selected_sub = self.default_sub_lang.clone();
         self.view = View::Player;
         self.watch_tracker = Some(WatchTracker::new(Instant::now()));
+        let new_use = self.watch_target().and_then(|(store, profile)| {
+            self.active_playback_item_id
+                .as_deref()
+                .map(|title| store.begin_use(&profile, title))
+        });
+        self.watch_use = new_use;
         if !switching_version || self.play_reports.is_none() {
             self.play_reports = Some(ReportSchedule::new());
         }
@@ -1633,6 +1662,11 @@ impl StreamFastApp {
                             if let (Some(store), Some(profile)) =
                                 (self.watch_store.as_ref(), profile_id.as_deref())
                             {
+                                for (title, pos) in store.local_points(profile) {
+                                    if pos.is_finite() && pos >= 1.0 {
+                                        self.resume_positions.insert(title, pos);
+                                    }
+                                }
                                 store.set_server_points(profile, server_points);
                             }
                             self.resume_items = items;
@@ -2040,6 +2074,12 @@ impl StreamFastApp {
             .as_ref()
             .map(|t| t.point(status.position_secs))
             .unwrap_or(status.position_secs);
+        let watch_target = self.watch_target();
+        if let Some((store, profile)) = watch_target.as_ref() {
+            if store.is_sending(profile, &item_id) {
+                return;
+            }
+        }
         let Some(schedule) = self.play_reports.as_mut() else {
             return;
         };
@@ -2047,7 +2087,12 @@ impl StreamFastApp {
             return;
         };
         let duration = status.duration_secs;
-        let watch_target = self.watch_target();
+        let report_position = match &report {
+            Report::Started { position } | Report::Progress { position, .. } => *position,
+        };
+        if let Some((store, profile)) = watch_target.as_ref() {
+            store.note_sent(profile, &item_id, report_position);
+        }
         let (lane_tx, lane_rx) = mpsc::channel::<bool>();
         self.report_lane = Some(lane_rx);
         let ctx = ctx.clone();
@@ -2528,6 +2573,7 @@ impl StreamFastApp {
                     store.clear();
                 }
                 self.watch_tracker = None;
+                self.watch_use = None;
                 self.play_reports = None;
                 if self.mode == AppMode::Normal {
                     config::clear_config();
@@ -2906,6 +2952,7 @@ impl StreamFastApp {
                         store.clear();
                     }
                     self.watch_tracker = None;
+                    self.watch_use = None;
                     self.play_reports = None;
                     if self.mode == AppMode::Normal {
                         config::clear_config();
@@ -5834,6 +5881,7 @@ impl StreamFastApp {
         refresh_resume_row: bool,
         ctx: Option<&egui::Context>,
     ) {
+        let watch_use = self.watch_use.take();
         let pending = self.pending_start_secs.take();
         self.pending_start_secs = None;
         let mut tracker = self.watch_tracker.take();
@@ -5866,6 +5914,9 @@ impl StreamFastApp {
             if finished {
                 store.remove(profile, &item_id);
             } else {
+                if position.is_finite() && position >= 1.0 {
+                    store.note_sent(profile, &item_id, position);
+                }
                 store.record(profile, &item_id, position, status.duration_secs);
             }
         }
@@ -5887,25 +5938,30 @@ impl StreamFastApp {
             if let Some(previous) = previous {
                 let _ = previous.recv();
             }
+            if let Some((store, profile)) = watch_target.as_ref() {
+                store.wait_not_sending(profile, &item_id, Duration::from_secs(20));
+            }
             let res = client.report_playback_stopped(&item_id, position, duration);
             let _ = lane_tx.send(res.is_ok());
-            if let Some((store, profile)) = watch_target {
+            if let Some((store, profile)) = watch_target.as_ref() {
                 if res.is_ok() && position.is_finite() && position >= 1.0 && !finished {
-                    store.confirm_stopped(&profile, &item_id, position);
+                    store.confirm_stopped(profile, &item_id, position);
                 }
                 store.flush(Duration::from_secs(2));
             }
+            drop(watch_use);
             let _ = done_tx.send(());
             if refresh_resume_row && res.is_ok() {
-                let resume = client.fetch_continue_watching(profile_id.as_deref());
-                let _ = tx.send(WorkerMsg::ResumeLoaded {
-                    gen,
-                    profile_id,
-                    res: resume,
+                load_resume(&client, watch_target.as_ref(), profile_id.as_deref(), |res| {
+                    let _ = tx.send(WorkerMsg::ResumeLoaded {
+                        gen,
+                        profile_id: profile_id.clone(),
+                        res,
+                    });
+                    if let Some(ctx) = ctx.as_ref() {
+                        ctx.request_repaint();
+                    }
                 });
-                if let Some(ctx) = ctx {
-                    ctx.request_repaint();
-                }
             }
         });
     }
@@ -7827,6 +7883,7 @@ mod tests {
             pending_start_secs: None,
             watch_store: None,
             watch_tracker: None,
+            watch_use: None,
             play_reports: None,
             report_lane: None,
             stop_reports: Vec::new(),
@@ -14201,12 +14258,16 @@ mod tests {
         item_id: String,
         ticks: u64,
         is_paused: Option<bool>,
+        token: String,
     }
 
     struct MockJfPlaybackState {
         items: Vec<(String, String, String)>, // (id, name, type)
-        positions: HashMap<String, u64>,      // ticks
+        positions: HashMap<(String, String), u64>, // (user, id) -> ticks
+        buffered: HashMap<(String, String), u64>,
         sessions: Vec<SessionLogEntry>,
+        list_requests: usize,
+        list_log: Vec<(String, String)>,
         open_sessions: usize,
         max_open_sessions: usize,
     }
@@ -14218,12 +14279,26 @@ mod tests {
         fail_stopped: Arc<std::sync::atomic::AtomicBool>,
         fail_progress: Arc<std::sync::atomic::AtomicBool>,
         hold_progress: Arc<std::sync::atomic::AtomicBool>,
+        hold_stopped: Arc<std::sync::atomic::AtomicBool>,
+        only_with_position: Arc<std::sync::atomic::AtomicBool>,
+        buffer_progress: Arc<std::sync::atomic::AtomicBool>,
+        refuse_token: Arc<std::sync::atomic::AtomicBool>,
         thread: Option<thread::JoinHandle<()>>,
+    }
+
+    fn mock_user_for_token(token: &str) -> String {
+        if token == "tok" || token.is_empty() {
+            return "u1".to_string();
+        }
+        token
+            .strip_prefix("tok-")
+            .unwrap_or("u1")
+            .to_string()
     }
 
     fn read_mock_jf_request(
         conn: &mut std::net::TcpStream,
-    ) -> Option<(String, String, String)> {
+    ) -> Option<(String, String, String, String)> {
         use std::io::Read;
         let mut buf = Vec::new();
         let mut tmp = [0u8; 1024];
@@ -14267,6 +14342,7 @@ mod tests {
         Some((
             parts.next()?.to_string(),
             parts.next()?.to_string(),
+            head,
             body,
         ))
     }
@@ -14278,15 +14354,31 @@ mod tests {
         fail_c: Arc<std::sync::atomic::AtomicBool>,
         fail_progress_c: Arc<std::sync::atomic::AtomicBool>,
         hold_progress_c: Arc<std::sync::atomic::AtomicBool>,
+        hold_stopped_c: Arc<std::sync::atomic::AtomicBool>,
+        only_with_position_c: Arc<std::sync::atomic::AtomicBool>,
+        buffer_progress_c: Arc<std::sync::atomic::AtomicBool>,
+        refuse_token_c: Arc<std::sync::atomic::AtomicBool>,
     ) {
         use std::io::Write;
         use std::sync::atomic::Ordering;
         let _ = conn.set_nonblocking(false);
         let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
-        let Some((method, full_path, body)) = read_mock_jf_request(&mut conn) else {
+        let Some((method, full_path, headers, body)) = read_mock_jf_request(&mut conn) else {
             return;
         };
         let path = full_path.split('?').next().unwrap_or(&full_path).to_string();
+        let token = headers
+            .lines()
+            .skip(1)
+            .find_map(|line| {
+                let (k, v) = line.split_once(':')?;
+                if k.trim().eq_ignore_ascii_case("x-emby-token") {
+                    Some(v.trim().to_string())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_default();
         let is_playing = method == "POST" && path == "/jellyfin/Sessions/Playing";
         let is_progress = method == "POST" && path == "/jellyfin/Sessions/Playing/Progress";
         let is_stopped = method == "POST" && path == "/jellyfin/Sessions/Playing/Stopped";
@@ -14313,6 +14405,7 @@ mod tests {
                 item_id: item_id.clone(),
                 ticks,
                 is_paused,
+                token: token.clone(),
             });
             st.open_sessions += 1;
             st.max_open_sessions = st.max_open_sessions.max(st.open_sessions);
@@ -14320,22 +14413,26 @@ mod tests {
         let status: &str;
         let resp_body: String;
         if is_session {
-            if (is_playing || is_progress) && hold_progress_c.load(Ordering::Relaxed) {
-                while hold_progress_c.load(Ordering::Relaxed) && !stop_c.load(Ordering::Relaxed) {
-                    thread::sleep(Duration::from_millis(5));
-                }
+            while (((is_playing || is_progress) && hold_progress_c.load(Ordering::Relaxed))
+                || (is_stopped && hold_stopped_c.load(Ordering::Relaxed)))
+                && !stop_c.load(Ordering::Relaxed)
+            {
+                thread::sleep(Duration::from_millis(5));
             }
             if stop_c.load(Ordering::Relaxed) {
                 state_c.lock().unwrap().open_sessions -= 1;
                 return;
             }
+            let user = mock_user_for_token(&token);
             if is_stopped {
                 if fail_c.load(Ordering::Relaxed) {
                     status = "500 Internal Server Error";
                     resp_body = r#"{"error":"stopped rejected"}"#.to_string();
                 } else {
                     if !item_id.is_empty() {
-                        state_c.lock().unwrap().positions.insert(item_id.clone(), ticks);
+                        let mut st = state_c.lock().unwrap();
+                        st.positions.insert((user.clone(), item_id.clone()), ticks);
+                        st.buffered.remove(&(user, item_id.clone()));
                     }
                     status = "204 No Content";
                     resp_body = String::new();
@@ -14345,7 +14442,12 @@ mod tests {
                 resp_body = r#"{"error":"progress rejected"}"#.to_string();
             } else {
                 if is_progress && !item_id.is_empty() {
-                    state_c.lock().unwrap().positions.insert(item_id.clone(), ticks);
+                    let mut st = state_c.lock().unwrap();
+                    if buffer_progress_c.load(Ordering::Relaxed) {
+                        st.buffered.insert((user, item_id.clone()), ticks);
+                    } else {
+                        st.positions.insert((user, item_id.clone()), ticks);
+                    }
                 }
                 status = "204 No Content";
                 resp_body = String::new();
@@ -14356,14 +14458,58 @@ mod tests {
             status = "200 OK";
             resp_body =
                 r#"{"AccessToken":"tok","User":{"Id":"u1","Name":"Marco"}}"#.to_string();
+        } else if method == "POST" && path == "/jellyfin/AIOStreams/Token" {
+            let uid = serde_json::from_str::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| {
+                    v.get("UserId")
+                        .and_then(|u| u.as_str())
+                        .map(str::to_string)
+                })
+                .filter(|u| !u.is_empty());
+            if refuse_token_c.load(Ordering::Relaxed) {
+                status = "403 Forbidden";
+                resp_body = r#"{"error":"token refused"}"#.to_string();
+            } else {
+                match uid {
+                    Some(uid) => {
+                        status = "200 OK";
+                        resp_body = serde_json::json!({
+                            "AccessToken": format!("tok-{uid}"),
+                            "User": { "Id": uid, "Name": uid }
+                        })
+                        .to_string();
+                    }
+                    None => {
+                        status = "404 Not Found";
+                        resp_body = r#"{"error":"not found"}"#.to_string();
+                    }
+                }
+            }
         } else if method == "GET" && path.ends_with("/Items/Resume") {
-            let st = state_c.lock().unwrap();
+            let uid = path
+                .split("/Users/")
+                .nth(1)
+                .and_then(|rest| rest.split('/').next())
+                .unwrap_or("u1")
+                .to_string();
+            let only = only_with_position_c.load(Ordering::Relaxed);
+            let mut st = state_c.lock().unwrap();
+            st.list_requests += 1;
+            st.list_log.push((uid.clone(), token.clone()));
             let items: Vec<serde_json::Value> = st
                 .items
                 .iter()
-                .map(|(id, name, item_type)| {
-                    let ticks = st.positions.get(id).copied().unwrap_or(0);
-                    serde_json::json!({
+                .filter_map(|(id, name, item_type)| {
+                    let ticks = st
+                        .positions
+                        .get(&(uid.clone(), id.clone()))
+                        .copied()
+                        .unwrap_or(0);
+                    if only && ticks == 0 {
+                        return None;
+                    }
+                    Some(serde_json::json!({
                         "Id": id,
                         "Name": name,
                         "Type": item_type,
@@ -14372,11 +14518,14 @@ mod tests {
                             "PlaybackPositionTicks": ticks,
                             "PlayedPercentage": if ticks > 0 { 42.5 } else { 0.0 }
                         }
-                    })
+                    }))
                 })
                 .collect();
             status = "200 OK";
             resp_body = serde_json::json!({ "Items": items }).to_string();
+        } else if method == "GET" && path.ends_with("/Views") {
+            status = "200 OK";
+            resp_body = r#"{"Items":[]}"#.to_string();
         } else if method == "POST" && path.contains("/PlaybackInfo") {
             status = "200 OK";
             resp_body = r#"{"MediaSources":[{"Id":"ms1","Name":"Stream 1","Path":"http://127.0.0.1/v.mp4","Container":"mp4","MediaStreams":[]}]}"#.to_string();
@@ -14415,10 +14564,17 @@ mod tests {
             let fail_stopped = Arc::new(AtomicBool::new(false));
             let fail_progress = Arc::new(AtomicBool::new(false));
             let hold_progress = Arc::new(AtomicBool::new(false));
+            let hold_stopped = Arc::new(AtomicBool::new(false));
+            let only_with_position = Arc::new(AtomicBool::new(false));
+            let buffer_progress = Arc::new(AtomicBool::new(false));
+            let refuse_token = Arc::new(AtomicBool::new(false));
             let state = Arc::new(Mutex::new(MockJfPlaybackState {
                 items,
                 positions: HashMap::new(),
+                buffered: HashMap::new(),
                 sessions: Vec::new(),
+                list_requests: 0,
+                list_log: Vec::new(),
                 open_sessions: 0,
                 max_open_sessions: 0,
             }));
@@ -14426,6 +14582,10 @@ mod tests {
             let fail_c = Arc::clone(&fail_stopped);
             let fail_progress_c = Arc::clone(&fail_progress);
             let hold_progress_c = Arc::clone(&hold_progress);
+            let hold_stopped_c = Arc::clone(&hold_stopped);
+            let only_with_position_c = Arc::clone(&only_with_position);
+            let buffer_progress_c = Arc::clone(&buffer_progress);
+            let refuse_token_c = Arc::clone(&refuse_token);
             let state_c = Arc::clone(&state);
             let handle = thread::spawn(move || {
                 while !stop_c.load(Ordering::Relaxed) {
@@ -14436,6 +14596,10 @@ mod tests {
                             let fail_h = Arc::clone(&fail_c);
                             let fail_progress_h = Arc::clone(&fail_progress_c);
                             let hold_h = Arc::clone(&hold_progress_c);
+                            let hold_stopped_h = Arc::clone(&hold_stopped_c);
+                            let only_with_position_h = Arc::clone(&only_with_position_c);
+                            let buffer_progress_h = Arc::clone(&buffer_progress_c);
+                            let refuse_token_h = Arc::clone(&refuse_token_c);
                             thread::spawn(move || {
                                 handle_mock_jf_connection(
                                     conn,
@@ -14444,6 +14608,10 @@ mod tests {
                                     fail_h,
                                     fail_progress_h,
                                     hold_h,
+                                    hold_stopped_h,
+                                    only_with_position_h,
+                                    buffer_progress_h,
+                                    refuse_token_h,
                                 );
                             });
                         }
@@ -14461,6 +14629,10 @@ mod tests {
                 fail_stopped,
                 fail_progress,
                 hold_progress,
+                hold_stopped,
+                only_with_position,
+                buffer_progress,
+                refuse_token,
                 thread: Some(handle),
             }
         }
@@ -14477,6 +14649,39 @@ mod tests {
             self.hold_progress.store(hold, std::sync::atomic::Ordering::Relaxed);
         }
 
+        fn set_hold_stopped(&self, hold: bool) {
+            self.hold_stopped.store(hold, std::sync::atomic::Ordering::Relaxed);
+        }
+
+        fn set_only_with_position(&self, only: bool) {
+            self.only_with_position
+                .store(only, std::sync::atomic::Ordering::Relaxed);
+        }
+
+        fn set_buffer_progress(&self, on: bool) {
+            self.buffer_progress
+                .store(on, std::sync::atomic::Ordering::Relaxed);
+        }
+
+        fn set_refuse_token(&self, refuse: bool) {
+            self.refuse_token
+                .store(refuse, std::sync::atomic::Ordering::Relaxed);
+        }
+
+        fn flush_buffered_progress(&self) {
+            let mut st = self.state.lock().unwrap();
+            let buffered = std::mem::take(&mut st.buffered);
+            st.positions.extend(buffered);
+        }
+
+        fn list_requests(&self) -> usize {
+            self.state.lock().unwrap().list_requests
+        }
+
+        fn list_log(&self) -> Vec<(String, String)> {
+            self.state.lock().unwrap().list_log.clone()
+        }
+
         fn session_log(&self) -> Vec<SessionLogEntry> {
             self.state.lock().unwrap().sessions.clone()
         }
@@ -14489,16 +14694,28 @@ mod tests {
             self.state.lock().unwrap().max_open_sessions
         }
 
+        fn set_position_secs_for(&self, user: &str, item_id: &str, secs: f64) {
+            self.state.lock().unwrap().positions.insert(
+                (user.to_string(), item_id.to_string()),
+                (secs * 10_000_000.0) as u64,
+            );
+        }
+
         fn set_position_secs(&self, item_id: &str, secs: f64) {
+            self.set_position_secs_for("u1", item_id, secs);
+        }
+
+        fn position_ticks_for(&self, user: &str, item_id: &str) -> Option<u64> {
             self.state
                 .lock()
                 .unwrap()
                 .positions
-                .insert(item_id.to_string(), (secs * 10_000_000.0) as u64);
+                .get(&(user.to_string(), item_id.to_string()))
+                .copied()
         }
 
         fn position_ticks(&self, item_id: &str) -> Option<u64> {
-            self.state.lock().unwrap().positions.get(item_id).copied()
+            self.position_ticks_for("u1", item_id)
         }
     }
 
@@ -18196,6 +18413,1031 @@ mod tests {
         rx.recv_timeout(Duration::from_secs(5))
             .expect("stop report finished");
         assert_eq!(srv.max_open_sessions(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn wait_for(what: &str, timeout: Duration, mut cond: impl FnMut() -> bool) {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if cond() {
+                return;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn file_entry(
+        dir: &std::path::Path,
+        profile: &str,
+        item_id: &str,
+    ) -> Option<serde_json::Value> {
+        watch_file(dir).and_then(|v| v.get(profile).and_then(|p| p.get(item_id)).cloned())
+    }
+
+    fn file_position(dir: &std::path::Path, profile: &str, item_id: &str) -> Option<f64> {
+        file_entry(dir, profile, item_id)
+            .and_then(|e| e.get("position_secs").and_then(|v| v.as_f64()))
+    }
+
+    fn crash_after_position(
+        srv: &MockJfPlaybackServer,
+        dir: &std::path::Path,
+        name: &str,
+        position: f64,
+    ) {
+        let (mut app, _log, status, store, ctx) =
+            start_jf_playback_with_watch(srv, dir, name);
+        app.start_screen = None;
+        *status.lock().unwrap() = playing_at(position);
+        app.watch_tracker = Some(aged_tracker());
+        let _ = app.poll_player(&ctx);
+        finish_report_lane(&mut app, &playing_at(position), Instant::now(), &ctx);
+        flush_watch(&store);
+        // Killed process: no on_exit and no close.
+        drop(app);
+    }
+
+    fn crash_with_reports_refused(
+        srv: &MockJfPlaybackServer,
+        dir: &std::path::Path,
+        name: &str,
+        position: f64,
+    ) {
+        srv.set_fail_progress(true);
+        srv.set_fail_stopped(true);
+        crash_after_position(srv, dir, name, position);
+    }
+
+    fn make_jf_app_for_profile(
+        srv: &MockJfPlaybackServer,
+        profile: &str,
+    ) -> (StreamFastApp, MockLog, Arc<Mutex<PlayerStatus>>) {
+        let (mut app, log, status) = make_jf_playback_app(srv);
+        app.active_profile_id = Some(profile.to_string());
+        app.client = Some(Arc::new(AioStreamsClient::new(app.current_config())));
+        (app, log, status)
+    }
+
+    #[test]
+    fn test_recovery_a_crash_movie_and_episode_restarts_from_local_point() {
+        for (item_type, item_id, name) in [
+            ("Movie", "m_ra", "Film Recupero"),
+            ("Episode", "ep_ra", "Episodio Recupero"),
+        ] {
+            let dir = watch_temp_dir(&format!("rec_a_{item_id}"));
+            let srv = MockJfPlaybackServer::start(vec![(
+                item_id.to_string(),
+                name.to_string(),
+                item_type.to_string(),
+            )]);
+            crash_with_reports_refused(&srv, &dir, name, 500.0);
+            assert_eq!(
+                srv.position_ticks_for("u1", item_id),
+                None,
+                "{item_type}: server got nothing"
+            );
+
+            srv.set_fail_stopped(false);
+            srv.set_fail_progress(false);
+            srv.set_only_with_position(true);
+
+            let (mut app2, log2, status2) = make_jf_playback_app(&srv);
+            let store2 = attach_watch_store(&mut app2, &dir);
+            let ctx2 = egui::Context::default();
+            app2.load_continue_watching(&ctx2);
+            let arrived = pump_until(&mut app2, &ctx2, Duration::from_secs(10), |a| {
+                a.resume_items.iter().any(|it| it.id == item_id)
+            });
+            assert!(arrived, "{item_type}: title must appear after recovery");
+            assert_eq!(
+                srv.position_ticks_for("u1", item_id),
+                Some(5_000_000_000),
+                "{item_type}: server must get the recovered point"
+            );
+            flush_watch(&store2);
+            assert!(
+                store2.get("u1", item_id).is_none(),
+                "{item_type}: entry removed from store"
+            );
+            assert!(
+                file_entry(&dir, "u1", item_id).is_none(),
+                "{item_type}: entry gone from file"
+            );
+
+            click_card_and_wait_player(&mut app2, &ctx2, name);
+            let start = app2.pending_start_secs.expect("resume point for card");
+            assert!(
+                (495.0..=500.0).contains(&start),
+                "{item_type}: start {start} must be at most 5 s before 500"
+            );
+            *status2.lock().unwrap() = playing_at(0.0);
+            let _ = app2.poll_player(&ctx2);
+            assert_eq!(
+                *log2.seeks.lock().unwrap(),
+                vec![start],
+                "{item_type}: one seek"
+            );
+            let _ = app2.poll_player(&ctx2);
+            assert_eq!(
+                *log2.seeks.lock().unwrap(),
+                vec![start],
+                "{item_type}: no second seek"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn test_recovery_b_same_through_connect_and_reload_for_profile() {
+        for path in ["connect", "reload"] {
+            let item_id = "m_rb";
+            let name = "Film Connessione";
+            let dir = watch_temp_dir(&format!("rec_b_{path}"));
+            let srv = MockJfPlaybackServer::start(vec![(
+                item_id.into(),
+                name.into(),
+                "Movie".into(),
+            )]);
+            crash_with_reports_refused(&srv, &dir, name, 420.0);
+            srv.set_fail_progress(false);
+            srv.set_fail_stopped(false);
+            srv.set_only_with_position(true);
+
+            let (mut app, log, status) = make_jf_playback_app(&srv);
+            let store = attach_watch_store(&mut app, &dir);
+            let ctx = egui::Context::default();
+            if path == "connect" {
+                app.connect(&ctx);
+            } else {
+                app.manifest = Some(Manifest {
+                    id: "m".into(),
+                    name: "M".into(),
+                    version: "1".into(),
+                    description: None,
+                    logo: None,
+                    types: vec!["movie".into()],
+                    catalogs: Vec::new(),
+                    search_catalogs: Vec::new(),
+                });
+                app.reload_for_profile(
+                    Profile {
+                        id: "u1".into(),
+                        name: "Marco".into(),
+                        uuid: "u1".into(),
+                        password: Some("pw".into()),
+                        avatar_url: None,
+                        avatar_rgba: None,
+                    },
+                    &ctx,
+                );
+            }
+            assert_eq!(
+                app.resume_positions.get(item_id).copied(),
+                Some(420.0),
+                "{path}: local point seeded before the list arrives"
+            );
+            let arrived = pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
+                a.resume_items.iter().any(|it| it.id == item_id)
+            });
+            assert!(arrived, "{path}: recovered title in the row");
+            assert_eq!(
+                srv.position_ticks_for("u1", item_id),
+                Some(4_200_000_000),
+                "{path}: server got the point"
+            );
+            flush_watch(&store);
+            assert!(
+                file_entry(&dir, "u1", item_id).is_none(),
+                "{path}: entry gone from file"
+            );
+            click_card_and_wait_player(&mut app, &ctx, name);
+            let start = app.pending_start_secs.expect("card start point");
+            assert!(
+                (415.0..=420.0).contains(&start),
+                "{path}: start {start} within 5 s of 420"
+            );
+            *status.lock().unwrap() = playing_at(0.0);
+            let _ = app.poll_player(&ctx);
+            assert_eq!(
+                *log.seeks.lock().unwrap(),
+                vec![start],
+                "{path}: one seek"
+            );
+            drop(app);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn test_recovery_c_refused_stopped_keeps_entry_then_next_load_sends_it() {
+        let dir = watch_temp_dir("rec_c");
+        let name = "Film Rifiuto Recupero";
+        let srv = MockJfPlaybackServer::start(vec![(
+            "m_rc".into(),
+            name.into(),
+            "Movie".into(),
+        )]);
+        crash_with_reports_refused(&srv, &dir, name, 300.0);
+        let expected = WatchStore::open(dir.clone())
+            .get("u1", "m_rc")
+            .expect("local point after crash");
+        assert_eq!(expected.position_secs, 300.0);
+
+        srv.set_fail_progress(false);
+        srv.set_fail_stopped(true);
+        let (mut app2, _log2, _status2) = make_jf_playback_app(&srv);
+        let store2 = attach_watch_store(&mut app2, &dir);
+        let ctx2 = egui::Context::default();
+        let sessions_before = srv.session_log().len();
+        app2.load_continue_watching(&ctx2);
+        let arrived = pump_until(&mut app2, &ctx2, Duration::from_secs(10), |a| {
+            a.resume_items.iter().any(|it| it.id == "m_rc")
+                && a.resume_positions.get("m_rc").copied() == Some(300.0)
+        });
+        assert!(arrived, "list arrived with the local point");
+        wait_for("refused Stopped attempted", Duration::from_secs(10), || {
+            srv.session_log().len() > sessions_before
+                && srv
+                    .session_log()
+                    .last()
+                    .is_some_and(|e| e.route.ends_with("/Stopped"))
+                && !store2.is_sending("u1", "m_rc")
+        });
+        assert_eq!(
+            store2.get("u1", "m_rc"),
+            Some(expected.clone()),
+            "refused Stopped leaves the entry with its values"
+        );
+        assert_eq!(srv.position_ticks_for("u1", "m_rc"), None);
+
+        click_card_and_wait_player(&mut app2, &ctx2, name);
+        assert_eq!(
+            app2.pending_start_secs,
+            Some(300.0),
+            "video starts from the local point"
+        );
+        drop(app2);
+
+        srv.set_fail_stopped(false);
+        srv.set_hold_stopped(true);
+        let (mut app3, _log3, _status3) = make_jf_playback_app(&srv);
+        let store3 = attach_watch_store(&mut app3, &dir);
+        let ctx3 = egui::Context::default();
+        let before3 = srv.session_log().len();
+        let lists_before3 = srv.list_requests();
+        app3.load_continue_watching(&ctx3);
+        wait_for("held recovery Stopped", Duration::from_secs(10), || {
+            srv.session_log().len() > before3 && srv.open_sessions() == 1
+        });
+        assert_eq!(
+            store3.get("u1", "m_rc"),
+            Some(expected.clone()),
+            "entry stays while Stopped is held"
+        );
+        assert!(
+            file_entry(&dir, "u1", "m_rc").is_some(),
+            "file entry stays while Stopped is held"
+        );
+        assert_eq!(srv.position_ticks_for("u1", "m_rc"), None);
+
+        srv.set_hold_stopped(false);
+        wait_for("accepted Stopped removes entry", Duration::from_secs(10), || {
+            store3.get("u1", "m_rc").is_none()
+                && srv.list_requests() >= lists_before3 + 2
+        });
+        flush_watch(&store3);
+        assert!(
+            file_entry(&dir, "u1", "m_rc").is_none(),
+            "entry gone from file after confirmation"
+        );
+        assert_eq!(
+            srv.position_ticks_for("u1", "m_rc"),
+            Some(3_000_000_000),
+            "server has the recovered point"
+        );
+        pump_until(&mut app3, &ctx3, Duration::from_secs(5), |_a| true);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_recovery_d_list_request_failure_keeps_local_resume_position() {
+        let dir = watch_temp_dir("rec_d");
+        let name = "Film Senza Elenco";
+        let srv = MockJfPlaybackServer::start(vec![(
+            "m_rd".into(),
+            name.into(),
+            "Movie".into(),
+        )]);
+        crash_with_reports_refused(&srv, &dir, name, 360.0);
+        let closed_url = srv.base_url.clone();
+        drop(srv);
+
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        app.nav = NavFilter::Home;
+        app.view = View::Browse;
+        app.auto_play_first_stream = true;
+        app.active_profile_id = Some("u1".into());
+        app.base_url = closed_url;
+        app.uuid = "u1".into();
+        app.password = "pw".into();
+        let store = attach_watch_store(&mut app, &dir);
+        let ctx = egui::Context::default();
+        app.connect(&ctx);
+        assert_eq!(
+            app.resume_positions.get("m_rd").copied(),
+            Some(360.0),
+            "connect seeds the local point before the request"
+        );
+        let failed = pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
+            a.resume_error.is_some()
+        });
+        assert!(failed, "resume list failure must set resume_error");
+        assert_eq!(
+            app.resume_positions.get("m_rd").copied(),
+            Some(360.0),
+            "list failure keeps the seeded local point"
+        );
+        assert_eq!(
+            store.get("u1", "m_rd").map(|p| p.position_secs),
+            Some(360.0)
+        );
+        assert!(
+            file_entry(&dir, "u1", "m_rd").is_some(),
+            "crash entry stays on disk"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_recovery_e_server_point_wins_and_confirmed_point_gone_from_list() {
+        // Another device advanced the server point: server wins, nothing sent.
+        let dir = watch_temp_dir("rec_e1");
+        let name = "Film Altro Dispositivo";
+        let srv = MockJfPlaybackServer::start(vec![(
+            "m_e1".into(),
+            name.into(),
+            "Movie".into(),
+        )]);
+        crash_with_reports_refused(&srv, &dir, name, 300.0);
+        srv.set_fail_progress(false);
+        srv.set_fail_stopped(false);
+        srv.set_position_secs_for("u1", "m_e1", 900.0);
+        srv.set_only_with_position(true);
+        let sessions_before = srv.session_log().len();
+        let lists_before = srv.list_requests();
+        let (mut app, _log, _status) = make_jf_playback_app(&srv);
+        let store = attach_watch_store(&mut app, &dir);
+        let ctx = egui::Context::default();
+        app.load_continue_watching(&ctx);
+        let used = pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
+            a.resume_items.iter().any(|it| it.id == "m_e1")
+                && a.resume_positions.get("m_e1").copied() == Some(900.0)
+        });
+        assert!(used, "server point must be used");
+        flush_watch(&store);
+        assert!(
+            store.get("u1", "m_e1").is_none(),
+            "stale local entry dropped"
+        );
+        assert!(
+            file_entry(&dir, "u1", "m_e1").is_none(),
+            "dropped entry removed from file"
+        );
+        assert_eq!(
+            srv.list_requests(),
+            lists_before + 1,
+            "no resend after reconcile drops the entry"
+        );
+        wait_no_new_sessions(&srv, sessions_before, Duration::from_millis(150));
+        assert_eq!(srv.position_ticks_for("u1", "m_e1"), Some(9_000_000_000));
+        click_card_and_wait_player(&mut app, &ctx, name);
+        assert_eq!(app.pending_start_secs, Some(900.0));
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Title gone from the list although the server had confirmed a point.
+        let dir2 = watch_temp_dir("rec_e2");
+        let name2 = "Film Confermato Sparito";
+        let srv2 = MockJfPlaybackServer::start(vec![(
+            "m_e2".into(),
+            name2.into(),
+            "Movie".into(),
+        )]);
+        let (mut first, _log_f, status_f, store_f, ctx_f) =
+            start_jf_playback_with_watch(&srv2, &dir2, name2);
+        first.start_screen = None;
+        *status_f.lock().unwrap() = playing_at(500.0);
+        first.watch_tracker = Some(aged_tracker());
+        let _ = first.poll_player(&ctx_f);
+        let reqs = wait_sessions(&srv2, 1, Duration::from_secs(5));
+        assert_eq!(reqs[0].route, "/jellyfin/Sessions/Playing");
+        assert_eq!(reqs[0].ticks, 5_000_000_000);
+        finish_report_lane(&mut first, &playing_at(500.0), Instant::now(), &ctx_f);
+        first.watch_tracker = Some(WatchTracker::new(Instant::now()));
+        let future = Instant::now() + Duration::from_secs(11);
+        first.send_server_report(&paused_at(500.0), future, &ctx_f);
+        let reqs = wait_sessions(&srv2, 2, Duration::from_secs(5));
+        assert_eq!(reqs[1].route, "/jellyfin/Sessions/Playing/Progress");
+        finish_report_lane(&mut first, &paused_at(500.0), future, &ctx_f);
+        flush_watch(&store_f);
+        let point = store_f.get("u1", "m_e2").expect("local entry");
+        assert_eq!(point.server_secs, Some(500.0));
+        assert_eq!(srv2.position_ticks_for("u1", "m_e2"), Some(5_000_000_000));
+        drop(first);
+
+        srv2.set_only_with_position(true);
+        srv2.set_position_secs_for("u1", "m_e2", 0.0);
+        let sessions_before2 = srv2.session_log().len();
+        let lists_before2 = srv2.list_requests();
+        let (mut app2, _log2, _status2) = make_jf_playback_app(&srv2);
+        let store2 = attach_watch_store(&mut app2, &dir2);
+        let ctx2 = egui::Context::default();
+        app2.resume_positions.insert("m_e2".into(), 777.0);
+        app2.load_continue_watching(&ctx2);
+        let dropped = pump_until(&mut app2, &ctx2, Duration::from_secs(10), |a| {
+            a.resume_items.is_empty()
+                && !a.resume_positions.contains_key("m_e2")
+                && store2.get("u1", "m_e2").is_none()
+        });
+        assert!(
+            dropped,
+            "confirmed entry gone from the list must be dropped, not recovered"
+        );
+        flush_watch(&store2);
+        assert!(file_entry(&dir2, "u1", "m_e2").is_none());
+        assert_eq!(srv2.list_requests(), lists_before2 + 1);
+        wait_no_new_sessions(&srv2, sessions_before2, Duration::from_millis(150));
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn test_recovery_f_buffered_progress_still_restarts_from_local_point() {
+        let dir = watch_temp_dir("rec_f");
+        let name = "Film Buffer";
+        let srv = MockJfPlaybackServer::start(vec![(
+            "m_rf".into(),
+            name.into(),
+            "Movie".into(),
+        )]);
+        srv.set_position_secs("m_rf", 480.0);
+        let (mut app, log, status, store, ctx) =
+            start_jf_playback_with_watch(&srv, &dir, name);
+        app.start_screen = None;
+        *status.lock().unwrap() = playing_at(480.0);
+        let _ = app.poll_player(&ctx);
+        assert_eq!(*log.seeks.lock().unwrap(), vec![480.0]);
+        let reqs = wait_sessions(&srv, 1, Duration::from_secs(5));
+        assert_eq!(reqs[0].route, "/jellyfin/Sessions/Playing");
+        assert_eq!(reqs[0].ticks, 4_800_000_000);
+        finish_report_lane(&mut app, &playing_at(480.0), Instant::now(), &ctx);
+        app.watch_tracker = Some(aged_tracker());
+        app.save_watch_point(&playing_at(480.0));
+        flush_watch(&store);
+        let point = store.get("u1", "m_rf").expect("entry at 480");
+        assert_eq!(point.position_secs, 480.0);
+        assert_eq!(point.server_secs, Some(480.0));
+        assert!(point.recent_reports.iter().any(|&v| v == 480.0));
+
+        srv.set_buffer_progress(true);
+        app.watch_tracker = Some(WatchTracker::new(Instant::now()));
+        let future = Instant::now() + Duration::from_secs(11);
+        app.send_server_report(&playing_at(600.0), future, &ctx);
+        let reqs = wait_sessions(&srv, 2, Duration::from_secs(5));
+        assert_eq!(reqs[1].route, "/jellyfin/Sessions/Playing/Progress");
+        assert_eq!(reqs[1].ticks, 6_000_000_000);
+        finish_report_lane(&mut app, &playing_at(600.0), future, &ctx);
+        assert_eq!(
+            srv.position_ticks_for("u1", "m_rf"),
+            Some(4_800_000_000),
+            "buffered progress stays out of the list"
+        );
+        flush_watch(&store);
+        let point = store.get("u1", "m_rf").unwrap();
+        assert_eq!(point.position_secs, 480.0);
+        assert_eq!(point.server_secs, Some(600.0));
+        assert!(point.recent_reports.iter().any(|&v| v == 480.0));
+        assert!(point.recent_reports.iter().any(|&v| v == 600.0));
+
+        app.watch_tracker = Some(aged_tracker());
+        app.save_watch_point(&playing_at(604.0));
+        flush_watch(&store);
+        let point = store.get("u1", "m_rf").unwrap();
+        assert_eq!(point.position_secs, 604.0);
+        assert_eq!(point.server_secs, Some(600.0));
+        assert!(point.recent_reports.iter().any(|&v| v == 480.0));
+        assert!(point.recent_reports.iter().any(|&v| v == 600.0));
+        drop(app);
+
+        let (mut app2, _log2, _status2) = make_jf_playback_app(&srv);
+        let store2 = attach_watch_store(&mut app2, &dir);
+        let ctx2 = egui::Context::default();
+        let lists_before = srv.list_requests();
+        assert_eq!(
+            srv.position_ticks_for("u1", "m_rf"),
+            Some(4_800_000_000),
+            "list still shows the start point 480"
+        );
+        app2.load_continue_watching(&ctx2);
+        let recovered = pump_until(&mut app2, &ctx2, Duration::from_secs(10), |a| {
+            a.resume_items
+                .iter()
+                .any(|it| it.id == "m_rf" && it.resume_position_secs == Some(604.0))
+        });
+        assert!(
+            recovered,
+            "restart must recover the local point 604 from list 480"
+        );
+        flush_watch(&store2);
+        assert!(store2.get("u1", "m_rf").is_none());
+        assert_eq!(
+            srv.position_ticks_for("u1", "m_rf"),
+            Some(6_040_000_000),
+            "recovered point sent to the server"
+        );
+        assert!(srv
+            .session_log()
+            .iter()
+            .any(|e| e.route.ends_with("/Stopped") && e.ticks == 6_040_000_000));
+        assert!(srv.list_requests() >= lists_before + 2);
+        click_card_and_wait_player(&mut app2, &ctx2, name);
+        assert_eq!(app2.pending_start_secs, Some(604.0));
+        srv.flush_buffered_progress();
+        assert_eq!(
+            srv.position_ticks_for("u1", "m_rf"),
+            Some(6_040_000_000),
+            "accepted Stopped is not undone by older buffered progress"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_recovery_g_two_profiles_and_refused_token() {
+        let dir = watch_temp_dir("rec_g_profiles");
+        let srv = MockJfPlaybackServer::start(vec![(
+            "m_g".into(),
+            "Film Due Profili".into(),
+            "Movie".into(),
+        )]);
+        let seed = WatchStore::open(dir.clone());
+        seed.record("u1", "m_g", 100.0, 2000.0);
+        seed.record("p2", "m_g", 200.0, 2000.0);
+        assert!(seed.flush(Duration::from_secs(5)));
+        drop(seed);
+        srv.set_only_with_position(true);
+
+        let (mut app_p2, _log_p2, _status_p2) = make_jf_app_for_profile(&srv, "p2");
+        let store_p2 = attach_watch_store(&mut app_p2, &dir);
+        let ctx_p2 = egui::Context::default();
+        app_p2.load_continue_watching(&ctx_p2);
+        let p2_row = pump_until(&mut app_p2, &ctx_p2, Duration::from_secs(10), |a| {
+            a.resume_items
+                .iter()
+                .any(|it| it.id == "m_g" && it.resume_position_secs == Some(200.0))
+        });
+        assert!(p2_row, "p2 recovers its title at 200");
+        assert!(store_p2.get("p2", "m_g").is_none());
+        assert_eq!(
+            store_p2.get("u1", "m_g").map(|p| p.position_secs),
+            Some(100.0),
+            "u1 entry untouched in memory"
+        );
+        flush_watch(&store_p2);
+        assert_eq!(
+            file_position(&dir, "u1", "m_g"),
+            Some(100.0),
+            "u1 entry unchanged on disk"
+        );
+        assert!(
+            file_entry(&dir, "p2", "m_g").is_none(),
+            "p2 entry removed on disk"
+        );
+        assert_eq!(srv.position_ticks_for("p2", "m_g"), Some(2_000_000_000));
+        assert_eq!(srv.position_ticks_for("u1", "m_g"), None);
+        let stopped: Vec<_> = srv
+            .session_log()
+            .into_iter()
+            .filter(|e| e.route.ends_with("/Stopped"))
+            .collect();
+        assert_eq!(stopped.len(), 1);
+        assert_eq!(stopped[0].item_id, "m_g");
+        assert_eq!(stopped[0].ticks, 2_000_000_000);
+        assert_eq!(stopped[0].token, "tok-p2", "p2's own token");
+        let lists = srv.list_log();
+        assert!(!lists.is_empty());
+        assert!(
+            lists
+                .iter()
+                .filter(|(u, _)| u == "p2")
+                .all(|(_, t)| t == "tok-p2"),
+            "p2 list requests use p2's token: {lists:?}"
+        );
+        drop(app_p2);
+
+        let (mut app_u1, _log_u1, _status_u1) = make_jf_playback_app(&srv);
+        let store_u1 = attach_watch_store(&mut app_u1, &dir);
+        let ctx_u1 = egui::Context::default();
+        app_u1.load_continue_watching(&ctx_u1);
+        let u1_row = pump_until(&mut app_u1, &ctx_u1, Duration::from_secs(10), |a| {
+            a.resume_items
+                .iter()
+                .any(|it| it.id == "m_g" && it.resume_position_secs == Some(100.0))
+        });
+        assert!(u1_row, "u1 recovers its title at 100");
+        flush_watch(&store_u1);
+        assert!(store_u1.get("u1", "m_g").is_none());
+        assert_eq!(srv.position_ticks_for("u1", "m_g"), Some(1_000_000_000));
+        assert_eq!(srv.position_ticks_for("p2", "m_g"), Some(2_000_000_000));
+        let stopped: Vec<_> = srv
+            .session_log()
+            .into_iter()
+            .filter(|e| e.route.ends_with("/Stopped"))
+            .collect();
+        assert_eq!(stopped.len(), 2);
+        assert_eq!(stopped[1].token, "tok", "u1's own token");
+        assert_eq!(stopped[1].ticks, 1_000_000_000);
+        assert!(file_entry(&dir, "u1", "m_g").is_none());
+        assert!(file_entry(&dir, "p2", "m_g").is_none());
+        drop(app_u1);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Token refused: nothing is sent and nothing is dropped.
+        let dir2 = watch_temp_dir("rec_g_refused");
+        let srv2 = MockJfPlaybackServer::start(vec![(
+            "m_g2".into(),
+            "Film Token Rifiutato".into(),
+            "Movie".into(),
+        )]);
+        let seed2 = WatchStore::open(dir2.clone());
+        seed2.record("u1", "m_g2", 100.0, 2000.0);
+        seed2.record("p2", "m_g2", 200.0, 2000.0);
+        assert!(seed2.flush(Duration::from_secs(5)));
+        drop(seed2);
+        srv2.set_refuse_token(true);
+        let (mut app_r, _log_r, _status_r) = make_jf_app_for_profile(&srv2, "p2");
+        let store_r = attach_watch_store(&mut app_r, &dir2);
+        let ctx_r = egui::Context::default();
+        app_r.load_continue_watching(&ctx_r);
+        let refused_row = pump_until(&mut app_r, &ctx_r, Duration::from_secs(10), |a| {
+            !a.resume_items.is_empty()
+                && a.resume_positions.get("m_g2").copied() == Some(200.0)
+        });
+        assert!(refused_row, "refused token still shows the local point");
+        wait_no_new_sessions(&srv2, 0, Duration::from_millis(150));
+        assert_eq!(
+            store_r.get("p2", "m_g2").map(|p| p.position_secs),
+            Some(200.0),
+            "refused token drops nothing"
+        );
+        assert_eq!(
+            store_r.get("u1", "m_g2").map(|p| p.position_secs),
+            Some(100.0)
+        );
+        flush_watch(&store_r);
+        assert_eq!(file_position(&dir2, "p2", "m_g2"), Some(200.0));
+        assert_eq!(file_position(&dir2, "u1", "m_g2"), Some(100.0));
+        assert_eq!(srv2.position_ticks_for("p2", "m_g2"), None);
+        assert_eq!(srv2.position_ticks_for("u1", "m_g2"), None);
+        assert_eq!(srv2.list_requests(), 1);
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn test_recovery_h_list_load_while_playing_leaves_entry_alone() {
+        let dir = watch_temp_dir("rec_h");
+        let name = "Film In Visione";
+        let srv = MockJfPlaybackServer::start(vec![(
+            "m_play".into(),
+            name.into(),
+            "Movie".into(),
+        )]);
+        srv.set_position_secs("m_play", 500.0);
+        let (mut app, _log, _status, store, ctx) =
+            start_jf_playback_with_watch(&srv, &dir, name);
+        app.start_screen = None;
+        app.watch_tracker = Some(aged_tracker());
+        app.save_watch_point(&playing_at(500.0));
+        flush_watch(&store);
+        let entry = store.get("u1", "m_play").expect("playing entry");
+        assert_eq!(entry.position_secs, 500.0);
+        assert_eq!(entry.server_secs, Some(500.0));
+        assert!(srv.session_log().is_empty());
+        srv.set_position_secs("m_play", 900.0);
+        let lists_before = srv.list_requests();
+        app.load_continue_watching(&ctx);
+        let refreshed = pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
+            a.resume_items
+                .iter()
+                .any(|it| it.id == "m_play" && it.resume_position_secs == Some(900.0))
+        });
+        assert!(refreshed, "list load arrived with server point 900");
+        assert_eq!(
+            app.resume_positions.get("m_play").copied(),
+            Some(500.0),
+            "local overlay stays on resume_positions"
+        );
+        assert_eq!(
+            srv.list_requests(),
+            lists_before + 1,
+            "entry in use is not recovered"
+        );
+        wait_no_new_sessions(&srv, 0, Duration::from_millis(150));
+        assert_eq!(
+            store.get("u1", "m_play").map(|p| p.position_secs),
+            Some(500.0),
+            "entry not dropped"
+        );
+        flush_watch(&store);
+        assert_eq!(
+            file_position(&dir, "u1", "m_play"),
+            Some(500.0),
+            "entry on disk unchanged"
+        );
+        assert_eq!(
+            srv.position_ticks_for("u1", "m_play"),
+            Some(9_000_000_000),
+            "no Stopped sent"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_recovery_i_opened_or_closed_while_stopped_held_orders_reports() {
+        // Title opened while recovery Stopped is held.
+        let dir = watch_temp_dir("rec_i_open");
+        let name = "Film Aperto Durante";
+        let srv = MockJfPlaybackServer::start(vec![(
+            "m_i1".into(),
+            name.into(),
+            "Movie".into(),
+        )]);
+        crash_with_reports_refused(&srv, &dir, name, 300.0);
+        srv.set_fail_progress(false);
+        srv.set_fail_stopped(false);
+        srv.set_hold_stopped(true);
+        let (mut app, log, status) = make_jf_playback_app(&srv);
+        let store = attach_watch_store(&mut app, &dir);
+        let ctx = egui::Context::default();
+        let sessions_before = srv.session_log().len();
+        app.load_continue_watching(&ctx);
+        let row = pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
+            a.resume_items.iter().any(|it| it.id == "m_i1")
+                && a.resume_positions.get("m_i1").copied() == Some(300.0)
+        });
+        assert!(row, "list arrived while Stopped held");
+        wait_for("recovery Stopped held", Duration::from_secs(10), || {
+            srv.session_log().len() == sessions_before + 1 && srv.open_sessions() == 1
+        });
+        let first = srv.session_log();
+        assert_eq!(first.last().unwrap().route, "/jellyfin/Sessions/Playing/Stopped");
+        assert_eq!(first.last().unwrap().ticks, 3_000_000_000);
+
+        click_card_and_wait_player(&mut app, &ctx, name);
+        assert_eq!(app.pending_start_secs, Some(300.0));
+        app.start_screen = None;
+        *status.lock().unwrap() = playing_at(360.0);
+        let _ = app.poll_player(&ctx);
+        assert_eq!(*log.seeks.lock().unwrap(), vec![300.0]);
+        assert!(app.report_lane.is_none(), "no Playing while Stopped held");
+        app.watch_tracker = Some(WatchTracker::new(Instant::now()));
+        app.send_server_report(&playing_at(360.0), Instant::now(), &ctx);
+        assert!(app.report_lane.is_none(), "report still blocked");
+        wait_no_new_sessions(&srv, sessions_before + 1, Duration::from_millis(120));
+        assert_eq!(srv.position_ticks_for("u1", "m_i1"), None);
+
+        srv.set_hold_stopped(false);
+        wait_for("recovery Stopped finished", Duration::from_secs(10), || {
+            !store.is_sending("u1", "m_i1") && srv.open_sessions() == 0
+        });
+        app.watch_tracker = Some(WatchTracker::new(Instant::now()));
+        *status.lock().unwrap() = playing_at(360.0);
+        app.send_server_report(&playing_at(360.0), Instant::now(), &ctx);
+        let reqs = wait_sessions(&srv, sessions_before + 2, Duration::from_secs(5));
+        assert_eq!(
+            reqs[sessions_before].route,
+            "/jellyfin/Sessions/Playing/Stopped"
+        );
+        assert_eq!(
+            reqs[sessions_before + 1].route,
+            "/jellyfin/Sessions/Playing"
+        );
+        assert_eq!(reqs[sessions_before + 1].ticks, 3_600_000_000);
+        finish_report_lane(&mut app, &playing_at(360.0), Instant::now(), &ctx);
+        app.watch_tracker = Some(WatchTracker::new(Instant::now()));
+        let future = Instant::now() + Duration::from_secs(11);
+        app.send_server_report(&paused_at(370.0), future, &ctx);
+        let reqs = wait_sessions(&srv, sessions_before + 3, Duration::from_secs(5));
+        assert_eq!(
+            reqs[sessions_before + 2].route,
+            "/jellyfin/Sessions/Playing/Progress"
+        );
+        assert_eq!(reqs[sessions_before + 2].ticks, 3_700_000_000);
+        finish_report_lane(&mut app, &paused_at(370.0), future, &ctx);
+        assert_eq!(
+            srv.position_ticks_for("u1", "m_i1"),
+            Some(3_700_000_000),
+            "server ends with the newer position"
+        );
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Video closed while recovery Stopped is held.
+        let dir2 = watch_temp_dir("rec_i_close");
+        let name2 = "Film Chiuso Durante";
+        let srv2 = MockJfPlaybackServer::start(vec![(
+            "m_i2".into(),
+            name2.into(),
+            "Movie".into(),
+        )]);
+        crash_with_reports_refused(&srv2, &dir2, name2, 300.0);
+        srv2.set_fail_progress(false);
+        srv2.set_fail_stopped(false);
+        srv2.set_hold_stopped(true);
+        let (mut app2, _log2, status2) = make_jf_playback_app(&srv2);
+        let store2 = attach_watch_store(&mut app2, &dir2);
+        let ctx2 = egui::Context::default();
+        let before2 = srv2.session_log().len();
+        app2.load_continue_watching(&ctx2);
+        let row2 = pump_until(&mut app2, &ctx2, Duration::from_secs(10), |a| {
+            a.resume_items.iter().any(|it| it.id == "m_i2")
+                && a.resume_positions.get("m_i2").copied() == Some(300.0)
+        });
+        assert!(row2);
+        wait_for("held Stopped", Duration::from_secs(10), || {
+            srv2.session_log().len() == before2 + 1 && srv2.open_sessions() == 1
+        });
+        click_card_and_wait_player(&mut app2, &ctx2, name2);
+        app2.start_screen = None;
+        *status2.lock().unwrap() = playing_at(300.0);
+        let _ = app2.poll_player(&ctx2);
+        assert_eq!(app2.pending_start_secs, None);
+        *status2.lock().unwrap() = playing_at(320.0);
+        app2.watch_tracker = Some(WatchTracker::new(Instant::now()));
+        press_escape_in_player(&mut app2, &ctx2, &playing_at(320.0));
+        assert_eq!(app2.view, View::Browse);
+        let rx = app2.stop_reports.pop().expect("close stop queued");
+        wait_no_new_sessions(&srv2, before2 + 1, Duration::from_millis(150));
+        assert_eq!(srv2.position_ticks_for("u1", "m_i2"), None);
+
+        srv2.set_hold_stopped(false);
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("close stop finished after held Stopped");
+        let reqs2 = srv2.session_log();
+        let after: Vec<_> = reqs2[before2..].iter().collect();
+        assert_eq!(after.len(), 2, "recovery Stopped then close Stopped");
+        assert_eq!(after[0].route, "/jellyfin/Sessions/Playing/Stopped");
+        assert_eq!(after[0].ticks, 3_000_000_000);
+        assert_eq!(after[1].route, "/jellyfin/Sessions/Playing/Stopped");
+        assert_eq!(after[1].ticks, 3_200_000_000);
+        assert_eq!(
+            srv2.position_ticks_for("u1", "m_i2"),
+            Some(3_200_000_000),
+            "server ends with the close position"
+        );
+        flush_watch(&store2);
+        assert!(store2.get("u1", "m_i2").is_none());
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn test_recovery_j_nothing_pending_one_list_and_first_list_before_held_stopped() {
+        let dir = watch_temp_dir("rec_j_none");
+        let srv = MockJfPlaybackServer::start(vec![(
+            "m_j1".into(),
+            "Film Niente".into(),
+            "Movie".into(),
+        )]);
+        let (mut app, _log, _status) = make_jf_playback_app(&srv);
+        let _store = attach_watch_store(&mut app, &dir);
+        let ctx = egui::Context::default();
+        app.load_continue_watching(&ctx);
+        let arrived = pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
+            !a.resume_items.is_empty()
+        });
+        assert!(arrived);
+        assert_eq!(
+            srv.list_requests(),
+            1,
+            "nothing pending: exactly one list request"
+        );
+        assert!(
+            srv.session_log().is_empty(),
+            "nothing pending: no session request"
+        );
+        wait_no_new_sessions(&srv, 0, Duration::from_millis(120));
+        assert_eq!(srv.list_requests(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir2 = watch_temp_dir("rec_j_held");
+        let name2 = "Film Elenco";
+        let srv2 = MockJfPlaybackServer::start(vec![(
+            "m_j2".into(),
+            name2.into(),
+            "Movie".into(),
+        )]);
+        crash_with_reports_refused(&srv2, &dir2, name2, 300.0);
+        srv2.set_fail_progress(false);
+        srv2.set_fail_stopped(false);
+        srv2.set_hold_stopped(true);
+        let (mut app2, _log2, _status2) = make_jf_playback_app(&srv2);
+        let store2 = attach_watch_store(&mut app2, &dir2);
+        let ctx2 = egui::Context::default();
+        let lists_before = srv2.list_requests();
+        let before = srv2.session_log().len();
+        app2.load_continue_watching(&ctx2);
+        let arrived2 = pump_until(&mut app2, &ctx2, Duration::from_secs(10), |a| {
+            a.resume_items.iter().any(|it| it.id == "m_j2")
+                && a.resume_positions.get("m_j2").copied() == Some(300.0)
+        });
+        assert!(
+            arrived2,
+            "first list must have arrived while Stopped is held"
+        );
+        wait_for("Stopped held", Duration::from_secs(10), || {
+            srv2.session_log().len() == before + 1 && srv2.open_sessions() == 1
+        });
+        assert!(
+            app2.resume_items.iter().any(|it| it.id == "m_j2"),
+            "row shows the title during held Stopped"
+        );
+        assert_eq!(
+            srv2.list_requests(),
+            lists_before + 1,
+            "still only the first list request"
+        );
+        srv2.set_hold_stopped(false);
+        wait_for("recovery finishes", Duration::from_secs(10), || {
+            srv2.list_requests() >= lists_before + 2 && srv2.open_sessions() == 0
+        });
+        pump_until(&mut app2, &ctx2, Duration::from_secs(10), |_a| {
+            store2.get("u1", "m_j2").is_none()
+        });
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn test_recovery_k_two_loads_at_once_one_stopped_both_end_with_title() {
+        let dir = watch_temp_dir("rec_k_two");
+        let name = "Film Due Carichi";
+        let srv = MockJfPlaybackServer::start(vec![(
+            "m_k".into(),
+            name.into(),
+            "Movie".into(),
+        )]);
+        crash_with_reports_refused(&srv, &dir, name, 300.0);
+        srv.set_fail_progress(false);
+        srv.set_fail_stopped(false);
+        srv.set_hold_stopped(true);
+        let (mut app, _log, _status) = make_jf_playback_app(&srv);
+        let store = attach_watch_store(&mut app, &dir);
+        let ctx = egui::Context::default();
+        let lists_before = srv.list_requests();
+        let sessions_before = srv.session_log().len();
+        app.load_continue_watching(&ctx);
+        app.load_continue_watching(&ctx);
+        wait_for("two first lists and one held Stopped", Duration::from_secs(10), || {
+            srv.list_requests() == lists_before + 2
+                && srv.session_log().len() == sessions_before + 1
+                && srv.open_sessions() == 1
+        });
+        assert!(srv
+            .session_log()
+            .last()
+            .is_some_and(|e| e.route.ends_with("/Stopped")));
+        thread::sleep(Duration::from_millis(200));
+        srv.set_hold_stopped(false);
+        wait_for("recovery done", Duration::from_secs(10), || {
+            srv.open_sessions() == 0
+                && !store.is_sending("u1", "m_k")
+                && store.get("u1", "m_k").is_none()
+        });
+        wait_for("refetch requests", Duration::from_secs(10), || {
+            srv.list_requests() >= lists_before + 3
+        });
+        let row = pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
+            a.resume_items
+                .iter()
+                .any(|it| it.id == "m_k" && it.resume_position_secs == Some(300.0))
+        });
+        assert!(row, "title must be in the row after both loads");
+        thread::sleep(Duration::from_millis(120));
+        pump_until(&mut app, &ctx, Duration::from_secs(2), |a| {
+            a.resume_items.iter().any(|it| it.id == "m_k")
+        });
+        assert!(
+            app.resume_items.iter().any(|it| it.id == "m_k"),
+            "title stays in the row"
+        );
+        let log = srv.session_log();
+        let stopped: Vec<_> = log[sessions_before..]
+            .iter()
+            .filter(|e| e.route.ends_with("/Stopped"))
+            .collect();
+        assert_eq!(stopped.len(), 1, "exactly one recovery Stopped");
+        assert_eq!(stopped[0].ticks, 3_000_000_000);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
