@@ -94,7 +94,7 @@ Nuovi (nomi indicativi), tutti in `src/ui.rs`:
 - T5 | done | title: Cataloghi: dire quali non si sono caricati, anche per Continua a guardare | coder: opencode-go/deepseek | deps: T4 | files: src/ui.rs | verify: "$HOME/.cargo/bin/cargo.exe" test --lib | reads: R1.3-002 | done-when: i test provano che nella Home un catalogo fallito mostra il suo nome e il motivo mentre gli altri restano visibili, che Film e Serie non dicono "Nessun ... disponibile" se la causa è un errore, e che un errore di Continua a guardare si vede nella Home
   note: stesso schema di T4 in un'altra schermata: adatta a DeepSeek.
   Se falliscono tutti i cataloghi per lo stesso motivo, un solo messaggio e non sei uguali. Gli errori si cancellano in `connect`; quello di Continua a guardare anche al cambio di profilo e quando la riga si ricarica. Se Continua a guardare fallisce ma ci sono schede vecchie, le schede restano.
-- T6 | next | title: Azioni sui titoli: avvisare quando preferito, visto, voto o rimozione falliscono | coder: opencode-go/deepseek | deps: T5 | files: src/ui.rs, HOW_WE_WORK.md | verify: "$HOME/.cargo/bin/cargo.exe" test | reads: R1.3-002 | done-when: per ognuna delle quattro azioni un test prova che un errore fa comparire un avviso in italiano che poi sparisce da solo, che dopo una rimozione fallita la scheda torna al suo posto con la barra di avanzamento, e che senza errori non compare nulla; `cargo test` completo è verde
+- T6 | done | title: Azioni sui titoli: avvisare quando preferito, visto, voto o rimozione falliscono | coder: opencode-go/deepseek | deps: T5 | files: src/ui.rs, HOW_WE_WORK.md | verify: "$HOME/.cargo/bin/cargo.exe" test | reads: R1.3-002 | done-when: per ognuna delle quattro azioni un test prova che un errore fa comparire un avviso in italiano che poi sparisce da solo, che dopo una rimozione fallita la scheda torna al suo posto con la barra di avanzamento, e che senza errori non compare nulla; `cargo test` completo è verde
   note: un messaggio nuovo e un riquadro semplice, comportamento deciso qui: adatta a DeepSeek.
   La rimozione resta immediata; prima di togliere la scheda si conservano posizione e contenuto. Il cambio di profilo non cambia `generation`: la scheda si rimette solo se il profilo è ancora lo stesso.
   L'avviso sta sopra le finestre aperte, non blocca i clic e usa `request_repaint_after` per sparire. Aggiornare in HOW_WE_WORK.md i numeri dei test (oggi 77 in tutto, 50 con `--lib`) con quelli contati.
@@ -115,3 +115,4 @@ Nuovi (nomi indicativi), tutti in `src/ui.rs`:
 - 2026-12-29 router: T3 next -> done
 - 2026-12-29 router: T4 next -> done
 - 2026-12-29 router: T5 next -> done
+- 2026-12-29 router: T6 next -> done
