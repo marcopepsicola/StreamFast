@@ -12,6 +12,7 @@ struct MockJellyfinServer {
     base_url: String,
     stop: Arc<AtomicBool>,
     stopped_reports: Arc<Mutex<Vec<String>>>,
+    paths: Arc<Mutex<Vec<String>>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -22,8 +23,10 @@ impl MockJellyfinServer {
         let port = listener.local_addr().unwrap().port();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped_reports = Arc::new(Mutex::new(Vec::new()));
+        let paths = Arc::new(Mutex::new(Vec::new()));
         let stop_c = Arc::clone(&stop);
         let reports_c = Arc::clone(&stopped_reports);
+        let paths_c = Arc::clone(&paths);
 
         let thread = thread::spawn(move || {
             while !stop_c.load(Ordering::Relaxed) {
@@ -32,7 +35,7 @@ impl MockJellyfinServer {
                         // Windows: accepted sockets inherit the listener's non-blocking mode.
                         let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                        handle_jf_conn(&mut stream, &reports_c);
+                        handle_jf_conn(&mut stream, &reports_c, &paths_c);
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(5));
@@ -46,6 +49,7 @@ impl MockJellyfinServer {
             base_url: format!("http://127.0.0.1:{port}/jellyfin"),
             stop,
             stopped_reports,
+            paths,
             thread: Some(thread),
         }
     }
@@ -222,10 +226,15 @@ fn handle_scripted_jf_conn(stream: &mut TcpStream, views_json: &str, items_json:
     send_json(stream, "404 Not Found", r#"{"error":"not found"}"#);
 }
 
-fn handle_jf_conn(stream: &mut TcpStream, stopped_reports: &Arc<Mutex<Vec<String>>>) {
+fn handle_jf_conn(
+    stream: &mut TcpStream,
+    stopped_reports: &Arc<Mutex<Vec<String>>>,
+    paths: &Arc<Mutex<Vec<String>>>,
+) {
     let Some((method, full_path, body)) = read_http_request(stream) else {
         return;
     };
+    paths.lock().unwrap().push(full_path.clone());
     let path = full_path.split('?').next().unwrap_or(&full_path);
 
     if method == "POST" && path == "/jellyfin/Users/AuthenticateByName" {
@@ -521,6 +530,22 @@ fn test_jellyfin_full_flow_and_mediastreams_fidelity() {
             "duration not finite and > 0 must omit RunTimeTicks: {body}"
         );
     }
+}
+
+#[test]
+fn jellyfin_search_with_several_catalogs_makes_one_request() {
+    let srv = MockJellyfinServer::start();
+    let client = srv.client();
+    let manifest = client.fetch_manifest().expect("fetch_manifest");
+    assert!(manifest.catalogs.len() > 1);
+    let search = client.search("Dune", &manifest.catalogs).expect("search");
+    assert_eq!(search.len(), 1);
+    let paths = srv.paths.lock().unwrap().clone();
+    let search_paths: Vec<String> = paths
+        .into_iter()
+        .filter(|p| p.contains("SearchTerm="))
+        .collect();
+    assert_eq!(search_paths.len(), 1, "search requests: {search_paths:?}");
 }
 
 #[test]

@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -205,6 +206,7 @@ pub struct StreamFastApp {
     search_results: Vec<CatalogItem>,
     search_error: Option<String>,
     search_gen: u64,
+    latest_search: Arc<AtomicU64>,
 
     // Overlays
     show_profile_menu: bool,
@@ -477,6 +479,7 @@ impl StreamFastApp {
             search_results: Vec::new(),
             search_error: None,
             search_gen: 0,
+            latest_search: Arc::new(AtomicU64::new(0)),
             show_profile_menu: false,
             show_settings_modal: false,
             show_detail_modal: false,
@@ -950,11 +953,12 @@ impl StreamFastApp {
         let catalogs = self
             .manifest
             .as_ref()
-            .map(|m| m.catalogs.clone())
+            .map(|m| m.search_catalogs.clone())
             .unwrap_or_default();
 
         self.search_gen += 1;
         let sgen = self.search_gen;
+        self.latest_search.store(sgen, Ordering::Relaxed);
         self.search_submitted = q.clone();
         self.search_loading = true;
         self.search_error = None;
@@ -968,8 +972,13 @@ impl StreamFastApp {
         let client = Arc::clone(client);
         let tx = self.tx.clone();
         let ctx = ctx.clone();
+        let latest = Arc::clone(&self.latest_search);
         thread::spawn(move || {
-            let res = client.search(&q, &catalogs);
+            // Typing starts a new search after every 180 ms pause, and a replaced
+            // search must stop asking catalogs.
+            let res = client.search_while(&q, &catalogs, &|| {
+                latest.load(Ordering::Relaxed) == sgen
+            });
             let _ = tx.send(WorkerMsg::SearchLoaded {
                 gen: sgen,
                 query: q,
@@ -7342,6 +7351,7 @@ mod tests {
             search_results: Vec::new(),
             search_error: None,
             search_gen: 0,
+            latest_search: Arc::new(AtomicU64::new(0)),
             show_profile_menu: false,
             show_settings_modal: false,
             show_detail_modal: false,
@@ -9980,6 +9990,213 @@ mod tests {
             let _ = conn.flush();
         });
         (format!("http://{}", addr), rx)
+    }
+
+    struct SearchRecordServer {
+        base_url: String,
+        paths: Arc<Mutex<Vec<String>>>,
+        stop: Arc<std::sync::atomic::AtomicBool>,
+        handle: Option<thread::JoinHandle<()>>,
+    }
+
+    impl SearchRecordServer {
+        fn start(delay: Duration) -> Self {
+            use std::io::{Read, Write};
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let paths = Arc::new(Mutex::new(Vec::new()));
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let paths_c = Arc::clone(&paths);
+            let stop_c = Arc::clone(&stop);
+            let handle = thread::spawn(move || {
+                while !stop_c.load(std::sync::atomic::Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((mut conn, _)) => {
+                            // Windows: accepted sockets inherit the listener's non-blocking mode.
+                            let _ = conn.set_nonblocking(false);
+                            let paths = Arc::clone(&paths_c);
+                            thread::spawn(move || {
+                                let mut buf = Vec::new();
+                                let mut chunk = [0u8; 1024];
+                                loop {
+                                    match conn.read(&mut chunk) {
+                                        Ok(0) | Err(_) => break,
+                                        Ok(n) => {
+                                            buf.extend_from_slice(&chunk[..n]);
+                                            if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                let request = String::from_utf8_lossy(&buf);
+                                let request_line = request.lines().next().unwrap_or("");
+                                let path = request_line
+                                    .split_whitespace()
+                                    .nth(1)
+                                    .unwrap_or("")
+                                    .to_string();
+                                paths.lock().unwrap().push(path);
+                                if !delay.is_zero() {
+                                    thread::sleep(delay);
+                                }
+                                let body = r#"{"metas":[]}"#;
+                                let response = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    body.len(),
+                                    body
+                                );
+                                let _ = conn.write_all(response.as_bytes());
+                                let _ = conn.flush();
+                            });
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            Self {
+                base_url: format!("http://{}", addr),
+                paths,
+                stop,
+                handle: Some(handle),
+            }
+        }
+
+        fn recorded(&self) -> Vec<String> {
+            self.paths.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for SearchRecordServer {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    fn search_catalogs_fixture(prefix: &str) -> Vec<crate::types::CatalogRef> {
+        (0..9)
+            .map(|i| crate::types::CatalogRef {
+                media_type: if i % 2 == 0 { "movie" } else { "series" }.into(),
+                id: format!("{prefix}_{i}"),
+                name: format!("Ricerca {i}"),
+            })
+            .collect()
+    }
+
+    fn strip_stremio_prefix(path: &str, uuid: &str, password: &str) -> String {
+        let prefix = format!("/stremio/{uuid}/{password}");
+        path.strip_prefix(&prefix).unwrap_or(path).to_string()
+    }
+
+    #[test]
+    fn test_search_asks_only_search_catalogs_with_the_query_address() {
+        let server = SearchRecordServer::start(Duration::ZERO);
+        let mut app = make_home_app(
+            vec![("home_movies", "Film"), ("home_series", "Serie")],
+            Vec::new(),
+        );
+        let search_catalogs = search_catalogs_fixture("search");
+        app.manifest.as_mut().unwrap().search_catalogs = search_catalogs.clone();
+        app.base_url = server.base_url.clone();
+        app.uuid = "test-uuid".into();
+        app.password = "test-pass".into();
+        app.client = Some(Arc::new(AioStreamsClient::new(app.current_config())));
+        let ctx = egui::Context::default();
+
+        app.search_query = "due parole".into();
+        app.trigger_search(&ctx);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.search_loading && Instant::now() < deadline {
+            app.process_messages(&ctx);
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!app.search_loading, "search did not finish");
+
+        let recorded: Vec<String> = server
+            .recorded()
+            .into_iter()
+            .map(|p| strip_stremio_prefix(&p, "test-uuid", "test-pass"))
+            .collect();
+        let expected: HashSet<String> = search_catalogs
+            .iter()
+            .map(|c| format!("/catalog/{}/{}/search=due%20parole.json", c.media_type, c.id))
+            .collect();
+        assert_eq!(recorded.len(), expected.len(), "recorded: {recorded:?}");
+        let recorded_set: HashSet<String> = recorded.into_iter().collect();
+        assert_eq!(recorded_set, expected);
+    }
+
+    #[test]
+    fn test_new_search_stops_the_replaced_search_from_asking_more_catalogs() {
+        let server = SearchRecordServer::start(Duration::from_millis(100));
+        let mut app = make_home_app(
+            vec![("home_movies", "Film"), ("home_series", "Serie")],
+            Vec::new(),
+        );
+        let search_catalogs = search_catalogs_fixture("search");
+        app.manifest.as_mut().unwrap().search_catalogs = search_catalogs.clone();
+        app.base_url = server.base_url.clone();
+        app.uuid = "test-uuid".into();
+        app.password = "test-pass".into();
+        app.client = Some(Arc::new(AioStreamsClient::new(app.current_config())));
+        let ctx = egui::Context::default();
+
+        app.search_query = "uno".into();
+        app.trigger_search(&ctx);
+        let first_deadline = Instant::now() + Duration::from_secs(10);
+        while !server
+            .recorded()
+            .iter()
+            .any(|p| p.ends_with("/search=uno.json"))
+            && Instant::now() < first_deadline
+        {
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            server
+                .recorded()
+                .iter()
+                .any(|p| p.ends_with("/search=uno.json")),
+            "first search never asked a catalog"
+        );
+
+        app.search_query = "due".into();
+        app.trigger_search(&ctx);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.search_loading && Instant::now() < deadline {
+            app.process_messages(&ctx);
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!app.search_loading, "second search did not finish");
+
+        let recorded = server.recorded();
+        let uno_count = recorded
+            .iter()
+            .filter(|p| p.ends_with("/search=uno.json"))
+            .count();
+        assert!(uno_count <= 4, "replaced search asked {uno_count} catalogs");
+        let due_paths: HashSet<String> = recorded
+            .iter()
+            .filter(|p| p.ends_with("/search=due.json"))
+            .map(|p| strip_stremio_prefix(p, "test-uuid", "test-pass"))
+            .collect();
+        let expected_due: HashSet<String> = search_catalogs
+            .iter()
+            .map(|c| format!("/catalog/{}/{}/search=due.json", c.media_type, c.id))
+            .collect();
+        assert_eq!(due_paths, expected_due);
+        let due_count = recorded
+            .iter()
+            .filter(|p| p.ends_with("/search=due.json"))
+            .count();
+        assert_eq!(due_count, expected_due.len());
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -9,6 +10,8 @@ use crate::types::{
     AioConfig, AudioCodec, CatalogItem, CatalogRef, DynamicRange, Episode, ImageRgba, Manifest,
     Profile, Season, StreamVersion, VideoCodec, MIXED_MEDIA_TYPE,
 };
+
+const MAX_OPEN_SEARCHES: usize = 4;
 
 #[derive(Debug, Clone)]
 struct JellyfinSession {
@@ -672,6 +675,15 @@ impl AioStreamsClient {
     }
 
     pub fn search(&self, query: &str, catalogs: &[CatalogRef]) -> Result<Vec<CatalogItem>, String> {
+        self.search_while(query, catalogs, &|| true)
+    }
+
+    pub fn search_while(
+        &self,
+        query: &str,
+        catalogs: &[CatalogRef],
+        wanted: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Vec<CatalogItem>, String> {
         let q = query.trim();
         if q.is_empty() {
             return Ok(Vec::new());
@@ -679,52 +691,39 @@ impl AioStreamsClient {
         if self.is_jellyfin {
             return self.jf_search(q);
         }
+        let answers = Mutex::new(Vec::with_capacity(catalogs.len()));
+        let next = AtomicUsize::new(0);
+        let workers = MAX_OPEN_SEARCHES.min(catalogs.len());
+        std::thread::scope(|s| {
+            for _ in 0..workers {
+                s.spawn(|| loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    if index >= catalogs.len() || !wanted() {
+                        break;
+                    }
+                    let res = self.search_catalog(q, &catalogs[index]);
+                    answers.lock().unwrap().push((index, res));
+                });
+            }
+        });
+        let mut answers = answers.into_inner().unwrap();
+        answers.sort_by_key(|(index, _)| *index);
         let mut out = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let mut last_err = None;
-        for cat in catalogs.iter().take(6) {
-            let url = format!(
-                "{}{}/catalog/{}/{}/search={}.json",
-                self.config.base_url,
-                self.stremio_prefix(),
-                percent_encode(&cat.media_type),
-                percent_encode(&cat.id),
-                percent_encode(q),
-            );
-            match self.get_bytes(&url, false) {
-                Ok(body) => match parse_json::<CatalogResponseDto>(&body) {
-                    Ok(dto) => {
-                        for m in dto.metas {
-                            if seen.insert(m.id.clone()) {
-                                out.push(CatalogItem {
-                                    id: m.id,
-                                    media_type: m.media_type,
-                                    name: m.name,
-                                    poster: m.poster,
-                                    backdrop: None,
-                                    poster_shape: m.poster_shape,
-                                    description: m.description,
-                                    release_info: m.release_info,
-                                    imdb_rating: m.imdb_rating.and_then(|v| match v {
-                                        serde_json::Value::String(s) => Some(s),
-                                        serde_json::Value::Number(n) => Some(n.to_string()),
-                                        _ => None,
-                                    }),
-                                    progress_percent: None,
-                                    genres: Vec::new(),
-                                    cast: Vec::new(),
-                                    poster_rgba: None,
-                                    resume_position_secs: None,
-                                });
-                            }
+        for (_, res) in answers {
+            match res {
+                Ok(items) => {
+                    for item in items {
+                        if seen.insert(item.id.clone()) {
+                            out.push(item);
                         }
                     }
-                    Err(e) => {
+                }
+                Err(e) => {
+                    if last_err.is_none() {
                         last_err = Some(e);
                     }
-                },
-                Err(e) => {
-                    last_err = Some(e.into_string());
                 }
             }
         }
@@ -734,6 +733,47 @@ impl AioStreamsClient {
             }
         }
         Ok(out)
+    }
+
+    fn search_catalog(
+        &self,
+        query: &str,
+        cat: &CatalogRef,
+    ) -> Result<Vec<CatalogItem>, String> {
+        let url = format!(
+            "{}{}/catalog/{}/{}/search={}.json",
+            self.config.base_url,
+            self.stremio_prefix(),
+            percent_encode(&cat.media_type),
+            percent_encode(&cat.id),
+            percent_encode(query),
+        );
+        let body = self.get_bytes(&url, false).map_err(HttpError::into_string)?;
+        let dto: CatalogResponseDto = parse_json(&body)?;
+        Ok(dto
+            .metas
+            .into_iter()
+            .map(|m| CatalogItem {
+                id: m.id,
+                media_type: m.media_type,
+                name: m.name,
+                poster: m.poster,
+                backdrop: None,
+                poster_shape: m.poster_shape,
+                description: m.description,
+                release_info: m.release_info,
+                imdb_rating: m.imdb_rating.and_then(|v| match v {
+                    serde_json::Value::String(s) => Some(s),
+                    serde_json::Value::Number(n) => Some(n.to_string()),
+                    _ => None,
+                }),
+                progress_percent: None,
+                genres: Vec::new(),
+                cast: Vec::new(),
+                poster_rgba: None,
+                resume_position_secs: None,
+            })
+            .collect())
     }
 
     pub fn fetch_catalog(

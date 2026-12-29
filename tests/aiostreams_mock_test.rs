@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::Instant;
@@ -10,7 +11,7 @@ use streamfast::fixtures::encode_png_rgba;
 use streamfast::mock_server::{
     MockAioStreamsServer, FAILING_CATALOG_ID, SLOW_CATALOG_DELAY, SLOW_CATALOG_ID,
 };
-use streamfast::types::{AioConfig, AudioCodec, DynamicRange, VideoCodec};
+use streamfast::types::{AioConfig, AudioCodec, CatalogRef, DynamicRange, VideoCodec};
 
 #[test]
 fn fetches_profiles_with_decoded_avatars_and_normalizes_base_url() {
@@ -754,6 +755,124 @@ fn mock_search_route_answers_with_that_catalog_titles_for_any_query() {
     let direct_ids: Vec<_> = direct.iter().map(|item| item.id.clone()).collect();
     let searched_ids: Vec<_> = searched.iter().map(|item| item.id.clone()).collect();
     assert_eq!(searched_ids, direct_ids);
+}
+
+fn expected_search_ids(client: &AioStreamsClient, catalogs: &[CatalogRef]) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut seen = HashSet::new();
+    for cat in catalogs {
+        let items = client
+            .fetch_catalog(&cat.media_type, &cat.id)
+            .expect("fetch catalog");
+        for item in items {
+            if seen.insert(item.id.clone()) {
+                ids.push(item.id);
+            }
+        }
+    }
+    ids
+}
+
+#[test]
+fn mock_search_asks_every_catalog_four_at_a_time_and_joins_in_order() {
+    let search_server = MockAioStreamsServer::start().expect("start search mock server");
+    let fetch_server = MockAioStreamsServer::start().expect("start fetch mock server");
+    let search_client = AioStreamsClient::new(search_server.default_config());
+    let fetch_client = AioStreamsClient::new(fetch_server.default_config());
+    let manifest = search_client.fetch_manifest().expect("fetch manifest");
+    assert_eq!(manifest.catalogs.len(), 36);
+    assert_eq!(
+        manifest
+            .catalogs
+            .iter()
+            .position(|c| c.id == SLOW_CATALOG_ID),
+        Some(3)
+    );
+    let found = search_client
+        .search("qualunque cosa", &manifest.catalogs)
+        .expect("search all catalogs");
+    let found_ids: Vec<String> = found.into_iter().map(|item| item.id).collect();
+    let expected_ids = expected_search_ids(&fetch_client, &manifest.catalogs);
+    assert_eq!(found_ids, expected_ids);
+    let peak = search_server.max_open_catalog_requests();
+    assert!(peak <= 4, "peak open catalog requests was {peak}");
+    assert!(peak > 1, "peak open catalog requests was {peak}");
+}
+
+#[test]
+fn mock_search_repeated_catalog_keeps_titles_once() {
+    let server = MockAioStreamsServer::start().expect("start mock server");
+    let client = AioStreamsClient::new(server.default_config());
+    let manifest = client.fetch_manifest().expect("fetch manifest");
+    let once = client
+        .search("qualunque cosa", &manifest.catalogs)
+        .expect("search once");
+    let mut repeated_catalogs = manifest.catalogs.clone();
+    repeated_catalogs.push(manifest.catalogs[0].clone());
+    let repeated = client
+        .search("qualunque cosa", &repeated_catalogs)
+        .expect("search repeated");
+    let once_ids: Vec<String> = once.into_iter().map(|item| item.id).collect();
+    let repeated_ids: Vec<String> = repeated.into_iter().map(|item| item.id).collect();
+    assert_eq!(repeated_ids, once_ids);
+}
+
+#[test]
+fn mock_search_skips_failing_catalog_and_errors_only_when_it_is_alone() {
+    let fail_server = MockAioStreamsServer::start().expect("start failing mock server");
+    fail_server.set_failing_catalog(true);
+    let fetch_server = MockAioStreamsServer::start().expect("start fetch mock server");
+    let fail_client = AioStreamsClient::new(fail_server.default_config());
+    let fetch_client = AioStreamsClient::new(fetch_server.default_config());
+    let manifest = fail_client.fetch_manifest().expect("fetch manifest");
+    assert_eq!(manifest.catalogs.len(), 37);
+    let failing = manifest
+        .catalogs
+        .iter()
+        .find(|c| c.id == FAILING_CATALOG_ID)
+        .cloned()
+        .expect("failing catalog listed");
+    let found = fail_client
+        .search("qualunque cosa", &manifest.catalogs)
+        .expect("search with one failing catalog");
+    let found_ids: Vec<String> = found.into_iter().map(|item| item.id).collect();
+    let others: Vec<CatalogRef> = manifest
+        .catalogs
+        .iter()
+        .filter(|c| c.id != FAILING_CATALOG_ID)
+        .cloned()
+        .collect();
+    let expected_ids = expected_search_ids(&fetch_client, &others);
+    assert_eq!(found_ids, expected_ids);
+    let alone = fail_client.search("qualunque cosa", std::slice::from_ref(&failing));
+    assert!(alone.is_err(), "failing catalog alone must return an error");
+}
+
+#[test]
+fn mock_search_while_stops_when_not_wanted() {
+    let server = MockAioStreamsServer::start().expect("start mock server");
+    let client = AioStreamsClient::new(server.default_config());
+    let manifest = client.fetch_manifest().expect("fetch manifest");
+    let never = || false;
+    let none = client
+        .search_while("qualunque cosa", &manifest.catalogs, &never)
+        .expect("search with wanted false");
+    assert!(none.is_empty());
+    assert_eq!(server.max_open_catalog_requests(), 0);
+
+    let partial_server = MockAioStreamsServer::start().expect("start partial mock server");
+    let partial_client = AioStreamsClient::new(partial_server.default_config());
+    let fetch_server = MockAioStreamsServer::start().expect("start fetch mock server");
+    let fetch_client = AioStreamsClient::new(fetch_server.default_config());
+    let calls = AtomicUsize::new(0);
+    let wanted = || calls.fetch_add(1, Ordering::Relaxed) < 4;
+    let partial = partial_client
+        .search_while("qualunque cosa", &manifest.catalogs, &wanted)
+        .expect("partial search");
+    let partial_ids: Vec<String> = partial.into_iter().map(|item| item.id).collect();
+    let expected_ids = expected_search_ids(&fetch_client, &manifest.catalogs[..4]);
+    assert_eq!(partial_ids, expected_ids);
+    assert!(partial_server.max_open_catalog_requests() <= 4);
 }
 
 #[test]
