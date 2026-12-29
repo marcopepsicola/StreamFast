@@ -3859,6 +3859,8 @@ impl StreamFastApp {
                         ui.set_width(modal_w);
                         ui.set_max_height(modal_h);
 
+                        // Keep scrolled content from painting past the sheet's edges.
+                        ui.visuals_mut().clip_rect_margin = 0.0;
                         egui::ScrollArea::vertical()
                             .id_salt(("detail_modal_scroll", &item.id))
                             .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
@@ -4491,11 +4493,14 @@ impl StreamFastApp {
                                             let avail_w = ui.available_width();
                                             let gap = 14.0_f32;
                                             let aspect = POSTER_W / POSTER_H;
-                                            let sim_w =
-                                                ((avail_w - gap * 3.0) / 4.0).floor().max(96.0);
+                                            let cols = ((avail_w + gap) / (96.0 + gap))
+                                                .floor()
+                                                .clamp(1.0, 4.0);
+                                            let sim_w = ((avail_w - gap * (cols - 1.0)) / cols)
+                                                .floor();
                                             let sim_h = (sim_w / aspect).round();
                                             let near = near_rect(ui);
-                                            for chunk in similar.chunks(4) {
+                                            for chunk in similar.chunks(cols as usize) {
                                                 ui.horizontal(|ui| {
                                                     ui.spacing_mut().item_spacing.x = gap;
                                                     for sim in chunk {
@@ -4665,10 +4670,14 @@ impl StreamFastApp {
                         ui.add_space(12.0);
                         ui.add_sized(
                             [ui.available_width(), 34.0],
-                            egui::TextEdit::singleline(&mut self.versions_filter).hint_text(
-                                RichText::new("Filtra versioni (es. 4K, 1080p, IT, DV, Atmos)...")
+                            egui::TextEdit::singleline(&mut self.versions_filter)
+                                .vertical_align(egui::Align::Center)
+                                .hint_text(
+                                    RichText::new(
+                                        "Filtra versioni (es. 4K, 1080p, IT, DV, Atmos)...",
+                                    )
                                     .color(PLACEHOLDER_COLOR),
-                            ),
+                                ),
                         );
                         ui.add_space(12.0);
 
@@ -7747,6 +7756,327 @@ mod tests {
         }
     }
 
+    fn detail_app_with_8_similar() -> StreamFastApp {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        let mk_movie = |id: &str, name: &str, genres: Vec<&str>| CatalogItem {
+            id: id.into(),
+            media_type: "movie".into(),
+            name: name.into(),
+            poster: None,
+            backdrop: None,
+            poster_shape: None,
+            description: Some("Una sinossi di prova molto dettagliata. ".repeat(9)),
+            release_info: Some("2024".into()),
+            imdb_rating: Some("8.4".into()),
+            progress_percent: None,
+            genres: genres.into_iter().map(String::from).collect(),
+            cast: vec![
+                "Actor One".into(),
+                "Actor Two".into(),
+                "Actor Three".into(),
+                "Actor Four".into(),
+                "Actor Five".into(),
+                "Actor Six".into(),
+            ],
+            poster_rgba: None,
+            resume_position_secs: None,
+        };
+        let cur = mk_movie(
+            "m0",
+            "Titolo Corrente Lunghissimo Che Non Deve Debordare Dalla Banner Area",
+            vec!["Sci-Fi", "Action"],
+        );
+        app.items_by_id.insert("m0".into(), cur);
+        for i in 0..8 {
+            let id = format!("m{}", i + 1);
+            app.items_by_id.insert(
+                id.clone(),
+                mk_movie(&id, &format!("Simile {i}"), vec!["Sci-Fi", "Action"]),
+            );
+        }
+        app.selected_item_id = Some("m0".into());
+        app.show_detail_modal = true;
+        app
+    }
+
+    fn is_poster_rect(r: &PaintedRect) -> bool {
+        r.fill == BG_CARD
+            && r.rect.width() >= 80.0
+            && r.rect.width() <= 240.0
+            && r.rect.height() >= 120.0
+    }
+
+    #[test]
+    fn test_detail_sheet_draws_nothing_outside_its_edges_while_scrolling() {
+        let mut app = detail_app_with_8_similar();
+        let ctx = egui::Context::default();
+        let size = Vec2::new(900.0, 560.0);
+        let out = run_settled_frame(&ctx, size, |ctx| app.render_detail_modal(ctx));
+        let (rects, _) = collect_output(&out);
+        let modal = rects
+            .iter()
+            .find(|r| r.fill == BG_SURFACE && r.rect.width() > 300.0)
+            .expect("detail sheet surface")
+            .rect;
+
+        let mut saw_top_crossing = false;
+        let mut saw_bottom_crossing = false;
+        let check = |out: &egui::FullOutput,
+                     saw_top: &mut bool,
+                     saw_bottom: &mut bool| {
+            for cs in &out.shapes {
+                let mut leaves = Vec::new();
+                clipped_leaves(&cs.shape, cs.clip_rect, &mut leaves);
+                for (shape, clip) in leaves {
+                    if let egui::epaint::Shape::Rect(r) = shape {
+                        if r.fill == SCRIM_COLOR || r.fill == BG_SURFACE {
+                            continue;
+                        }
+                        if r.fill == BG_CARD
+                            && r.rect.width() >= 80.0
+                            && r.rect.width() <= 240.0
+                            && r.rect.height() >= 120.0
+                        {
+                            if r.rect.min.y < modal.max.y && r.rect.max.y > modal.max.y {
+                                *saw_bottom = true;
+                            }
+                            if r.rect.min.y < modal.min.y && r.rect.max.y > modal.min.y {
+                                *saw_top = true;
+                            }
+                        }
+                    }
+                    let drawn = shape.visual_bounding_rect().intersect(clip);
+                    if drawn.max.x > drawn.min.x && drawn.max.y > drawn.min.y {
+                        assert!(
+                            drawn.min.y >= modal.min.y - 0.5,
+                            "shape draws above the sheet top: drawn {:?}, sheet {:?}",
+                            drawn,
+                            modal
+                        );
+                        assert!(
+                            drawn.max.y <= modal.max.y + 0.5,
+                            "shape draws below the sheet bottom: drawn {:?}, sheet {:?}",
+                            drawn,
+                            modal
+                        );
+                    }
+                }
+            }
+        };
+        check(&out, &mut saw_top_crossing, &mut saw_bottom_crossing);
+
+        let pointer = modal.center();
+        let out = run_frame(
+            &ctx,
+            size,
+            vec![egui::Event::PointerMoved(pointer)],
+            |ctx| app.render_detail_modal(ctx),
+        );
+        check(&out, &mut saw_top_crossing, &mut saw_bottom_crossing);
+
+        let mut last_positions: Option<Vec<(f32, f32)>> = None;
+        let mut still_steps = 0;
+        let mut reached_end = false;
+        for _step in 0..120 {
+            let out = run_frame(
+                &ctx,
+                size,
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, -40.0),
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                |ctx| app.render_detail_modal(ctx),
+            );
+            check(&out, &mut saw_top_crossing, &mut saw_bottom_crossing);
+            let mut last_out = out;
+            for _ in 0..8 {
+                last_out = run_frame(&ctx, size, vec![], |ctx| app.render_detail_modal(ctx));
+                check(&last_out, &mut saw_top_crossing, &mut saw_bottom_crossing);
+            }
+            let (rects_now, _) = collect_output(&last_out);
+            let positions: Vec<(f32, f32)> = rects_now
+                .iter()
+                .filter(|r| is_poster_rect(r))
+                .map(|r| (r.rect.min.x, r.rect.min.y))
+                .collect();
+            if let Some(prev) = &last_positions {
+                let still = positions.len() == prev.len()
+                    && positions
+                        .iter()
+                        .zip(prev.iter())
+                        .all(|(a, b)| (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01);
+                if still {
+                    still_steps += 1;
+                    if still_steps >= 2 {
+                        reached_end = true;
+                        break;
+                    }
+                } else {
+                    still_steps = 0;
+                }
+            }
+            last_positions = Some(positions);
+        }
+        assert!(reached_end, "scroll never reached the end of the sheet");
+        assert!(
+            saw_bottom_crossing,
+            "no poster crossed the sheet bottom edge during scroll"
+        );
+        assert!(
+            saw_top_crossing,
+            "no poster crossed the sheet top edge during scroll"
+        );
+    }
+
+    fn poster_text_matches(p: Rect, texts: &[PaintedText]) -> Option<usize> {
+        texts.iter().find_map(|t| {
+            let idx = t.text.strip_prefix("Simile ")?;
+            let idx: usize = idx.parse().ok()?;
+            if p.contains(t.rect.center()) {
+                Some(idx)
+            } else {
+                None
+            }
+        })
+    }
+
+    #[test]
+    fn test_similar_posters_stay_inside_a_360_px_window() {
+        let expected_aspect = POSTER_W / POSTER_H;
+        let size = Vec2::new(360.0, 640.0);
+        let screen = Rect::from_min_size(Pos2::ZERO, size);
+        let mut app = detail_app_with_8_similar();
+        let ctx = egui::Context::default();
+        let out = run_settled_frame(&ctx, size, |ctx| app.render_detail_modal(ctx));
+        let (rects, _) = collect_output(&out);
+        let modal = rects
+            .iter()
+            .find(|r| r.fill == BG_SURFACE && r.rect.width() > 300.0)
+            .expect("detail sheet surface")
+            .rect;
+        assert!(
+            modal.width() <= 360.0,
+            "sheet wider than 360: {}",
+            modal.width()
+        );
+        assert!(
+            modal.min.x >= screen.min.x - 0.5
+                && modal.max.x <= screen.max.x + 0.5
+                && modal.min.y >= screen.min.y - 0.5
+                && modal.max.y <= screen.max.y + 0.5,
+            "sheet outside the screen: {:?} vs {:?}",
+            modal,
+            screen
+        );
+
+        let mut seen = [false; 8];
+        let check_frame = |out: &egui::FullOutput, seen: &mut [bool; 8]| {
+            let (rects, texts) = collect_output(out);
+            for r in rects.iter().filter(|r| is_poster_rect(r)) {
+                let p = r.rect;
+                assert!(
+                    p.left() >= modal.left() - 0.5 && p.right() <= modal.right() + 0.5,
+                    "poster outside the sheet horizontally: {:?} vs {:?}",
+                    p,
+                    modal
+                );
+                assert!(p.width() >= 80.0, "poster too narrow: {}", p.width());
+                let aspect = p.width() / p.height();
+                assert!(
+                    (aspect - expected_aspect).abs() < 0.05,
+                    "poster aspect wrong: {aspect:.3} vs {expected_aspect:.3}"
+                );
+                if let Some(idx) = poster_text_matches(p, &texts) {
+                    seen[idx] = true;
+                }
+            }
+        };
+        check_frame(&out, &mut seen);
+
+        let pointer = modal.center();
+        let _ = run_frame(
+            &ctx,
+            size,
+            vec![egui::Event::PointerMoved(pointer)],
+            |ctx| app.render_detail_modal(ctx),
+        );
+        let mut last_positions: Option<Vec<(f32, f32)>> = None;
+        let mut still_steps = 0;
+        for _step in 0..120 {
+            let out = run_frame(
+                &ctx,
+                size,
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, -40.0),
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                |ctx| app.render_detail_modal(ctx),
+            );
+            check_frame(&out, &mut seen);
+            let mut last_out = out;
+            for _ in 0..8 {
+                last_out = run_frame(&ctx, size, vec![], |ctx| app.render_detail_modal(ctx));
+                check_frame(&last_out, &mut seen);
+            }
+            let (rects_now, _) = collect_output(&last_out);
+            let positions: Vec<(f32, f32)> = rects_now
+                .iter()
+                .filter(|r| is_poster_rect(r))
+                .map(|r| (r.rect.min.x, r.rect.min.y))
+                .collect();
+            if let Some(prev) = &last_positions {
+                let still = positions.len() == prev.len()
+                    && positions
+                        .iter()
+                        .zip(prev.iter())
+                        .all(|(a, b)| (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01);
+                if still {
+                    still_steps += 1;
+                    if still_steps >= 2 {
+                        break;
+                    }
+                } else {
+                    still_steps = 0;
+                }
+            }
+            last_positions = Some(positions);
+        }
+        assert!(
+            seen.iter().all(|&s| s),
+            "not all 8 similar posters were seen at 360x640: {:?}",
+            seen
+        );
+
+        let mut wide_app = detail_app_with_8_similar();
+        let wide_ctx = egui::Context::default();
+        let wide_out = run_settled_frame(&wide_ctx, Vec2::new(900.0, 560.0), |ctx| {
+            wide_app.render_detail_modal(ctx)
+        });
+        let (wide_rects, _) = collect_output(&wide_out);
+        let posters: Vec<Rect> = wide_rects
+            .iter()
+            .filter(|r| is_poster_rect(r))
+            .map(|r| r.rect)
+            .collect();
+        assert!(!posters.is_empty(), "no similar posters drawn at 900x560");
+        let top = posters
+            .iter()
+            .map(|p| p.top())
+            .fold(f32::INFINITY, f32::min);
+        let first_row = posters.iter().filter(|p| (p.top() - top).abs() < 1.0).count();
+        assert_eq!(
+            first_row, 4,
+            "expected 4 similar posters in the first row at 900x560, got {} of {}",
+            first_row,
+            posters.len()
+        );
+    }
+
     #[test]
     fn test_film_grid_symmetric_margins_no_dead_band() {
         let items: Vec<CatalogItem> = (0..12)
@@ -7994,6 +8324,65 @@ mod tests {
         assert_eq!(app.status_text, "Link copiato");
         assert_ne!(app.view, View::Player, "Copia click must NOT trigger playback");
         assert!(log.call_order.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_versions_filter_text_is_vertically_centred() {
+        for (filter, wanted) in [
+            ("", "Filtra versioni (es. 4K, 1080p, IT, DV, Atmos)..."),
+            ("Atmos 4K", "Atmos 4K"),
+        ] {
+            let log = MockLog::default();
+            let status = Arc::new(Mutex::new(PlayerStatus::default()));
+            let nf = Arc::new(Mutex::new(None));
+            let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+            let mut s = sample_stream("Jellyfin", "Generic Filename");
+            s.version_id = Some("v0".into());
+            s.has_probed_media_streams = true;
+            app.streams = vec![s];
+            app.versions_filter = filter.into();
+            app.show_versions_modal = true;
+            let ctx = egui::Context::default();
+            let out = run_settled_frame(&ctx, Vec2::new(1000.0, 700.0), |ctx| {
+                app.render_versions_modal(ctx);
+            });
+            let (rects, texts) = collect_output(&out);
+            let text = texts
+                .iter()
+                .find(|t| t.text == wanted)
+                .unwrap_or_else(|| panic!("filter text {wanted:?} not painted"));
+            let fields: Vec<Rect> = rects
+                .iter()
+                .filter(|r| {
+                    let h = r.rect.height();
+                    h >= 30.0
+                        && h <= 38.0
+                        && text.rect.min.x >= r.rect.min.x - 0.5
+                        && text.rect.max.x <= r.rect.max.x + 0.5
+                        && text.rect.min.y >= r.rect.min.y - 0.5
+                        && text.rect.max.y <= r.rect.max.y + 0.5
+                })
+                .map(|r| r.rect)
+                .collect();
+            assert_eq!(
+                fields.len(),
+                1,
+                "expected exactly one filter field around {wanted:?}, found {}: {:?}",
+                fields.len(),
+                fields
+            );
+            let field = fields[0];
+            let diff = (text.rect.center().y - field.center().y).abs();
+            assert!(
+                diff <= 1.0,
+                "filter text {wanted:?} not vertically centred: text centre {:.2} (rect {:?}), field centre {:.2} (rect {:?}), diff {:.2}",
+                text.rect.center().y,
+                text.rect,
+                field.center().y,
+                field,
+                diff
+            );
+        }
     }
 
     #[test]
@@ -9077,6 +9466,21 @@ mod tests {
             && rect.min.y >= clip.min.y - 0.5
             && rect.max.x <= clip.max.x + 0.5
             && rect.max.y <= clip.max.y + 0.5
+    }
+
+    fn clipped_leaves<'a>(
+        shape: &'a egui::epaint::Shape,
+        clip: Rect,
+        out: &mut Vec<(&'a egui::epaint::Shape, Rect)>,
+    ) {
+        match shape {
+            egui::epaint::Shape::Vec(v) => {
+                for inner in v {
+                    clipped_leaves(inner, clip, out);
+                }
+            }
+            _ => out.push((shape, clip)),
+        }
     }
 
     fn open_list_through_app(
