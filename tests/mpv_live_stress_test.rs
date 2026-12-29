@@ -8,6 +8,7 @@ use streamfast::mock_server::MockAioStreamsServer;
 use streamfast::player::mpv::MpvPlayer;
 use streamfast::player::MediaPlayer;
 use streamfast::types::{DynamicRange, PlaybackState, VideoFrame};
+use streamfast::watch_positions::WatchTracker;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -857,5 +858,74 @@ fn test_mpv_seek_at_first_playing_with_duration_lands_near_target() {
         "seek landed at {pos}, expected near {target}"
     );
     assert_no_stuck_warning(&player);
+    player.stop();
+}
+
+#[test]
+fn test_watch_tracker_keeps_seek_target_until_libmpv_lands() {
+    let mut player = require_libmpv();
+    if !ffmpeg_available_or_allowed() {
+        return;
+    }
+    let tmp = TempDir::new("watch_seek_target");
+    let clip = tmp.path().join("clip_30s.mp4");
+    let clip_s = clip.to_string_lossy().to_string();
+    run_ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=blue:s=320x180:r=10:d=30",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        &clip_s,
+    ]);
+
+    player.open(&clip_s).expect("open 30s clip");
+    let target = 15.0;
+    let mut tracker = WatchTracker::new(Instant::now());
+    let mut sought = false;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(8) && !sought {
+        let st = player.status();
+        if st.state == PlaybackState::Playing
+            && st.duration_secs.is_finite()
+            && st.duration_secs > 0.0
+        {
+            assert!(
+                st.duration_secs >= 25.0,
+                "generated clip duration too short: {}",
+                st.duration_secs
+            );
+            player
+                .seek(target)
+                .expect("seek at first Playing status with duration");
+            tracker.start_seek_sent(target);
+            sought = true;
+        }
+        let _ = player.poll_video_frame();
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    assert!(sought, "never observed Playing with a known duration");
+
+    let poll_start = Instant::now();
+    while poll_start.elapsed() < Duration::from_secs(2) {
+        let st = player.status();
+        tracker.observe(st.position_secs);
+        let point = tracker.point(st.position_secs);
+        assert!(
+            point >= target - 1.0,
+            "tracker point {point} fell below target {target} (player at {})",
+            st.position_secs
+        );
+        let _ = player.poll_video_frame();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        tracker.point(0.0),
+        0.0,
+        "tracker never released the seek target"
+    );
     player.stop();
 }
