@@ -261,6 +261,8 @@ pub struct StreamFastApp {
     // The title (movie or episode) that `streams` belongs to or is being loaded for;
     // always changed together with `streams`.
     versions_item_id: Option<String>,
+    // Media type of versions_item_id, needed to load its list again.
+    versions_media_type: String,
     // The versions list was just opened and has not been positioned on the remembered row yet.
     versions_scroll_pending: bool,
     streams_loading: bool,
@@ -488,6 +490,7 @@ impl StreamFastApp {
             selected_item_id: None,
             streams: Vec::new(),
             versions_item_id: None,
+            versions_media_type: String::new(),
             versions_scroll_pending: true,
             streams_loading: false,
             streams_cache: HashMap::new(),
@@ -1125,6 +1128,7 @@ impl StreamFastApp {
         self.resume_start_item_id = None;
         self.versions_modal_title = label.to_string();
         self.versions_modal_year = year.to_string();
+        self.versions_media_type = media_type.to_string();
         self.versions_filter.clear();
 
         if let Some(cached) = self.streams_cache.get(item_id).cloned() {
@@ -1191,6 +1195,24 @@ impl StreamFastApp {
         });
     }
 
+    /// Asks the server again for the versions of the open list, skipping the cache.
+    fn refresh_versions(&mut self, ctx: &egui::Context) {
+        let Some(item_id) = self.versions_item_id.clone() else {
+            return;
+        };
+        if self.client.is_none() {
+            return;
+        }
+        self.streams_cache.remove(&item_id);
+        let media_type = self.versions_media_type.clone();
+        let title = self.versions_modal_title.clone();
+        let year = self.versions_modal_year.clone();
+        self.load_streams_from(&media_type, &item_id, &title, &year, false, ctx);
+        // Even with auto-play on, a refresh keeps the list open and starts nothing.
+        self.pending_auto_play_item_id = None;
+        self.show_versions_modal = true;
+    }
+
     fn open_and_play(&mut self, stream: &StreamVersion, idx: Option<usize>) {
         self.player_error = None;
         self.video_frames_received = 0;
@@ -1201,10 +1223,7 @@ impl StreamFastApp {
         self.applied_default_tracks = false;
         self.active_stream_idx = idx;
         self.active_stream_url = Some(stream.url.clone());
-        self.active_playback_item_id = self
-            .selected_episode_id
-            .clone()
-            .or_else(|| self.selected_item_id.clone());
+        self.active_playback_item_id = self.versions_item_id.clone();
         self.last_mouse_move = Instant::now();
         let raw_title = if stream.title.is_empty() {
             stream.name.clone()
@@ -1535,7 +1554,8 @@ impl StreamFastApp {
                     let is_selected = if self.show_versions_modal {
                         self.versions_item_id.as_deref() == Some(&item_id)
                     } else {
-                        self.selected_item_id.as_deref() == Some(&item_id)
+                        self.versions_item_id.as_deref() == Some(&item_id)
+                            || self.selected_item_id.as_deref() == Some(&item_id)
                             || self.selected_episode_id.as_deref() == Some(&item_id)
                     };
                     if is_selected || is_auto_play {
@@ -1581,6 +1601,12 @@ impl StreamFastApp {
                                 }
                             } else if is_selected {
                                 self.status_text = format!("{} versioni", streams.len());
+                                // A refresh can change the order.
+                                if self.view == View::Player {
+                                    self.active_stream_idx = streams
+                                        .iter()
+                                        .position(|s| self.active_stream_url.as_deref() == Some(s.url.as_str()));
+                                }
                                 self.streams = streams;
                                 self.versions_item_id = Some(item_id.clone());
                             }
@@ -4425,16 +4451,7 @@ impl StreamFastApp {
             });
 
         if do_refresh {
-            if let Some(ep_id) = self.selected_episode_id.clone() {
-                let lbl = self.selected_episode_label.clone().unwrap_or_default();
-                let yr = self.versions_modal_year.clone();
-                self.load_streams("series", &ep_id, &lbl, &yr, ctx);
-            } else if let Some(id) = self.selected_item_id.clone() {
-                if let Some(item) = self.items_by_id.get(&id).cloned() {
-                    let yr = item.release_info.as_deref().unwrap_or("");
-                    self.load_streams(&item.media_type, &item.id, &item.name, yr, ctx);
-                }
-            }
+            self.refresh_versions(ctx);
         }
         if close {
             self.show_versions_modal = false;
@@ -6642,6 +6659,7 @@ mod tests {
             selected_item_id: None,
             streams: Vec::new(),
             versions_item_id: None,
+            versions_media_type: String::new(),
             versions_scroll_pending: true,
             streams_loading: false,
             streams_cache: HashMap::new(),
@@ -9004,5 +9022,237 @@ mod tests {
         assert!(!app2.show_versions_modal);
         assert!(mock_player_opened(&log2));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_version_picked_after_reopening_the_list_reports_position_for_the_episode() {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        app.active_profile_id = Some("p1".into());
+        app.selected_item_id = Some("series1".into());
+        app.selected_episode_id = Some("ep1".into());
+
+        let mut first = sample_stream("Jellyfin", "Prima versione");
+        first.url = "http://127.0.0.1/first.mp4".into();
+        first.version_id = Some("v1".into());
+        first.release = Some("r1".into());
+        let mut second = sample_stream("Torrentio", "Seconda versione");
+        second.url = "http://127.0.0.1/second.mp4".into();
+        second.version_id = Some("v2".into());
+        second.release = Some("r2".into());
+        app.streams_cache
+            .insert("ep1".into(), vec![first.clone(), second.clone()]);
+
+        let ctx = egui::Context::default();
+        let size = Vec2::new(1000.0, 700.0);
+        app.load_streams("series", "ep1", "S01E01 · Episodio", "2024", &ctx);
+        app.open_and_play(&first, Some(0));
+        assert_eq!(app.active_stream_url.as_deref(), Some(first.url.as_str()));
+
+        // Close the list for real, as Escape does in the modal.
+        app.show_versions_modal = true;
+        let _ = run_frame(
+            &ctx,
+            size,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            |ctx| app.render_versions_modal(ctx),
+        );
+        assert_eq!(app.selected_episode_id, None);
+        assert!(!app.show_versions_modal);
+
+        app.show_versions_modal = true;
+        click_text(&ctx, size, "Seconda versione", |ctx| {
+            app.render_versions_modal(ctx)
+        });
+        assert_eq!(app.active_playback_item_id.as_deref(), Some("ep1"));
+        assert_eq!(app.active_stream_url.as_deref(), Some(second.url.as_str()));
+        assert_eq!(app.active_stream_idx, Some(1));
+    }
+
+    fn serve_streams_once(body: &'static str) -> (String, mpsc::Receiver<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 1024];
+            loop {
+                let n = conn.read(&mut chunk).unwrap();
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let request = String::from_utf8_lossy(&buf);
+            let request_line = request.lines().next().unwrap_or("").to_string();
+            let _ = tx.send(request_line);
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = conn.write_all(response.as_bytes());
+            let _ = conn.flush();
+        });
+        (format!("http://{}", addr), rx)
+    }
+
+    #[test]
+    fn test_refresh_asks_the_server_again_for_the_episode_of_a_reopened_list() {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        let played_url = "http://127.0.0.1/played.mp4";
+        let body = "{\"streams\":[{\"name\":\"Nuova\",\"title\":\"Versione nuova\",\"url\":\"http://127.0.0.1/new.mp4\"},{\"name\":\"Vecchia\",\"title\":\"Versione vecchia\",\"url\":\"http://127.0.0.1/played.mp4\"}]}";
+        let (base_url, req_rx) = serve_streams_once(body);
+        app.base_url = base_url;
+        app.uuid = "test-uuid".into();
+        app.password = "test-pass".into();
+        app.client = Some(Arc::new(AioStreamsClient::new(app.current_config())));
+
+        let mut old1 = sample_stream("Jellyfin", "Prima versione");
+        old1.url = played_url.into();
+        old1.version_id = Some("v1".into());
+        old1.release = Some("r1".into());
+        let mut old2 = sample_stream("Torrentio", "Seconda versione");
+        old2.url = "http://127.0.0.1/other.mp4".into();
+        old2.version_id = Some("v2".into());
+        old2.release = Some("r2".into());
+        app.streams_cache
+            .insert("ep1".into(), vec![old1.clone(), old2]);
+        app.selected_item_id = Some("series1".into());
+        app.selected_episode_id = Some("ep1".into());
+
+        let ctx = egui::Context::default();
+        let size = Vec2::new(1000.0, 700.0);
+        app.load_streams("series", "ep1", "S01E01 · Episodio", "2024", &ctx);
+        app.open_and_play(&old1, Some(0));
+        assert_eq!(app.active_stream_url.as_deref(), Some(played_url));
+
+        // Close the list for real, as Escape does in the modal, then reopen it.
+        app.show_versions_modal = true;
+        let _ = run_frame(
+            &ctx,
+            size,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            |ctx| app.render_versions_modal(ctx),
+        );
+        assert_eq!(app.selected_episode_id, None);
+        assert!(!app.show_versions_modal);
+        app.show_versions_modal = true;
+
+        click_text(&ctx, size, "Aggiorna", |ctx| {
+            app.render_versions_modal(ctx)
+        });
+
+        let request_line = req_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("server received the refresh request");
+        assert!(
+            request_line.contains("/stream/series/ep1.json"),
+            "request line was {request_line:?}"
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.streams_loading && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+            app.process_messages(&ctx);
+        }
+        assert!(!app.streams_loading, "refresh answer did not arrive");
+        assert_eq!(app.streams.len(), 2);
+        assert_eq!(app.streams[0].url, "http://127.0.0.1/new.mp4");
+        assert_eq!(app.streams[0].title, "Versione nuova");
+        assert_eq!(app.streams[1].url, played_url);
+        let cached = app.streams_cache.get("ep1").expect("refreshed cache entry");
+        assert_eq!(cached.len(), 2);
+        assert_eq!(cached[0].url, "http://127.0.0.1/new.mp4");
+        assert_eq!(cached[1].url, played_url);
+        assert_eq!(app.versions_modal_title, "S01E01 · Episodio");
+        assert_eq!(app.versions_modal_year, "2024");
+        assert_eq!(app.active_stream_idx, Some(1));
+    }
+
+    #[test]
+    fn test_refresh_with_auto_play_keeps_the_list_open_and_starts_nothing() {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log.clone(), status, nf)));
+        app.client = Some(Arc::new(AioStreamsClient::new(app.current_config())));
+        // Already being fetched, so refresh returns before spawning a thread.
+        app.streams_fetching_id = Some("ep1".into());
+        app.auto_play_first_stream = false;
+        app.streams_cache.insert("ep1".into(), make_versions(2));
+
+        let ctx = egui::Context::default();
+        let size = Vec2::new(1000.0, 700.0);
+        app.load_streams("series", "ep1", "S01E01", "2024", &ctx);
+        assert!(app.show_versions_modal);
+        assert!(!app.streams_loading);
+
+        app.auto_play_first_stream = true;
+        click_text(&ctx, size, "Aggiorna", |ctx| {
+            app.render_versions_modal(ctx)
+        });
+        assert!(app.streams_loading);
+        assert!(app.show_versions_modal);
+        assert!(!app.streams_cache.contains_key("ep1"));
+        assert_eq!(app.pending_auto_play_item_id, None);
+
+        deliver_streams(&mut app, &ctx, "ep1", Ok(make_versions(3)));
+        assert_eq!(app.streams.len(), 3);
+        assert!(app.show_versions_modal);
+        assert!(!mock_player_opened(&log));
+    }
+
+    #[test]
+    fn test_refresh_answer_arriving_with_the_list_closed_is_kept() {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log.clone(), status, nf)));
+        app.client = Some(Arc::new(AioStreamsClient::new(app.current_config())));
+        // Already being fetched, so refresh returns before spawning a thread.
+        app.streams_fetching_id = Some("ep1".into());
+        app.auto_play_first_stream = false;
+        app.streams_cache.insert("ep1".into(), make_versions(3));
+
+        let ctx = egui::Context::default();
+        let size = Vec2::new(1000.0, 700.0);
+        app.load_streams("series", "ep1", "S01E01", "2024", &ctx);
+        let playing = app.streams[0].clone();
+        app.open_and_play(&playing, Some(0));
+        assert_eq!(app.view, View::Player);
+        assert_eq!(app.selected_episode_id, None);
+
+        app.show_versions_modal = true;
+        click_text(&ctx, size, "Aggiorna", |ctx| {
+            app.render_versions_modal(ctx)
+        });
+        app.show_versions_modal = false;
+        deliver_streams(&mut app, &ctx, "ep1", Ok(make_versions(3)));
+        assert_eq!(app.streams.len(), 3);
+        assert!(!app.streams_loading);
+        assert!(!app.show_versions_modal);
     }
 }
