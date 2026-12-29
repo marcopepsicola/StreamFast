@@ -1,11 +1,18 @@
 # Journal records -- rebuilt by tools/records.py index; one line per outcome
-# filed through: 2026-12-29T12:41:20.053Z
+# filed through: 2026-12-29T13:12:08.476Z
 # id | date | kind | status | topic | first sentence | entry
 R1 | 2026-12-29 | decision | in force | Coder esterno: OpenCode Go | Plan tasks' code is always written by opencode-go/deepseek, one lane, never the Claude coder; on fa… | .claude-state/journal/2026-12-29/135636-054r-claude-record.md
 R2 | 2026-12-29 | finding | in force | Coder esterno: OpenCode Go | OpenCode Go rejects PA3's setup test as shipped (Cloudflare 403 `error code: 1010` on urllib's defa… | .claude-state/journal/2026-12-29/135636-054r-claude-record.md
 R3 | 2026-12-29 | finding | in force | Coder esterno: OpenCode Go | The other config, openrouter-deepseek, is unusable until its key limit is raised ($7.40 of $7.40 us… | .claude-state/journal/2026-12-29/135636-054r-claude-record.md
-R4 | 2026-12-29 | open | in force | Coder esterno: OpenCode Go | No real external-coder run had happened at setup; only the connection test passed -> phase 1.1 tasks | .claude-state/journal/2026-12-29/135636-054r-claude-record.md
+R4 | 2026-12-29 | open | superseded by R9 | Coder esterno: OpenCode Go | No real external-coder run had happened at setup; only the connection test passed -> phase 1.1 tasks | .claude-state/journal/2026-12-29/135636-054r-claude-record.md
 R5 | 2026-12-29 | decision | in force | Generazione 1 e fase 1.1 | Poster labels ("Nuova uscita", "Nuovi episodi", "Dal regista X", "Con X") go to the next generation… | .claude-state/journal/2026-12-29/135636-054r-claude-record.md
-R6 | 2026-12-29 | finding | in force | Generazione 1 e fase 1.1 | Generation 1 ("Completare la 1.1.7", phases 1.1-1.4) and the phase 1.1 plan are approved and instal… | .claude-state/journal/2026-12-29/135636-054r-claude-record.md
-R7 | 2026-12-29 | open | in force | Generazione 1 e fase 1.1 | `cargo` is not on the Windows PATH; developer to add %USERPROFILE%\\.cargo\\bin before the 1.1 milest… | .claude-state/journal/2026-12-29/135636-054r-claude-record.md
+R6 | 2026-12-29 | finding | superseded by R10 | Generazione 1 e fase 1.1 | Generation 1 ("Completare la 1.1.7", phases 1.1-1.4) and the phase 1.1 plan are approved and instal… | .claude-state/journal/2026-12-29/135636-054r-claude-record.md
+R7 | 2026-12-29 | open | superseded by R14 | Generazione 1 e fase 1.1 | `cargo` is not on the Windows PATH; developer to add %USERPROFILE%\\.cargo\\bin before the 1.1 milest… | .claude-state/journal/2026-12-29/135636-054r-claude-record.md
 R8 | 2026-12-29 | decision | in force | Pubblicazione delle release | At release time agents prepare version, notes, commit and local tag, then give one ready `! | .claude-state/journal/2026-12-29/135636-054r-claude-record.md
+R9 | 2026-12-29 | finding | in force | Coder esterno: OpenCode Go | The first real DeepSeek runs on OpenCode Go (T2.c1, T3.c1, T4.c1) all finished done at first try, a… | .claude-state/journal/2026-12-29/142736-074r-claude-record.md
+R10 | 2026-12-29 | finding | in force | Generazione 1 e fase 1.1 | Phase 1.1 is closed: 50 tests green on Windows, player tests now fail when libmpv or ffmpeg is miss… | .claude-state/journal/2026-12-29/142736-074r-claude-record.md
+R11 | 2026-12-29 | finding | in force | Generazione 1 e fase 1.1 | Two compiler warnings in src/ui.rs (lines 2020, 2129) will become errors in a future Rust, which th… | .claude-state/journal/2026-12-29/142736-074r-claude-record.md
+R12 | 2026-12-29 | open | in force | Generazione 1 e fase 1.1 | Fix those two warnings (proposed, developer has not answered) -> phase 1.3 | .claude-state/journal/2026-12-29/142736-074r-claude-record.md
+R13 | 2026-12-29 | open | in force | Generazione 1 e fase 1.1 | "Aggiorna" in the version list re-reads the in-memory list and downloads nothing (src/ui.rs:4274, c… | .claude-state/journal/2026-12-29/142736-074r-claude-record.md
+R14 | 2026-12-29 | open | in force | Generazione 1 e fase 1.1 | `cargo` is not on the Windows PATH; developer to add %USERPROFILE%\\.cargo\\bin -> phase 1.4 (INBOX) | .claude-state/journal/2026-12-29/142736-074r-claude-record.md
+R15 | 2026-12-29 | decision | in force | Messaggi allo sviluppatore | No progress or phase-by-phase messages; report only when asked or when all work is done; at a gate… | .claude-state/journal/2026-12-29/142736-074r-claude-record.md
