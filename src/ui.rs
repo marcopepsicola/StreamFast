@@ -261,6 +261,8 @@ pub struct StreamFastApp {
     // The title (movie or episode) that `streams` belongs to or is being loaded for;
     // always changed together with `streams`.
     versions_item_id: Option<String>,
+    // The versions list was just opened and has not been positioned on the remembered row yet.
+    versions_scroll_pending: bool,
     streams_loading: bool,
     streams_cache: HashMap<String, Vec<StreamVersion>>,
     last_versions: cache::LastVersions,
@@ -483,6 +485,7 @@ impl StreamFastApp {
             selected_item_id: None,
             streams: Vec::new(),
             versions_item_id: None,
+            versions_scroll_pending: true,
             streams_loading: false,
             streams_cache: HashMap::new(),
             last_versions: if mode == AppMode::Normal {
@@ -1111,13 +1114,18 @@ impl StreamFastApp {
             self.streams_loading = false;
             self.status_text = format!("{} versioni", cached.len());
             self.pending_auto_play_item_id = None;
-            if self.auto_play_first_stream {
-                if let Some(first) = cached.first().cloned() {
-                    self.streams = cached;
-                    self.versions_item_id = Some(item_id.to_string());
-                    self.open_and_play(&first, Some(0));
-                    return;
-                }
+            // from_resume is false until "Continua a guardare" is wired.
+            if let Some(idx) = start_index(
+                &cached,
+                self.last_version_for(item_id),
+                self.auto_play_first_stream,
+                false,
+            ) {
+                let chosen = cached[idx].clone();
+                self.streams = cached;
+                self.versions_item_id = Some(item_id.to_string());
+                self.open_and_play(&chosen, Some(idx));
+                return;
             }
             self.streams = cached;
             self.versions_item_id = Some(item_id.to_string());
@@ -1222,6 +1230,11 @@ impl StreamFastApp {
         if self.mode == AppMode::Normal {
             cache::save_last_versions(&self.last_versions);
         }
+    }
+
+    fn last_version_for(&self, item_id: &str) -> Option<&LastVersion> {
+        let profile_id = self.active_profile_id.as_deref()?;
+        self.last_versions.get(profile_id)?.get(item_id)
     }
 
     fn try_apply_default_tracks(&mut self) {
@@ -1506,10 +1519,16 @@ impl StreamFastApp {
                             if is_auto_play {
                                 self.pending_auto_play_item_id = None;
                                 self.status_text = format!("{} versioni", streams.len());
-                                if let Some(first) = streams.first().cloned() {
+                                if let Some(idx) = start_index(
+                                    &streams,
+                                    self.last_version_for(&item_id),
+                                    true,
+                                    false,
+                                ) {
+                                    let chosen = streams[idx].clone();
                                     self.streams = streams;
                                     self.versions_item_id = Some(item_id.clone());
-                                    self.open_and_play(&first, Some(0));
+                                    self.open_and_play(&chosen, Some(idx));
                                 } else {
                                     self.streams = streams;
                                     self.versions_item_id = Some(item_id.clone());
@@ -3980,8 +3999,15 @@ impl StreamFastApp {
 
     fn render_versions_modal(&mut self, ctx: &egui::Context) {
         if !self.show_versions_modal {
+            self.versions_scroll_pending = true;
             return;
         }
+        let last_idx: Option<usize> = match self.versions_item_id.as_deref() {
+            Some(item_id) => self
+                .last_version_for(item_id)
+                .and_then(|last| find_last_version(&self.streams, last)),
+            None => None,
+        };
         let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut chosen: Option<(usize, StreamVersion)> = None;
         let mut do_refresh = false;
@@ -4124,6 +4150,8 @@ impl StreamFastApp {
                                         .show(ui, |ui| {
                                             ui.set_min_height(scroll_h);
                                             let row_w = ui.available_width();
+                                            let scroll_pending = self.versions_scroll_pending;
+                                            let scroll_target = last_idx.unwrap_or(0);
                                             for (idx, stream) in self.streams.iter().enumerate() {
                                                 let combined =
                                                     format!("{} {}", stream.name, stream.title);
@@ -4134,6 +4162,8 @@ impl StreamFastApp {
                                                 }
                                                 let active = self.active_stream_idx == Some(idx)
                                                     && self.view == View::Player;
+                                                let is_last = last_idx == Some(idx);
+                                                let highlighted = active || is_last;
                                                 let lines: Vec<String> = stream
                                                     .title
                                                     .lines()
@@ -4150,14 +4180,14 @@ impl StreamFastApp {
                                                     lines.get(1).cloned().unwrap_or_default();
 
                                                 let mut prepared = egui::Frame::none()
-                                                    .fill(if active {
+                                                    .fill(if highlighted {
                                                         BG_CARD_HOVER
                                                     } else {
                                                         BG_CARD
                                                     })
                                                     .stroke(Stroke::new(
                                                         1.0_f32,
-                                                        if active {
+                                                        if highlighted {
                                                             Color32::WHITE
                                                         } else {
                                                             BORDER_SUBTLE
@@ -4215,6 +4245,13 @@ impl StreamFastApp {
                                                             ui.horizontal_wrapped(|ui| {
                                                                 ui.spacing_mut().item_spacing =
                                                                     Vec2::new(6.0, 6.0);
+                                                                if is_last {
+                                                                    badge(
+                                                                        ui,
+                                                                        "Ultima versione",
+                                                                        ACCENT_RED,
+                                                                    );
+                                                                }
                                                                 draw_aiostreams_badges_with_pref(
                                                                     ui,
                                                                     stream,
@@ -4252,12 +4289,22 @@ impl StreamFastApp {
                                                 );
                                                 let copy_hovered = copy_resp.hovered();
                                                 let hovered = resp.hovered() && !copy_hovered;
-                                                if hovered || active {
+                                                if hovered || highlighted {
                                                     prepared.frame.fill = BG_CARD_HOVER;
                                                     prepared.frame.stroke =
                                                         Stroke::new(1.0_f32, Color32::WHITE);
                                                 }
                                                 prepared.end(ui);
+                                                if scroll_pending
+                                                    && !ui.is_sizing_pass()
+                                                    && idx == scroll_target
+                                                {
+                                                    ui.scroll_to_rect_animation(
+                                                        card_rect,
+                                                        Some(Align::Center),
+                                                        egui::style::ScrollAnimation::none(),
+                                                    );
+                                                }
 
                                                 // Paint Play icon box and Copia button after frame background.
                                                 ui.painter().rect_filled(
@@ -4314,6 +4361,9 @@ impl StreamFastApp {
                                                 {
                                                     chosen = Some((idx, stream.clone()));
                                                 }
+                                            }
+                                            if scroll_pending && !ui.is_sizing_pass() {
+                                                self.versions_scroll_pending = false;
                                             }
                                         });
                                 },
@@ -5593,31 +5643,45 @@ fn title_font_family(ctx: &egui::Context) -> egui::FontFamily {
     }
 }
 
-fn pick_last_or_first(
-    streams: &[StreamVersion],
-    key: Option<&str>,
-) -> Option<(usize, StreamVersion)> {
-    let first = streams.first()?.clone();
-    if let Some(k) = key {
-        if let Some((i, s)) = streams
+fn find_last_version(streams: &[StreamVersion], last: &LastVersion) -> Option<usize> {
+    if let Some(vid) = last.version_id.as_deref() {
+        if let Some(i) = streams
             .iter()
-            .enumerate()
-            .find(|(_, s)| s.version_id.as_deref() == Some(k))
+            .position(|s| s.version_id.as_deref() == Some(vid))
         {
-            return Some((i, s.clone()));
-        }
-        let kl = k.to_lowercase();
-        if let Some((i, s)) = streams.iter().enumerate().find(|(_, s)| {
-            s.release
-                .as_deref()
-                .map(|r| r.to_lowercase())
-                .as_deref()
-                == Some(kl.as_str())
-        }) {
-            return Some((i, s.clone()));
+            return Some(i);
         }
     }
-    Some((0, first))
+    let rel = last.release.as_deref()?;
+    let rel_lower = rel.to_lowercase();
+    streams.iter().position(|s| {
+        s.release
+            .as_deref()
+            .map(|r| r.to_lowercase())
+            .as_deref()
+            == Some(rel_lower.as_str())
+    })
+}
+
+fn start_index(
+    streams: &[StreamVersion],
+    last: Option<&LastVersion>,
+    auto_play_first: bool,
+    from_resume: bool,
+) -> Option<usize> {
+    if let Some(last) = last {
+        let idx = find_last_version(streams, last)?;
+        return if auto_play_first || from_resume {
+            Some(idx)
+        } else {
+            None
+        };
+    }
+    if auto_play_first && !streams.is_empty() {
+        Some(0)
+    } else {
+        None
+    }
 }
 
 fn select_similar_movies(
@@ -6526,6 +6590,7 @@ mod tests {
             selected_item_id: None,
             streams: Vec::new(),
             versions_item_id: None,
+            versions_scroll_pending: true,
             streams_loading: false,
             streams_cache: HashMap::new(),
             last_versions: cache::LastVersions::new(),
@@ -8010,5 +8075,474 @@ mod tests {
         );
         assert!(app.last_versions.is_empty());
         assert_eq!(app.mode, AppMode::MockDemo);
+    }
+
+    #[derive(Clone, Copy)]
+    enum ListArrivalPath {
+        Cache,
+        Arrival,
+    }
+
+    fn make_versions(count: usize) -> Vec<StreamVersion> {
+        (1..=count)
+            .map(|i| {
+                let mut s = sample_stream("Jellyfin", &format!("Versione {i}"));
+                s.version_id = Some(format!("v{i}"));
+                s.release = Some(format!("r{i}"));
+                s
+            })
+            .collect()
+    }
+
+    fn painted_text_with_clips(output: &egui::FullOutput, wanted: &str) -> Vec<(Rect, Rect)> {
+        fn walk(shape: &egui::epaint::Shape, wanted: &str, out: &mut Vec<Rect>) {
+            match shape {
+                egui::epaint::Shape::Text(t) => {
+                    if t.galley.job.text == wanted {
+                        out.push(Rect::from_min_size(t.pos, t.galley.size()));
+                    }
+                }
+                egui::epaint::Shape::Vec(v) => {
+                    for inner in v {
+                        walk(inner, wanted, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut pairs = Vec::new();
+        for cs in &output.shapes {
+            let mut rects = Vec::new();
+            walk(&cs.shape, wanted, &mut rects);
+            for r in rects {
+                pairs.push((r, cs.clip_rect));
+            }
+        }
+        pairs
+    }
+
+    fn rect_inside_clip(rect: Rect, clip: Rect) -> bool {
+        rect.min.x >= clip.min.x - 0.5
+            && rect.min.y >= clip.min.y - 0.5
+            && rect.max.x <= clip.max.x + 0.5
+            && rect.max.y <= clip.max.y + 0.5
+    }
+
+    fn open_list_through_app(
+        path: ListArrivalPath,
+        auto_play: bool,
+        last: Option<LastVersion>,
+    ) -> (StreamFastApp, MockLog) {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log.clone(), status, nf)));
+        app.active_profile_id = Some("p1".into());
+        app.auto_play_first_stream = auto_play;
+        if let Some(last) = last {
+            app.last_versions
+                .entry("p1".into())
+                .or_default()
+                .insert("m1".into(), last);
+        }
+        let versions = make_versions(3);
+        let ctx = egui::Context::default();
+        match path {
+            ListArrivalPath::Cache => {
+                app.streams_cache.insert("m1".into(), versions);
+                app.load_streams("movie", "m1", "Film", "2024", &ctx);
+            }
+            ListArrivalPath::Arrival => {
+                app.client = Some(Arc::new(AioStreamsClient::new(app.current_config())));
+                app.streams_fetching_id = Some("m1".into());
+                app.load_streams("movie", "m1", "Film", "2024", &ctx);
+                app.tx
+                    .send(WorkerMsg::StreamsLoaded {
+                        gen: app.generation,
+                        item_id: "m1".into(),
+                        res: Ok(versions),
+                    })
+                    .unwrap();
+                app.process_messages(&ctx);
+            }
+        }
+        (app, log)
+    }
+
+    #[test]
+    fn test_find_last_version_prefers_version_id_over_earlier_release() {
+        let mut earlier = sample_stream("Jellyfin", "A");
+        earlier.version_id = Some("other".into());
+        earlier.release = Some("Release.One".into());
+        let mut later = sample_stream("Torrentio", "B");
+        later.version_id = Some("wanted".into());
+        later.release = Some("Release.Two".into());
+        let streams = vec![earlier, later];
+        let last = LastVersion {
+            version_id: Some("wanted".into()),
+            release: Some("Release.One".into()),
+        };
+        assert_eq!(find_last_version(&streams, &last), Some(1));
+
+        // The version id changed but the release matches ignoring case.
+        let mut changed = sample_stream("Torrentio", "B");
+        changed.version_id = Some("new-id".into());
+        changed.release = Some("Release.One".into());
+        let streams = vec![changed];
+        let last = LastVersion {
+            version_id: Some("old-id".into()),
+            release: Some("release.one".into()),
+        };
+        assert_eq!(find_last_version(&streams, &last), Some(0));
+
+        let last = LastVersion {
+            version_id: Some("absent".into()),
+            release: Some("absent".into()),
+        };
+        assert_eq!(find_last_version(&streams, &last), None);
+
+        // Both sides None never match.
+        let bare = sample_stream("Jellyfin", "Bare");
+        assert!(bare.version_id.is_none() && bare.release.is_none());
+        let streams = vec![bare];
+        let last = LastVersion {
+            version_id: None,
+            release: None,
+        };
+        assert_eq!(find_last_version(&streams, &last), None);
+    }
+
+    #[test]
+    fn test_start_index_rule_for_each_combination() {
+        let streams = make_versions(3);
+        let remembered = LastVersion {
+            version_id: Some("v2".into()),
+            release: Some("r2".into()),
+        };
+        let missing = LastVersion {
+            version_id: Some("gone".into()),
+            release: Some("gone".into()),
+        };
+        let empty: Vec<StreamVersion> = Vec::new();
+
+        for auto in [false, true] {
+            for resume in [false, true] {
+                // Remembered and still in the list.
+                let expected = if auto || resume { Some(1) } else { None };
+                assert_eq!(
+                    start_index(&streams, Some(&remembered), auto, resume),
+                    expected,
+                    "remembered present auto={auto} resume={resume}"
+                );
+                // Remembered but gone from the list.
+                assert_eq!(
+                    start_index(&streams, Some(&missing), auto, resume),
+                    None,
+                    "remembered gone auto={auto} resume={resume}"
+                );
+                // Nothing remembered.
+                let expected = if auto { Some(0) } else { None };
+                assert_eq!(
+                    start_index(&streams, None, auto, resume),
+                    expected,
+                    "nothing remembered auto={auto} resume={resume}"
+                );
+                // Empty list.
+                assert_eq!(
+                    start_index(&empty, None, auto, resume),
+                    None,
+                    "empty auto={auto} resume={resume}"
+                );
+                assert_eq!(
+                    start_index(&empty, Some(&remembered), auto, resume),
+                    None,
+                    "empty remembered auto={auto} resume={resume}"
+                );
+            }
+        }
+    }
+
+    fn assert_last_version_rule_through_app(path: ListArrivalPath) {
+        let remembered = LastVersion {
+            version_id: Some("v2".into()),
+            release: Some("r2".into()),
+        };
+        let ctx = egui::Context::default();
+        let size = Vec2::new(1000.0, 700.0);
+
+        // Remembered and present, auto-play on: that version starts, list closed.
+        let (app, log) = open_list_through_app(path, true, Some(remembered.clone()));
+        assert_eq!(app.active_stream_idx, Some(1));
+        assert!(!app.show_versions_modal);
+        assert!(log.call_order.lock().unwrap().iter().any(|c| *c == "open"));
+
+        // Remembered and present, auto-play off: nothing starts, list open, label on its row.
+        let (mut app, log) = open_list_through_app(path, false, Some(remembered));
+        assert!(app.active_stream_idx.is_none());
+        assert!(app.show_versions_modal);
+        assert!(log.call_order.lock().unwrap().iter().all(|c| *c != "open"));
+        let out = run_settled_frame(&ctx, size, |ctx| app.render_versions_modal(ctx));
+        let badges = painted_text_with_clips(&out, "Ultima versione");
+        assert_eq!(badges.len(), 1, "exactly one Ultima versione label");
+        let badge = badges[0].0;
+        let head1 = painted_text_with_clips(&out, "Versione 1")[0].0;
+        let head2 = painted_text_with_clips(&out, "Versione 2")[0].0;
+        let head3 = painted_text_with_clips(&out, "Versione 3")[0].0;
+        assert!((badge.left() - head2.left()).abs() < 16.0);
+        assert!(badge.top() > head1.bottom());
+        assert!(badge.top() > head2.top() && badge.bottom() < head3.top());
+
+        // Remembered but gone, auto-play on: nothing starts, list open, no label.
+        let gone = LastVersion {
+            version_id: Some("missing".into()),
+            release: Some("missing".into()),
+        };
+        let (mut app, log) = open_list_through_app(path, true, Some(gone));
+        assert!(app.active_stream_idx.is_none());
+        assert!(app.show_versions_modal);
+        assert!(log.call_order.lock().unwrap().iter().all(|c| *c != "open"));
+        let out = run_settled_frame(&ctx, size, |ctx| app.render_versions_modal(ctx));
+        assert!(painted_text_with_clips(&out, "Ultima versione").is_empty());
+
+        // Nothing remembered, auto-play on: the first starts.
+        let (app, log) = open_list_through_app(path, true, None);
+        assert_eq!(app.active_stream_idx, Some(0));
+        assert!(!app.show_versions_modal);
+        assert!(log.call_order.lock().unwrap().iter().any(|c| *c == "open"));
+
+        // Nothing remembered, auto-play off: nothing starts, list open, no label.
+        let (mut app, log) = open_list_through_app(path, false, None);
+        assert!(app.active_stream_idx.is_none());
+        assert!(app.show_versions_modal);
+        assert!(log.call_order.lock().unwrap().iter().all(|c| *c != "open"));
+        let out = run_settled_frame(&ctx, size, |ctx| app.render_versions_modal(ctx));
+        assert!(painted_text_with_clips(&out, "Ultima versione").is_empty());
+    }
+
+    #[test]
+    fn test_cached_list_follows_last_version_rule() {
+        assert_last_version_rule_through_app(ListArrivalPath::Cache);
+    }
+
+    #[test]
+    fn test_arriving_list_follows_last_version_rule() {
+        assert_last_version_rule_through_app(ListArrivalPath::Arrival);
+    }
+
+    #[test]
+    fn test_last_version_of_another_profile_or_title_is_not_used() {
+        let ctx = egui::Context::default();
+        let size = Vec2::new(1000.0, 700.0);
+        let remembered_v3 = LastVersion {
+            version_id: Some("v3".into()),
+            release: Some("r3".into()),
+        };
+
+        // Another profile's memory for this title, and another title's memory for this
+        // profile, are both ignored.
+        for (profile, setting_profile) in [(Some("p1"), Some("p1")), (None, Some("p1"))] {
+            let log = MockLog::default();
+            let status = Arc::new(Mutex::new(PlayerStatus::default()));
+            let nf = Arc::new(Mutex::new(None));
+            let mut app = make_test_app(Box::new(MockPlayer::new(log.clone(), status, nf)));
+            app.active_profile_id = setting_profile.map(str::to_string);
+            app.auto_play_first_stream = true;
+            app.last_versions
+                .entry("p2".into())
+                .or_default()
+                .insert("m1".into(), remembered_v3.clone());
+            app.last_versions
+                .entry("p1".into())
+                .or_default()
+                .insert("m2".into(), remembered_v3.clone());
+            app.streams_cache.insert("m1".into(), make_versions(3));
+            app.load_streams("movie", "m1", "Film", "2024", &ctx);
+            assert_eq!(
+                app.active_stream_idx,
+                Some(0),
+                "profile {profile:?} must not use another profile's or title's memory"
+            );
+            assert!(log.call_order.lock().unwrap().iter().any(|c| *c == "open"));
+
+            // With auto-play off the list opens and shows no label.
+            let log = MockLog::default();
+            let status = Arc::new(Mutex::new(PlayerStatus::default()));
+            let nf = Arc::new(Mutex::new(None));
+            let mut app = make_test_app(Box::new(MockPlayer::new(log.clone(), status, nf)));
+            app.active_profile_id = setting_profile.map(str::to_string);
+            app.auto_play_first_stream = false;
+            app.last_versions
+                .entry("p2".into())
+                .or_default()
+                .insert("m1".into(), remembered_v3.clone());
+            app.last_versions
+                .entry("p1".into())
+                .or_default()
+                .insert("m2".into(), remembered_v3.clone());
+            app.streams_cache.insert("m1".into(), make_versions(3));
+            app.load_streams("movie", "m1", "Film", "2024", &ctx);
+            assert!(app.show_versions_modal);
+            assert!(log.call_order.lock().unwrap().iter().all(|c| *c != "open"));
+            let out = run_settled_frame(&ctx, size, |ctx| app.render_versions_modal(ctx));
+            assert!(painted_text_with_clips(&out, "Ultima versione").is_empty());
+        }
+    }
+
+    #[test]
+    fn test_versions_list_opens_at_last_version_and_keeps_user_scroll() {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        app.active_profile_id = Some("p1".into());
+        app.auto_play_first_stream = false;
+        app.last_versions.entry("p1".into()).or_default().insert(
+            "m1".into(),
+            LastVersion {
+                version_id: Some("v30".into()),
+                release: Some("r30".into()),
+            },
+        );
+        app.streams_cache.insert("m1".into(), make_versions(30));
+        let ctx = egui::Context::default();
+        let size = Vec2::new(1000.0, 700.0);
+
+        // Closed for one frame, then opened.
+        let _ = run_frame(&ctx, size, vec![], |ctx| app.render_versions_modal(ctx));
+        assert!(app.versions_scroll_pending);
+        app.load_streams("movie", "m1", "Film", "2024", &ctx);
+        assert!(app.show_versions_modal);
+        let out = run_settled_frame(&ctx, size, |ctx| app.render_versions_modal(ctx));
+        assert!(!app.versions_scroll_pending);
+
+        let badges = painted_text_with_clips(&out, "Ultima versione");
+        assert_eq!(badges.len(), 1, "exactly one Ultima versione label");
+        let (badge, badge_clip) = badges[0];
+        assert!(rect_inside_clip(badge, badge_clip));
+        let headline30 = painted_text_with_clips(&out, "Versione 30");
+        assert_eq!(headline30.len(), 1);
+        let (h30, h30_clip) = headline30[0];
+        assert!(rect_inside_clip(h30, h30_clip));
+        assert!((badge.left() - h30.left()).abs() < 16.0);
+        assert!(badge.top() > h30.top() && badge.top() < h30.bottom() + 80.0);
+
+        // The user scrolls up with the wheel; the list stays where it was left.
+        let list_point = Pos2::new(500.0, 350.0);
+        let _ = run_frame(
+            &ctx,
+            size,
+            vec![egui::Event::PointerMoved(list_point)],
+            |ctx| app.render_versions_modal(ctx),
+        );
+        let _ = run_frame(
+            &ctx,
+            size,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, 5000.0),
+                modifiers: egui::Modifiers::NONE,
+            }],
+            |ctx| app.render_versions_modal(ctx),
+        );
+        let out = run_settled_frame(&ctx, size, |ctx| app.render_versions_modal(ctx));
+        let row0 = painted_text_with_clips(&out, "Versione 1");
+        assert_eq!(row0.len(), 1);
+        assert!(
+            rect_inside_clip(row0[0].0, row0[0].1),
+            "row 0 headline must be visible after scrolling up"
+        );
+        let out = run_settled_frame(&ctx, size, |ctx| app.render_versions_modal(ctx));
+        let row0 = painted_text_with_clips(&out, "Versione 1");
+        assert_eq!(row0.len(), 1);
+        assert!(
+            rect_inside_clip(row0[0].0, row0[0].1),
+            "list must not jump back to the remembered row"
+        );
+
+        // A second title with nothing remembered opens at its first row even though
+        // the previous list was scrolled to the bottom.
+        let _ = run_frame(
+            &ctx,
+            size,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            |ctx| app.render_versions_modal(ctx),
+        );
+        assert!(!app.show_versions_modal);
+        let _ = run_frame(&ctx, size, vec![], |ctx| app.render_versions_modal(ctx));
+        assert!(app.versions_scroll_pending);
+        app.streams_cache.insert("m2".into(), make_versions(30));
+        app.load_streams("movie", "m2", "Film 2", "2024", &ctx);
+        assert!(app.show_versions_modal);
+        let out = run_settled_frame(&ctx, size, |ctx| app.render_versions_modal(ctx));
+        assert!(!app.versions_scroll_pending);
+        assert!(painted_text_with_clips(&out, "Ultima versione").is_empty());
+        let row0 = painted_text_with_clips(&out, "Versione 1");
+        assert_eq!(row0.len(), 1);
+        assert!(
+            rect_inside_clip(row0[0].0, row0[0].1),
+            "second title must open at its first row"
+        );
+    }
+
+    #[test]
+    fn test_loading_versions_list_scrolls_to_remembered_row_when_list_arrives() {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        app.active_profile_id = Some("p1".into());
+        app.auto_play_first_stream = false;
+        app.last_versions.entry("p1".into()).or_default().insert(
+            "m1".into(),
+            LastVersion {
+                version_id: Some("v30".into()),
+                release: Some("r30".into()),
+            },
+        );
+        app.client = Some(Arc::new(AioStreamsClient::new(app.current_config())));
+        // Already being fetched, so load_streams returns before spawning a thread.
+        app.streams_fetching_id = Some("m1".into());
+        let ctx = egui::Context::default();
+        let size = Vec2::new(1000.0, 700.0);
+        app.load_streams("movie", "m1", "Film", "2024", &ctx);
+        assert!(app.streams_loading);
+        assert!(app.show_versions_modal);
+
+        // Let egui's Area sizing pass finish, then check a few spinner frames.
+        let _ = run_frame(&ctx, size, vec![], |ctx| app.render_versions_modal(ctx));
+        let _ = run_frame(&ctx, size, vec![], |ctx| app.render_versions_modal(ctx));
+        for _ in 0..3 {
+            let out = run_frame(&ctx, size, vec![], |ctx| app.render_versions_modal(ctx));
+            let (_, texts) = collect_output(&out);
+            assert!(
+                texts.iter().any(|t| t.text.contains("Ricerca stream")),
+                "spinner text missing: {:?}",
+                texts.iter().map(|t| t.text.clone()).collect::<Vec<_>>()
+            );
+            assert!(app.versions_scroll_pending);
+        }
+
+        app.tx
+            .send(WorkerMsg::StreamsLoaded {
+                gen: app.generation,
+                item_id: "m1".into(),
+                res: Ok(make_versions(30)),
+            })
+            .unwrap();
+        app.process_messages(&ctx);
+        assert!(!app.streams_loading);
+        assert_eq!(app.streams.len(), 30);
+
+        let out = run_settled_frame(&ctx, size, |ctx| app.render_versions_modal(ctx));
+        assert!(!app.versions_scroll_pending);
+        let badges = painted_text_with_clips(&out, "Ultima versione");
+        assert_eq!(badges.len(), 1, "label must be visible after the list arrives");
+        assert!(rect_inside_clip(badges[0].0, badges[0].1));
     }
 }
