@@ -20,6 +20,7 @@ use crate::mock_server::MockAioStreamsServer;
 use crate::page_titles::PageTitles;
 use crate::player::{create_player, MediaPlayer};
 use crate::posters::PosterShelf;
+use crate::server_reports::{Report, ReportSchedule};
 use crate::start_screen::StartScreen;
 use crate::types::{
     AioConfig, AudioCodec, CatalogItem, DynamicRange, Episode, ImageRgba, LastVersion, Manifest,
@@ -323,6 +324,9 @@ pub struct StreamFastApp {
     pending_start_secs: Option<f64>,
     watch_store: Option<WatchStore>,
     watch_tracker: Option<WatchTracker>,
+    play_reports: Option<ReportSchedule>,
+    // Result of the last report that left; true when the server accepted it.
+    report_lane: Option<Receiver<bool>>,
     // Finish signals of stop reports still in flight, awaited briefly on exit.
     stop_reports: Vec<Receiver<()>>,
     video_frames_received: usize,
@@ -585,6 +589,8 @@ impl StreamFastApp {
             pending_start_secs: None,
             watch_store,
             watch_tracker: None,
+            play_reports: None,
+            report_lane: None,
             stop_reports: Vec::new(),
             video_frames_received: 0,
             player_error: None,
@@ -1442,6 +1448,9 @@ impl StreamFastApp {
         self.selected_sub = self.default_sub_lang.clone();
         self.view = View::Player;
         self.watch_tracker = Some(WatchTracker::new(Instant::now()));
+        if !switching_version || self.play_reports.is_none() {
+            self.play_reports = Some(ReportSchedule::new());
+        }
 
         if let Err(e) = self.player.open(&stream.url) {
             self.player_error = Some(e.clone());
@@ -1956,6 +1965,7 @@ impl StreamFastApp {
             }
         }
         self.save_watch_point(&status);
+        self.send_server_report(&status, Instant::now(), ctx);
         if matches!(status.state, PlaybackState::Loading | PlaybackState::Playing) {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
@@ -1992,6 +2002,77 @@ impl StreamFastApp {
             }
             WatchStep::Nothing => {}
         }
+    }
+
+    fn send_server_report(&mut self, status: &PlayerStatus, now: Instant, ctx: &egui::Context) {
+        if let Some(rx) = self.report_lane.as_ref() {
+            match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => return,
+                Ok(ok) => {
+                    self.report_lane = None;
+                    if let Some(schedule) = self.play_reports.as_mut() {
+                        schedule.finished(ok);
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.report_lane = None;
+                    if let Some(schedule) = self.play_reports.as_mut() {
+                        schedule.finished(false);
+                    }
+                }
+            }
+        }
+        if self.active_playback_item_id.is_none()
+            || self.start_screen.is_some()
+            || self.pending_start_secs.is_some()
+        {
+            return;
+        }
+        let client = match self.client.as_ref() {
+            Some(c) if c.is_jellyfin() => Arc::clone(c),
+            _ => return,
+        };
+        let Some(item_id) = self.active_playback_item_id.clone() else {
+            return;
+        };
+        let point = self
+            .watch_tracker
+            .as_ref()
+            .map(|t| t.point(status.position_secs))
+            .unwrap_or(status.position_secs);
+        let Some(schedule) = self.play_reports.as_mut() else {
+            return;
+        };
+        let Some(report) = schedule.step(status, point, now) else {
+            return;
+        };
+        let duration = status.duration_secs;
+        let watch_target = self.watch_target();
+        let (lane_tx, lane_rx) = mpsc::channel::<bool>();
+        self.report_lane = Some(lane_rx);
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let ok = match report {
+                Report::Started { position } => client
+                    .report_playback_started(&item_id, position, duration)
+                    .is_ok(),
+                Report::Progress { position, paused } => client
+                    .report_playback_progress(&item_id, position, duration, paused)
+                    .is_ok(),
+            };
+            if ok {
+                if let Some((store, profile)) = watch_target {
+                    let position = match report {
+                        Report::Started { position } | Report::Progress { position, .. } => {
+                            position
+                        }
+                    };
+                    store.confirm_progress(&profile, &item_id, position);
+                }
+            }
+            let _ = lane_tx.send(ok);
+            ctx.request_repaint();
+        });
     }
 
     fn fail_smoke(&mut self, reason: String, ctx: &egui::Context) {
@@ -2447,6 +2528,7 @@ impl StreamFastApp {
                     store.clear();
                 }
                 self.watch_tracker = None;
+                self.play_reports = None;
                 if self.mode == AppMode::Normal {
                     config::clear_config();
                     cache::clear_profiles();
@@ -2824,6 +2906,7 @@ impl StreamFastApp {
                         store.clear();
                     }
                     self.watch_tracker = None;
+                    self.play_reports = None;
                     if self.mode == AppMode::Normal {
                         config::clear_config();
                         cache::clear_profiles();
@@ -5754,6 +5837,7 @@ impl StreamFastApp {
         let pending = self.pending_start_secs.take();
         self.pending_start_secs = None;
         let mut tracker = self.watch_tracker.take();
+        self.play_reports = None;
         let Some(item_id) = self.active_playback_item_id.take() else {
             return;
         };
@@ -5795,8 +5879,16 @@ impl StreamFastApp {
         let ctx = ctx.cloned();
         let (done_tx, done_rx) = mpsc::channel::<()>();
         self.stop_reports.push(done_rx);
+        let previous = self.report_lane.take();
+        let (lane_tx, lane_rx) = mpsc::channel::<bool>();
+        self.report_lane = Some(lane_rx);
         thread::spawn(move || {
+            // The stop waits for the open report: a shared lock would not keep the order.
+            if let Some(previous) = previous {
+                let _ = previous.recv();
+            }
             let res = client.report_playback_stopped(&item_id, position, duration);
+            let _ = lane_tx.send(res.is_ok());
             if let Some((store, profile)) = watch_target {
                 if res.is_ok() && position.is_finite() && position >= 1.0 && !finished {
                     store.confirm_stopped(&profile, &item_id, position);
@@ -7735,6 +7827,8 @@ mod tests {
             pending_start_secs: None,
             watch_store: None,
             watch_tracker: None,
+            play_reports: None,
+            report_lane: None,
             stop_reports: Vec::new(),
             video_frames_received: 0,
             player_error: None,
@@ -14101,9 +14195,20 @@ mod tests {
         );
     }
 
+    #[derive(Clone, Debug)]
+    struct SessionLogEntry {
+        route: String,
+        item_id: String,
+        ticks: u64,
+        is_paused: Option<bool>,
+    }
+
     struct MockJfPlaybackState {
         items: Vec<(String, String, String)>, // (id, name, type)
         positions: HashMap<String, u64>,      // ticks
+        sessions: Vec<SessionLogEntry>,
+        open_sessions: usize,
+        max_open_sessions: usize,
     }
 
     struct MockJfPlaybackServer {
@@ -14111,6 +14216,8 @@ mod tests {
         state: Arc<Mutex<MockJfPlaybackState>>,
         stop: Arc<std::sync::atomic::AtomicBool>,
         fail_stopped: Arc<std::sync::atomic::AtomicBool>,
+        fail_progress: Arc<std::sync::atomic::AtomicBool>,
+        hold_progress: Arc<std::sync::atomic::AtomicBool>,
         thread: Option<thread::JoinHandle<()>>,
     }
 
@@ -14164,105 +14271,181 @@ mod tests {
         ))
     }
 
+    fn handle_mock_jf_connection(
+        mut conn: std::net::TcpStream,
+        state_c: Arc<Mutex<MockJfPlaybackState>>,
+        stop_c: Arc<std::sync::atomic::AtomicBool>,
+        fail_c: Arc<std::sync::atomic::AtomicBool>,
+        fail_progress_c: Arc<std::sync::atomic::AtomicBool>,
+        hold_progress_c: Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        use std::io::Write;
+        use std::sync::atomic::Ordering;
+        let _ = conn.set_nonblocking(false);
+        let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
+        let Some((method, full_path, body)) = read_mock_jf_request(&mut conn) else {
+            return;
+        };
+        let path = full_path.split('?').next().unwrap_or(&full_path).to_string();
+        let is_playing = method == "POST" && path == "/jellyfin/Sessions/Playing";
+        let is_progress = method == "POST" && path == "/jellyfin/Sessions/Playing/Progress";
+        let is_stopped = method == "POST" && path == "/jellyfin/Sessions/Playing/Stopped";
+        let is_session = is_playing || is_progress || is_stopped;
+        let parsed: serde_json::Value = if is_session {
+            serde_json::from_str(&body).unwrap_or_default()
+        } else {
+            serde_json::Value::Null
+        };
+        let item_id = parsed
+            .get("ItemId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let ticks = parsed
+            .get("PositionTicks")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let is_paused = parsed.get("IsPaused").and_then(|v| v.as_bool());
+        if is_session {
+            let mut st = state_c.lock().unwrap();
+            st.sessions.push(SessionLogEntry {
+                route: path.clone(),
+                item_id: item_id.clone(),
+                ticks,
+                is_paused,
+            });
+            st.open_sessions += 1;
+            st.max_open_sessions = st.max_open_sessions.max(st.open_sessions);
+        }
+        let status: &str;
+        let resp_body: String;
+        if is_session {
+            if (is_playing || is_progress) && hold_progress_c.load(Ordering::Relaxed) {
+                while hold_progress_c.load(Ordering::Relaxed) && !stop_c.load(Ordering::Relaxed) {
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
+            if stop_c.load(Ordering::Relaxed) {
+                state_c.lock().unwrap().open_sessions -= 1;
+                return;
+            }
+            if is_stopped {
+                if fail_c.load(Ordering::Relaxed) {
+                    status = "500 Internal Server Error";
+                    resp_body = r#"{"error":"stopped rejected"}"#.to_string();
+                } else {
+                    if !item_id.is_empty() {
+                        state_c.lock().unwrap().positions.insert(item_id.clone(), ticks);
+                    }
+                    status = "204 No Content";
+                    resp_body = String::new();
+                }
+            } else if fail_progress_c.load(Ordering::Relaxed) {
+                status = "500 Internal Server Error";
+                resp_body = r#"{"error":"progress rejected"}"#.to_string();
+            } else {
+                if is_progress && !item_id.is_empty() {
+                    state_c.lock().unwrap().positions.insert(item_id.clone(), ticks);
+                }
+                status = "204 No Content";
+                resp_body = String::new();
+            }
+            // Count the report closed before the client can see the answer.
+            state_c.lock().unwrap().open_sessions -= 1;
+        } else if method == "POST" && path == "/jellyfin/Users/AuthenticateByName" {
+            status = "200 OK";
+            resp_body =
+                r#"{"AccessToken":"tok","User":{"Id":"u1","Name":"Marco"}}"#.to_string();
+        } else if method == "GET" && path.ends_with("/Items/Resume") {
+            let st = state_c.lock().unwrap();
+            let items: Vec<serde_json::Value> = st
+                .items
+                .iter()
+                .map(|(id, name, item_type)| {
+                    let ticks = st.positions.get(id).copied().unwrap_or(0);
+                    serde_json::json!({
+                        "Id": id,
+                        "Name": name,
+                        "Type": item_type,
+                        "ProductionYear": 2024,
+                        "UserData": {
+                            "PlaybackPositionTicks": ticks,
+                            "PlayedPercentage": if ticks > 0 { 42.5 } else { 0.0 }
+                        }
+                    })
+                })
+                .collect();
+            status = "200 OK";
+            resp_body = serde_json::json!({ "Items": items }).to_string();
+        } else if method == "POST" && path.contains("/PlaybackInfo") {
+            status = "200 OK";
+            resp_body = r#"{"MediaSources":[{"Id":"ms1","Name":"Stream 1","Path":"http://127.0.0.1/v.mp4","Container":"mp4","MediaStreams":[]}]}"#.to_string();
+        } else {
+            status = "404 Not Found";
+            resp_body = r#"{"error":"not found"}"#.to_string();
+        }
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            resp_body.len(),
+            resp_body
+        );
+        let _ = conn.write_all(response.as_bytes());
+        let _ = conn.flush();
+    }
+
     impl MockJfPlaybackServer {
         fn start(items: Vec<(String, String, String)>) -> Self {
-            use std::io::Write;
-            use std::sync::atomic::{AtomicBool, Ordering};
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            Self::from_listener(listener, items)
+        }
+
+        fn start_on(addr: std::net::SocketAddr, items: Vec<(String, String, String)>) -> Self {
+            let listener = std::net::TcpListener::bind(addr).unwrap();
+            Self::from_listener(listener, items)
+        }
+
+        fn from_listener(
+            listener: std::net::TcpListener,
+            items: Vec<(String, String, String)>,
+        ) -> Self {
+            use std::sync::atomic::{AtomicBool, Ordering};
             listener.set_nonblocking(true).unwrap();
             let addr = listener.local_addr().unwrap();
             let stop = Arc::new(AtomicBool::new(false));
             let fail_stopped = Arc::new(AtomicBool::new(false));
+            let fail_progress = Arc::new(AtomicBool::new(false));
+            let hold_progress = Arc::new(AtomicBool::new(false));
             let state = Arc::new(Mutex::new(MockJfPlaybackState {
                 items,
                 positions: HashMap::new(),
+                sessions: Vec::new(),
+                open_sessions: 0,
+                max_open_sessions: 0,
             }));
             let stop_c = Arc::clone(&stop);
             let fail_c = Arc::clone(&fail_stopped);
+            let fail_progress_c = Arc::clone(&fail_progress);
+            let hold_progress_c = Arc::clone(&hold_progress);
             let state_c = Arc::clone(&state);
             let handle = thread::spawn(move || {
                 while !stop_c.load(Ordering::Relaxed) {
                     match listener.accept() {
-                        Ok((mut conn, _)) => {
-                            let _ = conn.set_nonblocking(false);
-                            let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
-                            let Some((method, full_path, body)) =
-                                read_mock_jf_request(&mut conn)
-                            else {
-                                continue;
-                            };
-                            let path =
-                                full_path.split('?').next().unwrap_or(&full_path).to_string();
-                            let status: &str;
-                            let resp_body: String;
-                            if method == "POST"
-                                && path == "/jellyfin/Users/AuthenticateByName"
-                            {
-                                status = "200 OK";
-                                resp_body =
-                                    r#"{"AccessToken":"tok","User":{"Id":"u1","Name":"Marco"}}"#
-                                        .to_string();
-                            } else if method == "GET" && path.ends_with("/Items/Resume") {
-                                let st = state_c.lock().unwrap();
-                                let items: Vec<serde_json::Value> = st
-                                    .items
-                                    .iter()
-                                    .map(|(id, name, item_type)| {
-                                        let ticks =
-                                            st.positions.get(id).copied().unwrap_or(0);
-                                        serde_json::json!({
-                                            "Id": id,
-                                            "Name": name,
-                                            "Type": item_type,
-                                            "ProductionYear": 2024,
-                                            "UserData": {
-                                                "PlaybackPositionTicks": ticks,
-                                                "PlayedPercentage": if ticks > 0 { 42.5 } else { 0.0 }
-                                            }
-                                        })
-                                    })
-                                    .collect();
-                                status = "200 OK";
-                                resp_body = serde_json::json!({ "Items": items }).to_string();
-                            } else if method == "POST" && path.contains("/PlaybackInfo") {
-                                status = "200 OK";
-                                resp_body = r#"{"MediaSources":[{"Id":"ms1","Name":"Stream 1","Path":"http://127.0.0.1/v.mp4","Container":"mp4","MediaStreams":[]}]}"#.to_string();
-                            } else if method == "POST"
-                                && path == "/jellyfin/Sessions/Playing/Stopped"
-                            {
-                                if fail_c.load(Ordering::Relaxed) {
-                                    status = "500 Internal Server Error";
-                                    resp_body = r#"{"error":"stopped rejected"}"#.to_string();
-                                } else {
-                                    let parsed: serde_json::Value =
-                                        serde_json::from_str(&body).unwrap_or_default();
-                                    let item_id = parsed
-                                        .get("ItemId")
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or("")
-                                        .to_string();
-                                    let ticks = parsed
-                                        .get("PositionTicks")
-                                        .and_then(|v| v.as_u64())
-                                        .unwrap_or(0);
-                                    let mut st = state_c.lock().unwrap();
-                                    if !item_id.is_empty() {
-                                        st.positions.insert(item_id, ticks);
-                                    }
-                                    status = "204 No Content";
-                                    resp_body = String::new();
-                                }
-                            } else {
-                                status = "404 Not Found";
-                                resp_body = r#"{"error":"not found"}"#.to_string();
-                            }
-                            let response = format!(
-                                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                                resp_body.len(),
-                                resp_body
-                            );
-                            let _ = conn.write_all(response.as_bytes());
-                            let _ = conn.flush();
+                        Ok((conn, _)) => {
+                            let state_h = Arc::clone(&state_c);
+                            let stop_h = Arc::clone(&stop_c);
+                            let fail_h = Arc::clone(&fail_c);
+                            let fail_progress_h = Arc::clone(&fail_progress_c);
+                            let hold_h = Arc::clone(&hold_progress_c);
+                            thread::spawn(move || {
+                                handle_mock_jf_connection(
+                                    conn,
+                                    state_h,
+                                    stop_h,
+                                    fail_h,
+                                    fail_progress_h,
+                                    hold_h,
+                                );
+                            });
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                             thread::sleep(Duration::from_millis(5));
@@ -14276,12 +14459,34 @@ mod tests {
                 state,
                 stop,
                 fail_stopped,
+                fail_progress,
+                hold_progress,
                 thread: Some(handle),
             }
         }
 
         fn set_fail_stopped(&self, fail: bool) {
             self.fail_stopped.store(fail, std::sync::atomic::Ordering::Relaxed);
+        }
+
+        fn set_fail_progress(&self, fail: bool) {
+            self.fail_progress.store(fail, std::sync::atomic::Ordering::Relaxed);
+        }
+
+        fn set_hold_progress(&self, hold: bool) {
+            self.hold_progress.store(hold, std::sync::atomic::Ordering::Relaxed);
+        }
+
+        fn session_log(&self) -> Vec<SessionLogEntry> {
+            self.state.lock().unwrap().sessions.clone()
+        }
+
+        fn open_sessions(&self) -> usize {
+            self.state.lock().unwrap().open_sessions
+        }
+
+        fn max_open_sessions(&self) -> usize {
+            self.state.lock().unwrap().max_open_sessions
         }
 
         fn set_position_secs(&self, item_id: &str, secs: f64) {
@@ -14437,6 +14642,95 @@ mod tests {
         load_resume_from_server(&mut app, &ctx);
         click_card_and_wait_player(&mut app, &ctx, name);
         (app, log, status, store, ctx)
+    }
+
+    fn playing_at(position_secs: f64) -> PlayerStatus {
+        PlayerStatus {
+            state: PlaybackState::Playing,
+            position_secs,
+            duration_secs: 2000.0,
+            ..Default::default()
+        }
+    }
+
+    fn paused_at(position_secs: f64) -> PlayerStatus {
+        PlayerStatus {
+            state: PlaybackState::Paused,
+            position_secs,
+            duration_secs: 2000.0,
+            ..Default::default()
+        }
+    }
+
+    fn wait_sessions(
+        srv: &MockJfPlaybackServer,
+        count: usize,
+        timeout: Duration,
+    ) -> Vec<SessionLogEntry> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let log = srv.session_log();
+            if log.len() >= count {
+                return log;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {count} session reports, got {}",
+                log.len()
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn wait_no_new_sessions(
+        srv: &MockJfPlaybackServer,
+        count: usize,
+        duration: Duration,
+    ) {
+        let deadline = Instant::now() + duration;
+        loop {
+            assert_eq!(
+                srv.session_log().len(),
+                count,
+                "unexpected extra session report"
+            );
+            if Instant::now() >= deadline {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn wait_open_sessions(srv: &MockJfPlaybackServer, open: usize, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if srv.open_sessions() == open {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {open} open reports, got {}",
+                srv.open_sessions()
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn finish_report_lane(
+        app: &mut StreamFastApp,
+        status: &PlayerStatus,
+        now: Instant,
+        ctx: &egui::Context,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            app.send_server_report(status, now, ctx);
+            if app.report_lane.is_none() {
+                return;
+            }
+            assert!(Instant::now() < deadline, "report lane did not finish");
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     fn click_button_text_pos(
@@ -17185,5 +17479,723 @@ mod tests {
             }),
             "next catalog was not asked after the duplicate-only one"
         );
+    }
+
+    #[test]
+    fn test_reports_a_playing_started_then_progress_every_10s() {
+        let dir = watch_temp_dir("rep_a");
+        let srv = MockJfPlaybackServer::start(vec![(
+            "m_ra".into(),
+            "Film Report A".into(),
+            "Movie".into(),
+        )]);
+        let (mut app, _log, _status, _store, ctx) =
+            start_jf_playback_with_watch(&srv, &dir, "Film Report A");
+        app.start_screen = None;
+        let base = Instant::now();
+        let st = playing_at(10.0);
+        app.send_server_report(&st, base, &ctx);
+        let reqs = wait_sessions(&srv, 1, Duration::from_secs(5));
+        assert_eq!(reqs[0].route, "/jellyfin/Sessions/Playing");
+        assert_eq!(reqs[0].item_id, "m_ra");
+        assert_eq!(reqs[0].ticks, 100_000_000);
+        assert_eq!(reqs[0].is_paused, Some(false));
+        finish_report_lane(&mut app, &st, base, &ctx);
+
+        let st9 = playing_at(19.0);
+        app.send_server_report(&st9, base + Duration::from_secs(9), &ctx);
+        assert!(app.report_lane.is_none(), "nothing sent at +9 s");
+        assert_eq!(srv.session_log().len(), 1);
+
+        let st10 = playing_at(20.0);
+        app.send_server_report(&st10, base + Duration::from_secs(10), &ctx);
+        let reqs = wait_sessions(&srv, 2, Duration::from_secs(5));
+        assert_eq!(reqs[1].route, "/jellyfin/Sessions/Playing/Progress");
+        assert_eq!(reqs[1].ticks, 200_000_000);
+        assert_eq!(reqs[1].is_paused, Some(false));
+        finish_report_lane(&mut app, &st10, base + Duration::from_secs(10), &ctx);
+
+        let st19 = playing_at(29.0);
+        app.send_server_report(&st19, base + Duration::from_secs(19), &ctx);
+        assert!(app.report_lane.is_none(), "nothing sent at +19 s");
+        assert_eq!(srv.session_log().len(), 2);
+
+        let st20 = playing_at(30.0);
+        app.send_server_report(&st20, base + Duration::from_secs(20), &ctx);
+        let reqs = wait_sessions(&srv, 3, Duration::from_secs(5));
+        assert_eq!(reqs[2].route, "/jellyfin/Sessions/Playing/Progress");
+        assert_eq!(reqs[2].ticks, 300_000_000);
+        finish_report_lane(&mut app, &st20, base + Duration::from_secs(20), &ctx);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Through poll_player: one call sends Playing.
+        let dir2 = watch_temp_dir("rep_a_poll");
+        let srv2 = MockJfPlaybackServer::start(vec![(
+            "m_ra2".into(),
+            "Film Report Poll".into(),
+            "Movie".into(),
+        )]);
+        let (mut app2, _log2, status2, _store2, ctx2) =
+            start_jf_playback_with_watch(&srv2, &dir2, "Film Report Poll");
+        app2.start_screen = None;
+        *status2.lock().unwrap() = playing_at(10.0);
+        let _ = app2.poll_player(&ctx2);
+        assert!(app2.report_lane.is_some(), "poll_player launched a report");
+        let reqs = wait_sessions(&srv2, 1, Duration::from_secs(5));
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].route, "/jellyfin/Sessions/Playing");
+        assert_eq!(reqs[0].ticks, 100_000_000);
+        wait_no_new_sessions(&srv2, 1, Duration::from_millis(50));
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn test_reports_b_pause_and_resume() {
+        let dir = watch_temp_dir("rep_b");
+        let srv = MockJfPlaybackServer::start(vec![(
+            "m_rb".into(),
+            "Film Report B".into(),
+            "Movie".into(),
+        )]);
+        let (mut app, _log, _status, _store, ctx) =
+            start_jf_playback_with_watch(&srv, &dir, "Film Report B");
+        app.start_screen = None;
+        let base = Instant::now();
+        let st = playing_at(10.0);
+        app.send_server_report(&st, base, &ctx);
+        wait_sessions(&srv, 1, Duration::from_secs(5));
+        finish_report_lane(&mut app, &st, base, &ctx);
+
+        let pause_t = base + Duration::from_secs(1);
+        let paused = paused_at(15.0);
+        app.send_server_report(&paused, pause_t, &ctx);
+        let reqs = wait_sessions(&srv, 2, Duration::from_secs(5));
+        assert_eq!(reqs[1].route, "/jellyfin/Sessions/Playing/Progress");
+        assert_eq!(reqs[1].ticks, 150_000_000);
+        assert_eq!(reqs[1].is_paused, Some(true));
+        finish_report_lane(&mut app, &paused, pause_t, &ctx);
+
+        let paused60 = paused_at(15.0);
+        app.send_server_report(&paused60, base + Duration::from_secs(60), &ctx);
+        assert!(app.report_lane.is_none(), "nothing sent while paused");
+        assert_eq!(srv.session_log().len(), 2);
+
+        let resume_t = base + Duration::from_secs(61);
+        let playing = playing_at(15.0);
+        app.send_server_report(&playing, resume_t, &ctx);
+        let reqs = wait_sessions(&srv, 3, Duration::from_secs(5));
+        assert_eq!(reqs[2].route, "/jellyfin/Sessions/Playing/Progress");
+        assert_eq!(reqs[2].ticks, 150_000_000);
+        assert_eq!(reqs[2].is_paused, Some(false));
+        finish_report_lane(&mut app, &playing, resume_t, &ctx);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_reports_c_held_server_one_request_and_no_burst() {
+        let dir = watch_temp_dir("rep_c");
+        let srv = MockJfPlaybackServer::start(vec![(
+            "m_rc".into(),
+            "Film Report C".into(),
+            "Movie".into(),
+        )]);
+        let (mut app, _log, status, _store, ctx) =
+            start_jf_playback_with_watch(&srv, &dir, "Film Report C");
+        app.start_screen = None;
+        let base = Instant::now();
+        srv.set_hold_progress(true);
+        let st = playing_at(10.0);
+        app.send_server_report(&st, base, &ctx);
+        wait_sessions(&srv, 1, Duration::from_secs(5));
+        wait_open_sessions(&srv, 1, Duration::from_secs(5));
+
+        let error_before = app.player_error.clone();
+        let notice_before = app.notice.clone();
+        let status_text_before = app.status_text.clone();
+        for secs in 1..=300u64 {
+            let st = if (30..60).contains(&secs) {
+                paused_at(40.0)
+            } else if secs < 30 {
+                playing_at(10.0 + secs as f64)
+            } else {
+                playing_at(40.0 + (secs - 60) as f64)
+            };
+            app.send_server_report(&st, base + Duration::from_secs(secs), &ctx);
+            assert!(app.report_lane.is_some(), "lane still open at {secs} s");
+            assert_eq!(srv.session_log().len(), 1, "one request in the log");
+        }
+        assert_eq!(srv.max_open_sessions(), 1);
+        assert_eq!(srv.open_sessions(), 1);
+        assert_eq!(status.lock().unwrap().state, PlaybackState::Playing);
+        assert_eq!(app.view, View::Player);
+        assert_eq!(app.player_error, error_before);
+        assert_eq!(app.notice, notice_before);
+        assert_eq!(app.status_text, status_text_before);
+
+        srv.set_hold_progress(false);
+        let next_t = base + Duration::from_secs(301);
+        let next_status = playing_at(281.0);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            app.send_server_report(&next_status, next_t, &ctx);
+            if srv.session_log().len() >= 2 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "released report did not continue");
+            thread::sleep(Duration::from_millis(10));
+        }
+        let reqs = wait_sessions(&srv, 2, Duration::from_secs(5));
+        assert_eq!(reqs.len(), 2, "exactly one new report after release");
+        assert_eq!(reqs[1].route, "/jellyfin/Sessions/Playing/Progress");
+        assert_eq!(reqs[1].ticks, 2_810_000_000);
+        assert_eq!(reqs[1].is_paused, Some(false));
+        assert_eq!(srv.max_open_sessions(), 1);
+        wait_no_new_sessions(&srv, 2, Duration::from_millis(80));
+        assert_eq!(app.player_error, error_before);
+        assert_eq!(app.notice, notice_before);
+        assert_eq!(app.status_text, status_text_before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_reports_d_escape_and_on_exit_wait_for_held_progress() {
+        // Escape while a Progress is held.
+        let dir = watch_temp_dir("rep_d_escape");
+        let srv = MockJfPlaybackServer::start(vec![(
+            "m_rd".into(),
+            "Film Report D".into(),
+            "Movie".into(),
+        )]);
+        let (mut app, _log, _status, _store, ctx) =
+            start_jf_playback_with_watch(&srv, &dir, "Film Report D");
+        app.start_screen = None;
+        let base = Instant::now();
+        let st0 = playing_at(10.0);
+        app.send_server_report(&st0, base, &ctx);
+        wait_sessions(&srv, 1, Duration::from_secs(5));
+        finish_report_lane(&mut app, &st0, base, &ctx);
+
+        srv.set_hold_progress(true);
+        let st10 = playing_at(20.0);
+        app.send_server_report(&st10, base + Duration::from_secs(10), &ctx);
+        wait_sessions(&srv, 2, Duration::from_secs(5));
+        wait_open_sessions(&srv, 1, Duration::from_secs(5));
+
+        let closing = playing_at(25.0);
+        press_escape_in_player(&mut app, &ctx, &closing);
+        assert_eq!(app.view, View::Browse);
+        wait_no_new_sessions(&srv, 2, Duration::from_millis(150));
+
+        srv.set_hold_progress(false);
+        let reqs = wait_sessions(&srv, 3, Duration::from_secs(5));
+        assert_eq!(reqs.len(), 3);
+        assert_eq!(reqs[2].route, "/jellyfin/Sessions/Playing/Stopped");
+        assert_eq!(reqs[2].ticks, 250_000_000);
+        assert_eq!(reqs[2].is_paused, None);
+        let rx = app.stop_reports.pop().expect("stop report queued");
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("stop report finished");
+        wait_no_new_sessions(&srv, 3, Duration::from_millis(50));
+        assert_eq!(srv.max_open_sessions(), 1);
+        let _ = app.poll_player(&ctx);
+        let _ = app.poll_player(&ctx);
+        assert_eq!(srv.session_log().len(), 3, "later polls add nothing");
+        assert!(app.report_lane.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // on_exit waits for the held Progress, released from another thread.
+        let dir2 = watch_temp_dir("rep_d_exit");
+        let srv2 = MockJfPlaybackServer::start(vec![(
+            "m_rd2".into(),
+            "Film Report D Exit".into(),
+            "Movie".into(),
+        )]);
+        let (mut app2, _log2, status2, _store2, ctx2) =
+            start_jf_playback_with_watch(&srv2, &dir2, "Film Report D Exit");
+        app2.start_screen = None;
+        let base2 = Instant::now();
+        let st0 = playing_at(10.0);
+        app2.send_server_report(&st0, base2, &ctx2);
+        wait_sessions(&srv2, 1, Duration::from_secs(5));
+        finish_report_lane(&mut app2, &st0, base2, &ctx2);
+
+        srv2.set_hold_progress(true);
+        let st10 = playing_at(20.0);
+        app2.send_server_report(&st10, base2 + Duration::from_secs(10), &ctx2);
+        wait_sessions(&srv2, 2, Duration::from_secs(5));
+        wait_open_sessions(&srv2, 1, Duration::from_secs(5));
+        *status2.lock().unwrap() = playing_at(25.0);
+        let hold = Arc::clone(&srv2.hold_progress);
+        let releaser = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
+            hold.store(false, std::sync::atomic::Ordering::Relaxed);
+        });
+        <StreamFastApp as eframe::App>::on_exit(&mut app2, None);
+        releaser.join().unwrap();
+        let reqs = srv2.session_log();
+        assert_eq!(reqs.len(), 3);
+        assert_eq!(reqs[2].route, "/jellyfin/Sessions/Playing/Stopped");
+        assert_eq!(reqs[2].ticks, 250_000_000);
+        wait_no_new_sessions(&srv2, 3, Duration::from_millis(50));
+        assert_eq!(srv2.max_open_sessions(), 1);
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn test_reports_e_reopen_waits_for_pending_stopped() {
+        let dir = watch_temp_dir("rep_e");
+        let srv = MockJfPlaybackServer::start(vec![(
+            "m_re".into(),
+            "Film Report E".into(),
+            "Movie".into(),
+        )]);
+        let (mut app, _log, _status, _store, ctx) =
+            start_jf_playback_with_watch(&srv, &dir, "Film Report E");
+        app.start_screen = None;
+        let base = Instant::now();
+        let st0 = playing_at(10.0);
+        app.send_server_report(&st0, base, &ctx);
+        wait_sessions(&srv, 1, Duration::from_secs(5));
+        finish_report_lane(&mut app, &st0, base, &ctx);
+
+        srv.set_hold_progress(true);
+        let st10 = playing_at(20.0);
+        app.send_server_report(&st10, base + Duration::from_secs(10), &ctx);
+        wait_sessions(&srv, 2, Duration::from_secs(5));
+        wait_open_sessions(&srv, 1, Duration::from_secs(5));
+
+        press_escape_in_player(&mut app, &ctx, &playing_at(25.0));
+        wait_no_new_sessions(&srv, 2, Duration::from_millis(100));
+
+        click_card_and_wait_player(&mut app, &ctx, "Film Report E");
+        app.start_screen = None;
+        app.pending_start_secs = None;
+        assert_eq!(app.active_playback_item_id.as_deref(), Some("m_re"));
+        assert!(app.play_reports.is_some());
+        let st30 = playing_at(30.0);
+        app.send_server_report(&st30, base + Duration::from_secs(11), &ctx);
+        assert!(app.report_lane.is_some(), "Playing waits behind Stopped");
+        assert_eq!(srv.session_log().len(), 2, "no Playing while Stopped waits");
+
+        srv.set_hold_progress(false);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            app.send_server_report(&st30, base + Duration::from_secs(11), &ctx);
+            if srv.session_log().len() >= 4 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Stopped and the next Playing did not leave"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        let reqs = wait_sessions(&srv, 4, Duration::from_secs(5));
+        assert_eq!(
+            reqs.iter()
+                .map(|e| e.route.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "/jellyfin/Sessions/Playing",
+                "/jellyfin/Sessions/Playing/Progress",
+                "/jellyfin/Sessions/Playing/Stopped",
+                "/jellyfin/Sessions/Playing",
+            ]
+        );
+        assert_eq!(reqs[2].ticks, 250_000_000);
+        assert_eq!(reqs[3].ticks, 300_000_000);
+        assert_eq!(reqs[3].item_id, "m_re");
+        assert_eq!(srv.max_open_sessions(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_reports_f_refused_and_server_off_retry_every_10s() {
+        // 500 on the two report routes.
+        let dir = watch_temp_dir("rep_f_refused");
+        let srv = MockJfPlaybackServer::start(vec![(
+            "m_rf".into(),
+            "Film Report F".into(),
+            "Movie".into(),
+        )]);
+        let (mut app, _log, status, _store, ctx) =
+            start_jf_playback_with_watch(&srv, &dir, "Film Report F");
+        app.start_screen = None;
+        let base = Instant::now();
+        srv.set_fail_progress(true);
+        let error_before = app.player_error.clone();
+        let notice_before = app.notice.clone();
+        let status_text_before = app.status_text.clone();
+
+        let st = playing_at(10.0);
+        app.send_server_report(&st, base, &ctx);
+        wait_sessions(&srv, 1, Duration::from_secs(5));
+        finish_report_lane(&mut app, &st, base, &ctx);
+
+        let st9 = playing_at(19.0);
+        app.send_server_report(&st9, base + Duration::from_secs(9), &ctx);
+        assert!(app.report_lane.is_none(), "refused Started retries only after 10 s");
+        assert_eq!(srv.session_log().len(), 1);
+
+        let st10 = playing_at(20.0);
+        app.send_server_report(&st10, base + Duration::from_secs(10), &ctx);
+        let reqs = wait_sessions(&srv, 2, Duration::from_secs(5));
+        assert_eq!(reqs[1].route, "/jellyfin/Sessions/Playing");
+        assert_eq!(reqs[1].ticks, 200_000_000);
+        finish_report_lane(&mut app, &st10, base + Duration::from_secs(10), &ctx);
+
+        assert_eq!(status.lock().unwrap().state, PlaybackState::Playing);
+        assert_eq!(app.view, View::Player);
+        assert_eq!(app.player_error, error_before);
+        assert_eq!(app.notice, notice_before);
+        assert_eq!(app.status_text, status_text_before);
+
+        srv.set_fail_progress(false);
+        let st19 = playing_at(29.0);
+        app.send_server_report(&st19, base + Duration::from_secs(19), &ctx);
+        assert!(app.report_lane.is_none());
+        assert_eq!(srv.session_log().len(), 2);
+
+        let st20 = playing_at(30.0);
+        app.send_server_report(&st20, base + Duration::from_secs(20), &ctx);
+        let reqs = wait_sessions(&srv, 3, Duration::from_secs(5));
+        assert_eq!(reqs[2].route, "/jellyfin/Sessions/Playing");
+        assert_eq!(reqs[2].ticks, 300_000_000);
+        finish_report_lane(&mut app, &st20, base + Duration::from_secs(20), &ctx);
+
+        let st30 = playing_at(40.0);
+        app.send_server_report(&st30, base + Duration::from_secs(30), &ctx);
+        let reqs = wait_sessions(&srv, 4, Duration::from_secs(5));
+        assert_eq!(reqs[3].route, "/jellyfin/Sessions/Playing/Progress");
+        assert_eq!(reqs[3].ticks, 400_000_000);
+        assert!(
+            reqs[..3]
+                .iter()
+                .all(|e| e.route == "/jellyfin/Sessions/Playing"),
+            "no Progress before an accepted Playing"
+        );
+        finish_report_lane(&mut app, &st30, base + Duration::from_secs(30), &ctx);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Listener closed, then a server accepts later.
+        let dir2 = watch_temp_dir("rep_f_off");
+        let srv_setup = MockJfPlaybackServer::start(vec![(
+            "m_rf2".into(),
+            "Film Report Off".into(),
+            "Movie".into(),
+        )]);
+        let (mut app2, _log2, _status2, _store2, ctx2) =
+            start_jf_playback_with_watch(&srv_setup, &dir2, "Film Report Off");
+        drop(srv_setup);
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_addr = probe.local_addr().unwrap();
+        drop(probe);
+        app2.base_url = format!("http://{closed_addr}/jellyfin");
+        app2.client = Some(Arc::new(AioStreamsClient::new(app2.current_config())));
+        assert!(app2.client.as_ref().unwrap().is_jellyfin());
+        app2.start_screen = None;
+        let base2 = Instant::now();
+        let error_before2 = app2.player_error.clone();
+        let notice_before2 = app2.notice.clone();
+        let status_text_before2 = app2.status_text.clone();
+
+        let st = playing_at(10.0);
+        app2.send_server_report(&st, base2, &ctx2);
+        assert!(app2.report_lane.is_some(), "Started attempted");
+        finish_report_lane(&mut app2, &st, base2, &ctx2);
+        assert!(app2.report_lane.is_none());
+
+        let st9 = playing_at(19.0);
+        app2.send_server_report(&st9, base2 + Duration::from_secs(9), &ctx2);
+        assert!(app2.report_lane.is_none(), "one retry per 10 s");
+        let st10 = playing_at(20.0);
+        app2.send_server_report(&st10, base2 + Duration::from_secs(10), &ctx2);
+        assert!(app2.report_lane.is_some(), "retry at +10 s");
+        finish_report_lane(&mut app2, &st10, base2 + Duration::from_secs(10), &ctx2);
+        let st19 = playing_at(29.0);
+        app2.send_server_report(&st19, base2 + Duration::from_secs(19), &ctx2);
+        assert!(app2.report_lane.is_none(), "one retry per 10 s");
+        assert_eq!(app2.player_error, error_before2);
+        assert_eq!(app2.notice, notice_before2);
+        assert_eq!(app2.status_text, status_text_before2);
+
+        let srv_late = MockJfPlaybackServer::start_on(
+            closed_addr,
+            vec![("m_rf2".into(), "Film Report Off".into(), "Movie".into())],
+        );
+        let st20 = playing_at(30.0);
+        app2.send_server_report(&st20, base2 + Duration::from_secs(20), &ctx2);
+        let reqs = wait_sessions(&srv_late, 1, Duration::from_secs(5));
+        assert_eq!(reqs[0].route, "/jellyfin/Sessions/Playing");
+        assert_eq!(reqs[0].ticks, 300_000_000);
+        finish_report_lane(&mut app2, &st20, base2 + Duration::from_secs(20), &ctx2);
+
+        let st30 = playing_at(40.0);
+        app2.send_server_report(&st30, base2 + Duration::from_secs(30), &ctx2);
+        let reqs = wait_sessions(&srv_late, 2, Duration::from_secs(5));
+        assert_eq!(reqs[0].route, "/jellyfin/Sessions/Playing");
+        assert_eq!(reqs[1].route, "/jellyfin/Sessions/Playing/Progress");
+        assert_eq!(reqs[1].ticks, 400_000_000);
+        finish_report_lane(&mut app2, &st30, base2 + Duration::from_secs(30), &ctx2);
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn test_reports_g_confirmation_updates_server_secs_only_when_accepted() {
+        let dir = watch_temp_dir("rep_g");
+        let srv = MockJfPlaybackServer::start(vec![(
+            "m_rg".into(),
+            "Film Report G".into(),
+            "Movie".into(),
+        )]);
+        let (mut app, _log, _status, store, ctx) =
+            start_jf_playback_with_watch(&srv, &dir, "Film Report G");
+        app.start_screen = None;
+        app.watch_tracker = Some(aged_tracker());
+        app.save_watch_point(&playing_at(100.0));
+        flush_watch(&store);
+        let value = watch_file(&dir).expect("watch file saved");
+        assert_eq!(value["u1"]["m_rg"]["position_secs"].as_f64(), Some(100.0));
+        assert!(value["u1"]["m_rg"]["server_secs"].is_null());
+
+        let base = Instant::now();
+        let st = playing_at(150.0);
+        app.send_server_report(&st, base, &ctx);
+        wait_sessions(&srv, 1, Duration::from_secs(5));
+        finish_report_lane(&mut app, &st, base, &ctx);
+        flush_watch(&store);
+        let value = watch_file(&dir).unwrap();
+        assert_eq!(
+            value["u1"]["m_rg"]["position_secs"].as_f64(),
+            Some(100.0),
+            "saved position left unchanged"
+        );
+        assert_eq!(value["u1"]["m_rg"]["server_secs"].as_f64(), Some(150.0));
+
+        let st10 = playing_at(160.0);
+        app.send_server_report(&st10, base + Duration::from_secs(10), &ctx);
+        wait_sessions(&srv, 2, Duration::from_secs(5));
+        finish_report_lane(&mut app, &st10, base + Duration::from_secs(10), &ctx);
+        flush_watch(&store);
+        let value = watch_file(&dir).unwrap();
+        assert_eq!(value["u1"]["m_rg"]["position_secs"].as_f64(), Some(100.0));
+        assert_eq!(value["u1"]["m_rg"]["server_secs"].as_f64(), Some(160.0));
+
+        srv.set_fail_progress(true);
+        let st20 = playing_at(170.0);
+        app.send_server_report(&st20, base + Duration::from_secs(20), &ctx);
+        wait_sessions(&srv, 3, Duration::from_secs(5));
+        finish_report_lane(&mut app, &st20, base + Duration::from_secs(20), &ctx);
+        flush_watch(&store);
+        let value = watch_file(&dir).unwrap();
+        assert_eq!(value["u1"]["m_rg"]["position_secs"].as_f64(), Some(100.0));
+        assert_eq!(
+            value["u1"]["m_rg"]["server_secs"].as_f64(),
+            Some(160.0),
+            "refused report keeps the old server_secs"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_reports_h_short_view_sends_only_playing_and_stopped() {
+        let dir = watch_temp_dir("rep_h");
+        let srv = MockJfPlaybackServer::start(vec![(
+            "m_rh".into(),
+            "Film Report H".into(),
+            "Movie".into(),
+        )]);
+        let (mut app, _log, _status, _store, ctx) =
+            start_jf_playback_with_watch(&srv, &dir, "Film Report H");
+        app.start_screen = None;
+        let base = Instant::now();
+        let st = playing_at(10.0);
+        app.send_server_report(&st, base, &ctx);
+        wait_sessions(&srv, 1, Duration::from_secs(5));
+        finish_report_lane(&mut app, &st, base, &ctx);
+
+        press_escape_in_player(&mut app, &ctx, &playing_at(15.0));
+        let reqs = wait_sessions(&srv, 2, Duration::from_secs(5));
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[0].route, "/jellyfin/Sessions/Playing");
+        assert_eq!(reqs[1].route, "/jellyfin/Sessions/Playing/Stopped");
+        assert_eq!(reqs[1].ticks, 150_000_000);
+        assert!(reqs
+            .iter()
+            .all(|e| e.route != "/jellyfin/Sessions/Playing/Progress"));
+        let rx = app.stop_reports.pop().expect("stop report queued");
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("stop report finished");
+        wait_no_new_sessions(&srv, 2, Duration::from_millis(50));
+        assert_eq!(srv.max_open_sessions(), 1);
+        assert_eq!(srv.position_ticks("m_rh"), Some(150_000_000));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_reports_i_non_jellyfin_sends_nothing() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(playing_at(10.0)));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        app.active_profile_id = Some("u1".into());
+        app.base_url = format!("http://{addr}/stremio");
+        app.client = Some(Arc::new(AioStreamsClient::new(app.current_config())));
+        assert!(!app.client.as_ref().unwrap().is_jellyfin());
+        app.versions_item_id = Some("m_ri".into());
+        let stream = sample_stream("AIO", "Film Report I");
+        app.open_and_play(&stream, Some(0));
+        app.start_screen = None;
+        let ctx = egui::Context::default();
+        let base = Instant::now();
+        for (secs, st) in [
+            (0u64, playing_at(10.0)),
+            (1, paused_at(10.0)),
+            (60, playing_at(10.0)),
+        ] {
+            app.send_server_report(&st, base + Duration::from_secs(secs), &ctx);
+            assert!(app.report_lane.is_none());
+        }
+        let deadline = Instant::now() + Duration::from_millis(150);
+        loop {
+            match listener.accept() {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Ok(_) => panic!("unexpected connection to non-Jellyfin listener"),
+                Err(e) => panic!("listener error: {e}"),
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn test_reports_j_awaited_start_point_1200_and_suppression() {
+        let dir = watch_temp_dir("rep_j");
+        let srv = MockJfPlaybackServer::start(vec![(
+            "m_rj".into(),
+            "Film Report J".into(),
+            "Movie".into(),
+        )]);
+        srv.set_position_secs("m_rj", 1200.0);
+        let (mut app, log, status, _store, ctx) =
+            start_jf_playback_with_watch(&srv, &dir, "Film Report J");
+        assert_eq!(app.pending_start_secs, Some(1200.0));
+        assert!(app.start_screen.is_some());
+        let base = Instant::now();
+
+        // pending_start_secs Some: nothing leaves even with the start screen hidden.
+        app.start_screen = None;
+        app.send_server_report(&playing_at(0.04), base, &ctx);
+        assert!(app.report_lane.is_none());
+        assert!(srv.session_log().is_empty());
+
+        // Start seek sent, start screen still shown: the seek happens, nothing leaves.
+        app.start_screen = Some(StartScreen::new("m_rj".into(), "Film Report J".into()));
+        *log.seek_keeps_position.lock().unwrap() = true;
+        *status.lock().unwrap() = playing_at(0.04);
+        let _ = app.poll_player(&ctx);
+        assert_eq!(*log.seeks.lock().unwrap(), vec![1200.0], "start seek sent");
+        assert_eq!(app.pending_start_secs, None);
+        assert!(app.report_lane.is_none());
+        assert!(srv.session_log().is_empty());
+
+        app.start_screen = None;
+        let st = playing_at(0.04);
+        app.send_server_report(&st, base + Duration::from_secs(5), &ctx);
+        let reqs = wait_sessions(&srv, 1, Duration::from_secs(5));
+        assert_eq!(reqs[0].route, "/jellyfin/Sessions/Playing");
+        assert_eq!(
+            reqs[0].ticks, 12_000_000_000,
+            "the awaited 1200 leaves, not 0.04"
+        );
+        finish_report_lane(&mut app, &st, base + Duration::from_secs(5), &ctx);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_reports_k_version_switch_keeps_session_and_new_title_starts_one() {
+        let dir = watch_temp_dir("rep_k");
+        let srv = MockJfPlaybackServer::start(vec![(
+            "m_rk".into(),
+            "Film Report K".into(),
+            "Movie".into(),
+        )]);
+        let (mut app, _log, _status, _store, ctx) =
+            start_jf_playback_with_watch(&srv, &dir, "Film Report K");
+        app.start_screen = None;
+        let base = Instant::now();
+        let st = playing_at(10.0);
+        app.send_server_report(&st, base, &ctx);
+        wait_sessions(&srv, 1, Duration::from_secs(5));
+        finish_report_lane(&mut app, &st, base, &ctx);
+
+        // Another version of the same title: same schedule, no second Playing.
+        let other = sample_stream("Torrentio", "Seconda versione");
+        app.open_and_play(&other, Some(1));
+        assert!(app.play_reports.is_some());
+        let st5 = playing_at(15.0);
+        app.send_server_report(&st5, base + Duration::from_secs(5), &ctx);
+        assert!(app.report_lane.is_none(), "no second Playing on version switch");
+        assert_eq!(srv.session_log().len(), 1);
+        let st10 = playing_at(20.0);
+        app.send_server_report(&st10, base + Duration::from_secs(10), &ctx);
+        let reqs = wait_sessions(&srv, 2, Duration::from_secs(5));
+        assert_eq!(reqs[1].route, "/jellyfin/Sessions/Playing/Progress");
+        assert_eq!(reqs[1].ticks, 200_000_000);
+        finish_report_lane(&mut app, &st10, base + Duration::from_secs(10), &ctx);
+
+        // Another title: a new Playing.
+        app.versions_item_id = Some("m_rk2".into());
+        let other_title = sample_stream("Torrentio", "Altro titolo");
+        app.open_and_play(&other_title, Some(1));
+        let st11 = playing_at(21.0);
+        app.send_server_report(&st11, base + Duration::from_secs(11), &ctx);
+        let reqs = wait_sessions(&srv, 3, Duration::from_secs(5));
+        assert_eq!(reqs[2].route, "/jellyfin/Sessions/Playing");
+        assert_eq!(reqs[2].item_id, "m_rk2");
+        assert_eq!(reqs[2].ticks, 210_000_000);
+        assert_eq!(reqs[2].is_paused, Some(false));
+        finish_report_lane(&mut app, &st11, base + Duration::from_secs(11), &ctx);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_reports_l_without_watch_store() {
+        let dir = watch_temp_dir("rep_l");
+        let srv = MockJfPlaybackServer::start(vec![(
+            "m_rl".into(),
+            "Film Report L".into(),
+            "Movie".into(),
+        )]);
+        let (mut app, _log, _status, _store, ctx) =
+            start_jf_playback_with_watch(&srv, &dir, "Film Report L");
+        app.watch_store = None;
+        assert!(app.watch_store.is_none());
+        app.start_screen = None;
+        let base = Instant::now();
+        let st = playing_at(10.0);
+        app.send_server_report(&st, base, &ctx);
+        wait_sessions(&srv, 1, Duration::from_secs(5));
+        finish_report_lane(&mut app, &st, base, &ctx);
+
+        let st10 = playing_at(20.0);
+        app.send_server_report(&st10, base + Duration::from_secs(10), &ctx);
+        let reqs = wait_sessions(&srv, 2, Duration::from_secs(5));
+        assert_eq!(reqs[1].route, "/jellyfin/Sessions/Playing/Progress");
+        finish_report_lane(&mut app, &st10, base + Duration::from_secs(10), &ctx);
+
+        press_escape_in_player(&mut app, &ctx, &playing_at(25.0));
+        let reqs = wait_sessions(&srv, 3, Duration::from_secs(5));
+        assert_eq!(reqs[2].route, "/jellyfin/Sessions/Playing/Stopped");
+        let rx = app.stop_reports.pop().expect("stop report queued");
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("stop report finished");
+        assert_eq!(srv.max_open_sessions(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
