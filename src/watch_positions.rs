@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -15,6 +15,8 @@ pub struct WatchPoint {
     pub duration_secs: f64,
     #[serde(default)]
     pub server_secs: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_reports: Vec<f64>,
 }
 
 /// Profile id, then title id, to the last saved watch point.
@@ -24,14 +26,104 @@ const FILE_NAME: &str = "watch_positions.json";
 const TMP_NAME: &str = "watch_positions.json.tmp";
 const WRITE_RETRIES: usize = 5;
 const WRITE_RETRY_DELAY: Duration = Duration::from_millis(50);
+const RECENT_REPORTS: usize = 6;
+const LOCAL_WINS_TOLERANCE: f64 = 5.0;
 
 struct State {
     points: WatchPositions,
     // Memory only: last points the server gave, per profile.
     server: HashMap<String, HashMap<String, f64>>,
+    // Memory only: last positions sent per profile and title, oldest first.
+    sent: HashMap<String, HashMap<String, Vec<f64>>>,
+    // Live UseGuard counts per profile and title.
+    in_use: HashMap<String, HashMap<String, u32>>,
+    // Titles with a live SendGuard.
+    sending: HashSet<(String, String)>,
     wanted: u64,
     done: u64,
     writing: bool,
+}
+
+pub struct UseGuard {
+    shared: Arc<Shared>,
+    profile: String,
+    title: String,
+}
+
+pub struct SendGuard {
+    shared: Arc<Shared>,
+    profile: String,
+    title: String,
+}
+
+pub enum Claim {
+    Send(SendGuard),
+    Changed,
+    InUse,
+}
+
+/// True when this saved point may replace the server's foreground position.
+pub fn local_wins(point: &WatchPoint, server: Option<f64>) -> bool {
+    match server {
+        None => point.server_secs.is_none(),
+        Some(v) => {
+            point
+                .server_secs
+                .is_some_and(|s| (v - s).abs() <= LOCAL_WINS_TOLERANCE)
+                || point
+                    .recent_reports
+                    .iter()
+                    .any(|&s| (v - s).abs() <= LOCAL_WINS_TOLERANCE)
+        }
+    }
+}
+
+fn is_in_use(state: &State, profile: &str, title: &str) -> bool {
+    state
+        .in_use
+        .get(profile)
+        .and_then(|titles| titles.get(title))
+        .copied()
+        .unwrap_or(0)
+        > 0
+}
+
+fn sent_for(state: &State, profile: &str, title: &str) -> Vec<f64> {
+    state
+        .sent
+        .get(profile)
+        .and_then(|titles| titles.get(title))
+        .cloned()
+        .unwrap_or_default()
+}
+
+impl Drop for UseGuard {
+    fn drop(&mut self) {
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut remove_profile = false;
+        if let Some(titles) = state.in_use.get_mut(&self.profile) {
+            if let Some(count) = titles.get_mut(&self.title) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    titles.remove(&self.title);
+                }
+            }
+            remove_profile = titles.is_empty();
+        }
+        if remove_profile {
+            state.in_use.remove(&self.profile);
+        }
+    }
+}
+
+impl Drop for SendGuard {
+    fn drop(&mut self) {
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .sending
+            .remove(&(self.profile.clone(), self.title.clone()));
+        self.shared.cond.notify_all();
+    }
 }
 
 struct Shared {
@@ -52,12 +144,23 @@ impl WatchStore {
             .ok()
             .and_then(|bytes| serde_json::from_slice::<WatchPositions>(&bytes).ok())
             .unwrap_or_default();
+        let mut sent: HashMap<String, HashMap<String, Vec<f64>>> = HashMap::new();
+        for (profile, titles) in &points {
+            for (title, point) in titles {
+                sent.entry(profile.clone())
+                    .or_default()
+                    .insert(title.clone(), point.recent_reports.clone());
+            }
+        }
         WatchStore {
             shared: Arc::new(Shared {
                 dir,
                 state: Mutex::new(State {
                     points,
                     server: HashMap::new(),
+                    sent,
+                    in_use: HashMap::new(),
+                    sending: HashSet::new(),
                     wanted: 0,
                     done: 0,
                     writing: false,
@@ -107,10 +210,12 @@ impl WatchStore {
             .and_then(|titles| titles.get(title))
             .copied()
             .or_else(|| existing.and_then(|p| p.server_secs));
+        let recent_reports = sent_for(&state, profile, title);
         let point = WatchPoint {
             position_secs,
             duration_secs: duration,
             server_secs,
+            recent_reports,
         };
         state
             .points
@@ -135,6 +240,12 @@ impl WatchStore {
                 state.server.remove(profile);
             }
         }
+        if let Some(titles) = state.sent.get_mut(profile) {
+            titles.remove(title);
+            if titles.is_empty() {
+                state.sent.remove(profile);
+            }
+        }
         if removed {
             queue_save(&self.shared, &mut state);
         }
@@ -148,7 +259,9 @@ impl WatchStore {
             .entry(profile.to_string())
             .or_default()
             .insert(title.to_string(), position_secs);
+        let sent_list = sent_for(&state, profile, title);
         let mut changed = false;
+        let mut removed = false;
         let mut drop_profile = false;
         if let Some(titles) = state.points.get_mut(profile) {
             if let Some(entry) = titles.get_mut(title) {
@@ -156,10 +269,24 @@ impl WatchStore {
                     titles.remove(title);
                     drop_profile = titles.is_empty();
                     changed = true;
-                } else if entry.server_secs != Some(position_secs) {
+                    removed = true;
+                } else {
                     // Title was reopened meanwhile: keep it, remember the server value.
+                    let server_changed = entry.server_secs != Some(position_secs);
+                    let reports_changed = entry.recent_reports != sent_list;
                     entry.server_secs = Some(position_secs);
-                    changed = true;
+                    entry.recent_reports = sent_list;
+                    if server_changed || reports_changed {
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if removed {
+            if let Some(titles) = state.sent.get_mut(profile) {
+                titles.remove(title);
+                if titles.is_empty() {
+                    state.sent.remove(profile);
                 }
             }
         }
@@ -179,6 +306,7 @@ impl WatchStore {
             .entry(profile.to_string())
             .or_default()
             .insert(title.to_string(), position_secs);
+        let sent_list = sent_for(&state, profile, title);
         let mut changed = false;
         if let Some(entry) = state
             .points
@@ -187,6 +315,10 @@ impl WatchStore {
         {
             if entry.server_secs != Some(position_secs) {
                 entry.server_secs = Some(position_secs);
+                changed = true;
+            }
+            if entry.recent_reports != sent_list {
+                entry.recent_reports = sent_list;
                 changed = true;
             }
         }
@@ -199,7 +331,172 @@ impl WatchStore {
         let mut state = self.lock();
         state.points.clear();
         state.server.clear();
+        state.sent.clear();
         queue_save(&self.shared, &mut state);
+    }
+
+    /// Remembers a position sent to the server; saves nothing by itself.
+    pub fn note_sent(&self, profile: &str, title: &str, position_secs: f64) {
+        if !position_secs.is_finite() || position_secs < 1.0 {
+            return;
+        }
+        let mut state = self.lock();
+        let list = state
+            .sent
+            .entry(profile.to_string())
+            .or_default()
+            .entry(title.to_string())
+            .or_default();
+        list.push(position_secs);
+        if list.len() > RECENT_REPORTS {
+            let excess = list.len() - RECENT_REPORTS;
+            list.drain(..excess);
+        }
+    }
+
+    /// Marks the title as in use by the player until the guard drops.
+    pub fn begin_use(&self, profile: &str, title: &str) -> UseGuard {
+        let mut state = self.lock();
+        *state
+            .in_use
+            .entry(profile.to_string())
+            .or_default()
+            .entry(title.to_string())
+            .or_insert(0) += 1;
+        UseGuard {
+            shared: Arc::clone(&self.shared),
+            profile: profile.to_string(),
+            title: title.to_string(),
+        }
+    }
+
+    /// The profile's saved entries whose title is not in use.
+    pub fn pending(&self, profile: &str) -> Vec<(String, WatchPoint)> {
+        let state = self.lock();
+        let mut out = Vec::new();
+        if let Some(titles) = state.points.get(profile) {
+            for (title, point) in titles {
+                if !is_in_use(&state, profile, title) {
+                    out.push((title.clone(), point.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    /// Drops snapshot entries the server says are stale; returns the kept ones.
+    pub fn reconcile(
+        &self,
+        profile: &str,
+        snapshot: &[(String, WatchPoint)],
+        server: &HashMap<String, f64>,
+    ) -> Vec<(String, WatchPoint)> {
+        let mut state = self.lock();
+        let mut kept = Vec::new();
+        let mut changed = false;
+        for (title, snap) in snapshot {
+            let Some(stored) = state
+                .points
+                .get(profile)
+                .and_then(|titles| titles.get(title))
+                .cloned()
+            else {
+                continue;
+            };
+            if &stored != snap || is_in_use(&state, profile, title) {
+                continue;
+            }
+            if stored.position_secs < 1.0
+                || !local_wins(&stored, server.get(title).copied())
+            {
+                let mut empty_now = false;
+                if let Some(titles) = state.points.get_mut(profile) {
+                    titles.remove(title);
+                    empty_now = titles.is_empty();
+                }
+                if empty_now {
+                    state.points.remove(profile);
+                }
+                changed = true;
+            } else {
+                kept.push((title.clone(), stored));
+            }
+        }
+        if changed {
+            queue_save(&self.shared, &mut state);
+        }
+        kept
+    }
+
+    /// Claims the title for a send; waits while another SendGuard lives.
+    pub fn begin_send(&self, profile: &str, title: &str, expected: &WatchPoint) -> Claim {
+        let mut state = self.lock();
+        let key = (profile.to_string(), title.to_string());
+        while state.sending.contains(&key) {
+            state = self
+                .shared
+                .cond
+                .wait(state)
+                .unwrap_or_else(|e| e.into_inner());
+        }
+        match state.points.get(profile).and_then(|titles| titles.get(title)) {
+            Some(entry) if entry == expected => {}
+            _ => return Claim::Changed,
+        }
+        if is_in_use(&state, profile, title) {
+            return Claim::InUse;
+        }
+        state.sending.insert(key);
+        Claim::Send(SendGuard {
+            shared: Arc::clone(&self.shared),
+            profile: profile.to_string(),
+            title: title.to_string(),
+        })
+    }
+
+    pub fn is_sending(&self, profile: &str, title: &str) -> bool {
+        let state = self.lock();
+        state
+            .sending
+            .contains(&(profile.to_string(), title.to_string()))
+    }
+
+    /// Waits until no SendGuard holds the title; false on timeout.
+    pub fn wait_not_sending(&self, profile: &str, title: &str, timeout: Duration) -> bool {
+        let mut state = self.lock();
+        let key = (profile.to_string(), title.to_string());
+        let deadline = Instant::now() + timeout;
+        while state.sending.contains(&key) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            let (guard, result) = self
+                .shared
+                .cond
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(|e| e.into_inner());
+            state = guard;
+            if result.timed_out() && state.sending.contains(&key) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Title to saved position for every entry of that profile.
+    pub fn local_points(&self, profile: &str) -> HashMap<String, f64> {
+        let state = self.lock();
+        state
+            .points
+            .get(profile)
+            .map(|titles| {
+                titles
+                    .iter()
+                    .map(|(title, point)| (title.clone(), point.position_secs))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// Waits until every save queued before this call is on disk.
@@ -410,6 +707,8 @@ impl WatchTracker {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::mpsc;
+    use std::thread;
 
     static SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -456,6 +755,7 @@ mod tests {
                 position_secs: 42.5,
                 duration_secs: 3600.0,
                 server_secs: None,
+                recent_reports: Vec::new(),
             })
         );
         assert_eq!(
@@ -464,6 +764,7 @@ mod tests {
                 position_secs: 10.0,
                 duration_secs: 0.0,
                 server_secs: None,
+                recent_reports: Vec::new(),
             })
         );
         assert!(reopened.get("p1", "other").is_none());
@@ -507,6 +808,7 @@ mod tests {
                     position_secs: 12.5,
                     duration_secs: 100.0,
                     server_secs: None,
+                    recent_reports: Vec::new(),
                 }),
                 "{name}"
             );
@@ -891,5 +1193,357 @@ mod tests {
             tr.step(&ended(0.0, 2000.0), t0 + Duration::from_secs(1)),
             WatchStep::Nothing
         );
+    }
+
+    fn check_point(server_secs: Option<f64>, recent_reports: Vec<f64>) -> WatchPoint {
+        WatchPoint {
+            position_secs: 100.0,
+            duration_secs: 200.0,
+            server_secs,
+            recent_reports,
+        }
+    }
+
+    #[test]
+    fn test_local_wins_cases() {
+        // Both None: true.
+        assert!(local_wins(&check_point(None, Vec::new()), None));
+        assert!(local_wins(&check_point(None, vec![50.0]), None));
+        // Some in the point, None on the server: false.
+        assert!(!local_wins(&check_point(Some(100.0), Vec::new()), None));
+        // None in the point, Some on the server: false without a recent match.
+        assert!(!local_wins(&check_point(None, Vec::new()), Some(100.0)));
+        // Within 5.0 s of server_secs, both ways, boundary included.
+        let p = check_point(Some(100.0), Vec::new());
+        assert!(local_wins(&p, Some(100.0)));
+        assert!(local_wins(&p, Some(105.0)));
+        assert!(local_wins(&p, Some(95.0)));
+        assert!(!local_wins(&p, Some(105.1)));
+        assert!(!local_wins(&p, Some(94.9)));
+        // Match only through a recent report.
+        let p = check_point(None, vec![50.0]);
+        assert!(local_wins(&p, Some(55.0)));
+        assert!(local_wins(&p, Some(45.0)));
+        assert!(!local_wins(&p, Some(55.1)));
+        assert!(!local_wins(&p, Some(44.9)));
+        // Recent report wins even when server_secs is far away.
+        let p = check_point(Some(100.0), vec![200.0, 300.0]);
+        assert!(local_wins(&p, Some(302.0)));
+        // No match with server_secs or any recent report.
+        assert!(!local_wins(&p, Some(400.0)));
+    }
+
+    #[test]
+    fn test_recent_reports_file_load_save_cap_and_profiles_separate() {
+        let old_dir = temp_dir("old_file_no_recent");
+        fs::write(
+            old_dir.join("watch_positions.json"),
+            r#"{"p1":{"t1":{"position_secs":12.0,"duration_secs":100.0,"server_secs":10.0}}}"#,
+        )
+        .unwrap();
+        let old = WatchStore::open(old_dir.clone());
+        assert_eq!(
+            old.get("p1", "t1").unwrap().recent_reports,
+            Vec::<f64>::new()
+        );
+        let _ = fs::remove_dir_all(&old_dir);
+
+        let dir = temp_dir("recent_reports");
+        let store = WatchStore::open(dir.clone());
+        let path = dir.join("watch_positions.json");
+        store.note_sent("p1", "t1", 0.5);
+        store.note_sent("p1", "t1", f64::NAN);
+        store.note_sent("p1", "t1", f64::INFINITY);
+        for i in 1..=8 {
+            store.note_sent("p1", "t1", i as f64 * 10.0);
+        }
+        // note_sent alone writes nothing, even after flush.
+        assert!(store.flush(Duration::from_secs(5)));
+        assert!(!path.exists());
+        assert!(store.get("p1", "t1").is_none());
+
+        store.note_sent("p2", "t1", 777.0);
+        store.record("p1", "t1", 5.0, 100.0);
+        let capped = vec![30.0, 40.0, 50.0, 60.0, 70.0, 80.0];
+        assert_eq!(store.get("p1", "t1").unwrap().recent_reports, capped);
+        store.record("p2", "t1", 6.0, 100.0);
+        assert_eq!(store.get("p2", "t1").unwrap().recent_reports, vec![777.0]);
+        store.record("p1", "t1", 7.0, 100.0);
+        assert_eq!(store.get("p1", "t1").unwrap().recent_reports, capped);
+        assert!(store.flush(Duration::from_secs(5)));
+        assert!(path.exists());
+        let raw: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(raw["p1"]["t1"]["recent_reports"].as_array().unwrap().len(), 6);
+
+        let reopened = WatchStore::open(dir.clone());
+        assert_eq!(reopened.get("p1", "t1").unwrap().recent_reports, capped);
+        assert_eq!(reopened.get("p2", "t1").unwrap().recent_reports, vec![777.0]);
+        // open() fills the memory map, so a later record keeps the list.
+        reopened.record("p1", "t1", 8.0, 100.0);
+        assert_eq!(reopened.get("p1", "t1").unwrap().recent_reports, capped);
+        assert!(reopened.flush(Duration::from_secs(5)));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_pending_and_reconcile_rules() {
+        let dir = temp_dir("reconcile");
+        let initial = serde_json::json!({
+            "p1": {
+                "changed": {"position_secs": 20.0, "duration_secs": 100.0, "server_secs": null},
+                "drop": {"position_secs": 40.0, "duration_secs": 100.0, "server_secs": 10.0},
+                "gone": {"position_secs": 30.0, "duration_secs": 100.0, "server_secs": null},
+                "inuse": {"position_secs": 60.0, "duration_secs": 100.0, "server_secs": null},
+                "keep": {"position_secs": 50.0, "duration_secs": 100.0, "server_secs": null},
+                "small": {"position_secs": 0.5, "duration_secs": 100.0, "server_secs": null}
+            },
+            "p2": {
+                "drop": {"position_secs": 40.0, "duration_secs": 100.0, "server_secs": 10.0},
+                "keep": {"position_secs": 70.0, "duration_secs": 100.0, "server_secs": null}
+            }
+        });
+        fs::write(
+            dir.join("watch_positions.json"),
+            serde_json::to_vec(&initial).unwrap(),
+        )
+        .unwrap();
+        let store = WatchStore::open(dir.clone());
+        let snapshot = store.pending("p1");
+        assert_eq!(snapshot.len(), 6);
+        let use_guard = store.begin_use("p1", "inuse");
+        let still_pending: Vec<String> = store
+            .pending("p1")
+            .into_iter()
+            .map(|(title, _)| title)
+            .collect();
+        assert_eq!(still_pending.len(), 5);
+        assert!(!still_pending.iter().any(|t| t == "inuse"));
+
+        store.record("p1", "changed", 25.0, 100.0);
+        store.remove("p1", "gone");
+        let server = HashMap::from([("drop".to_string(), 200.0)]);
+        store.set_server_points("p1", server.clone());
+        let kept = store.reconcile("p1", &snapshot, &server);
+        assert_eq!(
+            kept,
+            vec![(
+                "keep".to_string(),
+                WatchPoint {
+                    position_secs: 50.0,
+                    duration_secs: 100.0,
+                    server_secs: None,
+                    recent_reports: Vec::new(),
+                }
+            )]
+        );
+        assert!(store.get("p1", "keep").is_some());
+        assert!(store.get("p1", "drop").is_none());
+        assert!(store.get("p1", "small").is_none());
+        assert_eq!(store.get("p1", "changed").unwrap().position_secs, 25.0);
+        assert!(store.get("p1", "gone").is_none());
+        assert_eq!(store.get("p1", "inuse").unwrap().position_secs, 60.0);
+        // Another profile with the same title ids is untouched in memory.
+        assert_eq!(store.get("p2", "drop").unwrap().position_secs, 40.0);
+        assert_eq!(store.get("p2", "drop").unwrap().server_secs, Some(10.0));
+        assert_eq!(store.get("p2", "keep").unwrap().position_secs, 70.0);
+        let p1_points = store.local_points("p1");
+        assert_eq!(p1_points.len(), 3);
+        assert_eq!(p1_points.get("keep"), Some(&50.0));
+        assert_eq!(p1_points.get("changed"), Some(&25.0));
+        assert_eq!(p1_points.get("inuse"), Some(&60.0));
+        let p2_points = store.local_points("p2");
+        assert_eq!(p2_points.len(), 2);
+        assert_eq!(p2_points.get("drop"), Some(&40.0));
+        assert_eq!(p2_points.get("keep"), Some(&70.0));
+
+        assert!(store.flush(Duration::from_secs(5)));
+        let saved = read_points(&dir);
+        let p1_titles: Vec<&str> = saved["p1"].keys().map(String::as_str).collect();
+        assert_eq!(p1_titles, vec!["changed", "inuse", "keep"]);
+        assert!(!saved["p1"].contains_key("drop"));
+        assert!(!saved["p1"].contains_key("small"));
+        let p2_titles: Vec<&str> = saved["p2"].keys().map(String::as_str).collect();
+        assert_eq!(p2_titles, vec!["drop", "keep"]);
+        assert_eq!(saved["p2"]["drop"].position_secs, 40.0);
+        assert_eq!(saved["p2"]["drop"].server_secs, Some(10.0));
+        assert_eq!(saved["p2"]["keep"].position_secs, 70.0);
+
+        // reconcile left the server memory map alone for the dropped title.
+        store.record("p1", "drop", 41.0, 100.0);
+        assert_eq!(store.get("p1", "drop").unwrap().server_secs, Some(200.0));
+        assert!(store.flush(Duration::from_secs(5)));
+        drop(use_guard);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_two_use_guards_count_one_title() {
+        let dir = temp_dir("use_guards");
+        let store = WatchStore::open(dir.clone());
+        store.record("p1", "t1", 10.0, 100.0);
+        let first = store.begin_use("p1", "t1");
+        let second = store.begin_use("p1", "t1");
+        assert!(store.pending("p1").is_empty());
+        drop(first);
+        assert!(
+            store.pending("p1").is_empty(),
+            "one guard left must keep the title in use"
+        );
+        drop(second);
+        assert_eq!(store.pending("p1").len(), 1);
+        assert!(store.flush(Duration::from_secs(5)));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_begin_send_waits_and_reports_changed_send_and_in_use() {
+        let dir = temp_dir("begin_send");
+        let store = WatchStore::open(dir.clone());
+        store.record("p1", "t1", 50.0, 100.0);
+        let expected = store.get("p1", "t1").unwrap();
+
+        // A second caller waits for the first; no confirmation means Send.
+        let first = match store.begin_send("p1", "t1", &expected) {
+            Claim::Send(guard) => guard,
+            _ => panic!("expected Send"),
+        };
+        assert!(store.is_sending("p1", "t1"));
+        let store_second = store.clone();
+        let expected_second = expected.clone();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let waiter = thread::spawn(move || {
+            ready_tx.send(()).unwrap();
+            let claim = store_second.begin_send("p1", "t1", &expected_second);
+            done_tx.send(claim).unwrap();
+        });
+        ready_rx.recv().unwrap();
+        thread::yield_now();
+        assert!(done_rx.try_recv().is_err(), "second caller returned early");
+        drop(first);
+        let claim = done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("second caller returned after the drop");
+        let second = match claim {
+            Claim::Send(guard) => guard,
+            _ => panic!("expected Send when the first did not confirm"),
+        };
+        assert!(store.is_sending("p1", "t1"));
+        drop(second);
+        assert!(!store.is_sending("p1", "t1"));
+        waiter.join().unwrap();
+
+        // Confirmation removes the entry, so the waiting caller gets Changed.
+        let first = match store.begin_send("p1", "t1", &expected) {
+            Claim::Send(guard) => guard,
+            _ => panic!("expected Send"),
+        };
+        let store_second = store.clone();
+        let expected_second = expected.clone();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let waiter = thread::spawn(move || {
+            ready_tx.send(()).unwrap();
+            let claim = store_second.begin_send("p1", "t1", &expected_second);
+            done_tx.send(claim).unwrap();
+        });
+        ready_rx.recv().unwrap();
+        thread::yield_now();
+        assert!(done_rx.try_recv().is_err(), "second caller returned early");
+        store.confirm_stopped("p1", "t1", 50.0);
+        drop(first);
+        match done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("second caller returned after the drop")
+        {
+            Claim::Changed => {}
+            _ => panic!("expected Changed after confirmation"),
+        }
+        waiter.join().unwrap();
+
+        // A title in use cannot be claimed for sending.
+        store.record("p1", "t2", 30.0, 100.0);
+        let expected_t2 = store.get("p1", "t2").unwrap();
+        let use_guard = store.begin_use("p1", "t2");
+        assert!(matches!(
+            store.begin_send("p1", "t2", &expected_t2),
+            Claim::InUse
+        ));
+        drop(use_guard);
+        assert!(store.flush(Duration::from_secs(5)));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_wait_not_sending_drop_and_timeout() {
+        let dir = temp_dir("wait_not_sending");
+        let store = WatchStore::open(dir.clone());
+        store.record("p1", "t1", 50.0, 100.0);
+        let expected = store.get("p1", "t1").unwrap();
+        let guard = match store.begin_send("p1", "t1", &expected) {
+            Claim::Send(guard) => guard,
+            _ => panic!("expected Send"),
+        };
+        assert!(store.is_sending("p1", "t1"));
+        assert!(!store.wait_not_sending(
+            "p1",
+            "t1",
+            Duration::from_millis(50)
+        ));
+        assert!(store.is_sending("p1", "t1"));
+
+        let store_second = store.clone();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let waiter = thread::spawn(move || {
+            ready_tx.send(()).unwrap();
+            let started = Instant::now();
+            let ok = store_second.wait_not_sending("p1", "t1", Duration::from_secs(10));
+            done_tx.send((ok, started.elapsed())).unwrap();
+        });
+        ready_rx.recv().unwrap();
+        thread::yield_now();
+        assert!(done_rx.try_recv().is_err(), "wait returned before the drop");
+        drop(guard);
+        let (ok, elapsed) = done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("wait returned at the drop");
+        assert!(ok);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "returned by timeout instead of the drop: {elapsed:?}"
+        );
+        waiter.join().unwrap();
+        assert!(store.wait_not_sending(
+            "p1",
+            "t1",
+            Duration::from_millis(10)
+        ));
+        assert!(store.flush(Duration::from_secs(5)));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_flush_returns_true_with_guards_dropped_meanwhile() {
+        let dir = temp_dir("flush_guards");
+        let store = WatchStore::open(dir.clone());
+        for i in 0..20 {
+            store.record("p1", "t1", 10.0 + i as f64, 100.0);
+            let expected = store.get("p1", "t1").unwrap();
+            let send_guard = match store.begin_send("p1", "t1", &expected) {
+                Claim::Send(guard) => guard,
+                _ => panic!("expected Send at iteration {i}"),
+            };
+            let use_guard = store.begin_use("p2", "other");
+            let dropper = thread::spawn(move || {
+                thread::yield_now();
+                drop(send_guard);
+                drop(use_guard);
+            });
+            assert!(store.flush(Duration::from_secs(5)), "flush failed at {i}");
+            dropper.join().unwrap();
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }

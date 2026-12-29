@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -12,6 +13,7 @@ use crate::types::{
 };
 
 const MAX_OPEN_SEARCHES: usize = 4;
+const PROFILE_ACCESS_ERROR: &str = "Impossibile accedere al profilo.";
 
 #[derive(Debug, Clone)]
 struct JellyfinSession {
@@ -19,6 +21,11 @@ struct JellyfinSession {
     user_id: String,
     user_name: String,
     avatar_tag: Option<String>,
+}
+
+pub struct ResumeList {
+    pub items: Vec<CatalogItem>,
+    pub positions: HashMap<String, f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -528,7 +535,7 @@ impl AioStreamsClient {
         if !self.is_jellyfin || !position_secs.is_finite() || position_secs < 1.0 {
             return Ok(());
         }
-        let sess = self.jf_session_for_profile(self.config.active_profile_id.as_deref())?;
+        let sess = self.jf_session_for_profile_strict(self.config.active_profile_id.as_deref())?;
         let url = format!("{}{}", self.config.base_url, route);
         let ticks = (position_secs.max(0.0) * 10_000_000.0) as u64;
         let mut payload = serde_json::json!({
@@ -679,9 +686,12 @@ impl AioStreamsClient {
             .map_err(|e| HttpError::from_ureq(e).into_string())
     }
 
-    pub fn fetch_continue_watching(&self, profile_id: Option<&str>) -> Result<Vec<CatalogItem>, String> {
+    pub fn fetch_resume_list(&self, profile_id: Option<&str>) -> Result<ResumeList, String> {
         if !self.is_jellyfin {
-            return Ok(Vec::new());
+            return Ok(ResumeList {
+                items: Vec::new(),
+                positions: HashMap::new(),
+            });
         }
         let sess = self.jf_session_for_profile(profile_id)?;
         let uid = profile_id
@@ -697,8 +707,18 @@ impl AioStreamsClient {
             .map_err(HttpError::into_string)?;
         let env: JfItemsEnvelope = parse_json(&body)?;
         let mut seen_series = std::collections::HashSet::new();
-        let mut out = Vec::new();
+        let mut items = Vec::new();
+        let mut positions = HashMap::new();
         for it in env.items {
+            if let Some(secs) = it
+                .user_data
+                .as_ref()
+                .and_then(|ud| ud.playback_position_ticks)
+                .filter(|&ticks| ticks > 0.0)
+                .map(|ticks| ticks / 10_000_000.0)
+            {
+                positions.insert(it.id.clone(), secs);
+            }
             if it.item_type.as_deref() == Some("Episode") {
                 let series_key = it
                     .series_id
@@ -731,9 +751,13 @@ impl AioStreamsClient {
             if let Some(ref mut p) = item.poster {
                 *p = p.replace("maxWidth=300&quality=78", "maxWidth=560&quality=85");
             }
-            out.push(item);
+            items.push(item);
         }
-        Ok(out)
+        Ok(ResumeList { items, positions })
+    }
+
+    pub fn fetch_continue_watching(&self, profile_id: Option<&str>) -> Result<Vec<CatalogItem>, String> {
+        self.fetch_resume_list(profile_id).map(|l| l.items)
     }
 
     pub fn search(&self, query: &str, catalogs: &[CatalogRef]) -> Result<Vec<CatalogItem>, String> {
@@ -1182,6 +1206,26 @@ impl AioStreamsClient {
 
     fn jf_session_for_profile(&self, profile_id: Option<&str>) -> Result<JellyfinSession, String> {
         let base = self.jf_ensure_session()?;
+        match self.jf_profile_session(profile_id, base.clone()) {
+            Ok(sess) => Ok(sess),
+            Err(_) => Ok(base),
+        }
+    }
+
+    fn jf_session_for_profile_strict(
+        &self,
+        profile_id: Option<&str>,
+    ) -> Result<JellyfinSession, String> {
+        let base = self.jf_ensure_session()?;
+        self.jf_profile_session(profile_id, base)
+    }
+
+    /// A token for another profile; no fallback to the base session.
+    fn jf_profile_session(
+        &self,
+        profile_id: Option<&str>,
+        base: JellyfinSession,
+    ) -> Result<JellyfinSession, String> {
         let Some(target) = profile_id.map(str::trim).filter(|s| !s.is_empty()) else {
             return Ok(base);
         };
@@ -1197,9 +1241,8 @@ impl AioStreamsClient {
             "UserId": target,
             "Pw": "",
         });
-        let Ok(body) = serde_json::to_vec(&payload) else {
-            return Ok(base);
-        };
+        let body = serde_json::to_vec(&payload)
+            .map_err(|_| PROFILE_ACCESS_ERROR.to_string())?;
         let resp = self
             .agent
             .post(&url)
@@ -1207,16 +1250,14 @@ impl AioStreamsClient {
             .header("Authorization", JF_AUTH_HEADER)
             .header("X-Emby-Authorization", JF_AUTH_HEADER)
             .header("X-Emby-Token", &base.access_token)
-            .send(&body[..]);
-        let Ok(resp) = resp else {
-            return Ok(base);
-        };
-        let Ok(bytes) = resp.into_body().read_to_vec() else {
-            return Ok(base);
-        };
-        let Ok(auth) = serde_json::from_slice::<JfAuthResponse>(&bytes) else {
-            return Ok(base);
-        };
+            .send(&body[..])
+            .map_err(|_| PROFILE_ACCESS_ERROR.to_string())?;
+        let bytes = resp
+            .into_body()
+            .read_to_vec()
+            .map_err(|_| PROFILE_ACCESS_ERROR.to_string())?;
+        let auth: JfAuthResponse = serde_json::from_slice(&bytes)
+            .map_err(|_| PROFILE_ACCESS_ERROR.to_string())?;
         let switched = JellyfinSession {
             access_token: auth.access_token,
             user_id: auth.user.id,
@@ -1228,6 +1269,14 @@ impl AioStreamsClient {
             .unwrap()
             .insert(cache_key, switched.clone());
         Ok(switched)
+    }
+
+    pub fn can_report_for(&self, profile_id: &str) -> bool {
+        self.is_jellyfin
+            && self.config.active_profile_id.as_deref() == Some(profile_id)
+            && self
+                .jf_session_for_profile_strict(Some(profile_id))
+                .is_ok()
     }
 
     fn jf_get_bytes(&self, url: &str, token: Option<&str>) -> Result<Vec<u8>, HttpError> {

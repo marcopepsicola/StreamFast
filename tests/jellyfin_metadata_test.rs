@@ -134,6 +134,53 @@ fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, String)>
     Some((method, path, body))
 }
 
+fn read_http_request_with_headers(
+    stream: &mut TcpStream,
+) -> Option<(String, String, String, String)> {
+    let mut buf = Vec::with_capacity(2048);
+    let mut tmp = [0u8; 1024];
+    let mut header_end = None;
+    loop {
+        match stream.read(&mut tmp) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&tmp[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                    }
+                }
+                if let Some(hend) = header_end {
+                    let hdr = String::from_utf8_lossy(&buf[..hend]);
+                    let cl = hdr
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            if k.trim().eq_ignore_ascii_case("content-length") {
+                                v.trim().parse::<usize>().ok()
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or(0);
+                    if buf.len() >= hend + cl {
+                        break;
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    let hend = header_end?;
+    let hdr = String::from_utf8_lossy(&buf[..hend]).to_string();
+    let body = String::from_utf8_lossy(&buf[hend..]).to_string();
+    let first = hdr.lines().next()?;
+    let mut parts = first.split_whitespace();
+    let method = parts.next()?.to_string();
+    let path = parts.next()?.to_string();
+    Some((method, path, hdr, body))
+}
+
 fn send_json(stream: &mut TcpStream, status: &str, body: &str) {
     let resp = format!(
         "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -902,6 +949,114 @@ fn test_jellyfin_resume_position_ticks_for_movie_and_episode() {
 }
 
 #[test]
+fn test_fetch_resume_list_keeps_all_positive_positions() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock resume list");
+    let port = listener.local_addr().unwrap().port();
+    let base = format!("http://127.0.0.1:{port}/jellyfin");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_c = Arc::clone(&stop);
+    let resume_requests = Arc::new(Mutex::new(0usize));
+    let resume_requests_c = Arc::clone(&resume_requests);
+    listener.set_nonblocking(true).unwrap();
+    let handle = thread::spawn(move || {
+        while !stop_c.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let Some((method, full_path, _)) = read_http_request(&mut stream) else {
+                        continue;
+                    };
+                    let path = full_path.split('?').next().unwrap_or(&full_path);
+                    if method == "POST" && path == "/jellyfin/Users/AuthenticateByName" {
+                        send_json(
+                            &mut stream,
+                            "200 OK",
+                            r#"{"AccessToken":"tok-resume","User":{"Id":"u1","Name":"Marco"}}"#,
+                        );
+                    } else if method == "GET" && path == "/jellyfin/Users/u1/Items/Resume" {
+                        *resume_requests_c.lock().unwrap() += 1;
+                        send_json(
+                            &mut stream,
+                            "200 OK",
+                            r#"{"Items":[
+                                {
+                                    "Id":"ep1",
+                                    "Name":"Pilota",
+                                    "Type":"Episode",
+                                    "SeriesId":"s1",
+                                    "SeriesName":"Show",
+                                    "ParentIndexNumber":1,
+                                    "IndexNumber":1,
+                                    "UserData":{"PlaybackPositionTicks":7540000000}
+                                },
+                                {
+                                    "Id":"ep2",
+                                    "Name":"Secondo",
+                                    "Type":"Episode",
+                                    "SeriesId":"s1",
+                                    "SeriesName":"Show",
+                                    "ParentIndexNumber":1,
+                                    "IndexNumber":2,
+                                    "UserData":{"PlaybackPositionTicks":12050000000}
+                                },
+                                {
+                                    "Id":"m0",
+                                    "Name":"Senza posizione",
+                                    "Type":"Movie",
+                                    "UserData":{"PlaybackPositionTicks":0}
+                                }
+                            ]}"#,
+                        );
+                    } else {
+                        send_json(&mut stream, "404 Not Found", r#"{"error":"not found"}"#);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let client = AioStreamsClient::new(AioConfig {
+        base_url: base,
+        uuid: "demo_user".into(),
+        password: "demo_pass".into(),
+        active_profile_id: None,
+        default_audio_lang: Some("IT".into()),
+        default_sub_lang: Some("IT".into()),
+        auto_play_first_stream: false,
+        top10_mode: None,
+        top10_catalog_ids: Vec::new(),
+        tmdb_api_key: None,
+        default_volume: None,
+        poster_labels_enabled: None,
+    });
+    let list = client.fetch_resume_list(None).expect("resume list");
+    assert_eq!(list.items.len(), 2);
+    let ids: Vec<&str> = list.items.iter().map(|it| it.id.as_str()).collect();
+    assert_eq!(ids, vec!["ep1", "m0"]);
+    assert_eq!(list.positions.len(), 2);
+    assert_eq!(list.positions.get("ep1"), Some(&754.0));
+    assert_eq!(list.positions.get("ep2"), Some(&1205.0));
+    assert!(!list.positions.contains_key("m0"));
+    assert_eq!(*resume_requests.lock().unwrap(), 1);
+
+    let items = client
+        .fetch_continue_watching(None)
+        .expect("continue watching");
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].id, "ep1");
+    assert_eq!(items[1].id, "m0");
+    assert_eq!(*resume_requests.lock().unwrap(), 2);
+
+    stop.store(true, Ordering::Relaxed);
+    handle.join().unwrap();
+}
+
+#[test]
 fn jellyfin_manifest_leaves_out_livetv_views() {
     let srv = ScriptedJellyfinServer::start(
         r#"{"Items":[
@@ -1097,6 +1252,149 @@ fn test_playback_started_progress_and_stopped_reports() {
             "RunTimeTicks": 72_000_000_000u64,
         })
     );
+}
+
+#[test]
+fn test_strict_profile_sessions_refuse_leak_and_keep_lenient_fallback() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock token server");
+    let port = listener.local_addr().unwrap().port();
+    let base_url = format!("http://127.0.0.1:{port}/jellyfin");
+    let base_leak = base_url.clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_c = Arc::clone(&stop);
+    let stopped_paths: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let stopped_tokens: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let stopped_paths_c = Arc::clone(&stopped_paths);
+    let stopped_tokens_c = Arc::clone(&stopped_tokens);
+    listener.set_nonblocking(true).unwrap();
+    let handle = thread::spawn(move || {
+        while !stop_c.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let Some((method, full_path, headers, body)) =
+                        read_http_request_with_headers(&mut stream)
+                    else {
+                        continue;
+                    };
+                    let path = full_path.split('?').next().unwrap_or(&full_path);
+                    if method == "POST" && path == "/jellyfin/Users/AuthenticateByName" {
+                        send_json(
+                            &mut stream,
+                            "200 OK",
+                            r#"{"AccessToken":"tok-base","User":{"Id":"u1","Name":"Marco"}}"#,
+                        );
+                    } else if method == "POST" && path == "/jellyfin/AIOStreams/Token" {
+                        let user = serde_json::from_str::<serde_json::Value>(&body)
+                            .ok()
+                            .and_then(|v| {
+                                v.get("UserId")
+                                    .and_then(|u| u.as_str())
+                                    .map(|s| s.to_string())
+                            });
+                        match user.as_deref() {
+                            Some("p_granted") => send_json(
+                                &mut stream,
+                                "200 OK",
+                                r#"{"AccessToken":"tok-friend","User":{"Id":"u2","Name":"Friend"}}"#,
+                            ),
+                            Some("p_denied") => {
+                                let leak = format!("{base_leak} demo_user demo_pass");
+                                let body = serde_json::to_string(&leak).unwrap();
+                                send_json(&mut stream, "200 OK", &body);
+                            }
+                            _ => send_json(&mut stream, "404 Not Found", r#"{"error":"not found"}"#),
+                        }
+                    } else if method == "GET" && path.ends_with("/Items/Resume") {
+                        send_json(
+                            &mut stream,
+                            "200 OK",
+                            r#"{"Items":[{"Id":"m1","Name":"Film","Type":"Movie","UserData":{"PlaybackPositionTicks":100000000}}]}"#,
+                        );
+                    } else if method == "POST" && path == "/jellyfin/Sessions/Playing/Stopped" {
+                        stopped_paths_c.lock().unwrap().push(path.to_string());
+                        let token = headers
+                            .lines()
+                            .skip(1)
+                            .find_map(|line| {
+                                let (k, v) = line.split_once(':')?;
+                                if k.trim().eq_ignore_ascii_case("x-emby-token") {
+                                    Some(v.trim().to_string())
+                                } else {
+                                    None
+                                }
+                            })
+                            .unwrap_or_default();
+                        stopped_tokens_c.lock().unwrap().push(token);
+                        send_json(&mut stream, "204 No Content", "");
+                    } else {
+                        send_json(&mut stream, "404 Not Found", r#"{"error":"not found"}"#);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let make_client = |profile: &str| {
+        AioStreamsClient::new(AioConfig {
+            base_url: base_url.clone(),
+            uuid: "demo_user".into(),
+            password: "demo_pass".into(),
+            active_profile_id: Some(profile.to_string()),
+            default_audio_lang: None,
+            default_sub_lang: None,
+            auto_play_first_stream: false,
+            top10_mode: None,
+            top10_catalog_ids: Vec::new(),
+            tmdb_api_key: None,
+            default_volume: None,
+            poster_labels_enabled: None,
+        })
+    };
+
+    // Refused token for a profile that is not the base user.
+    let denied = make_client("p_denied");
+    let err = denied
+        .report_playback_stopped("m1", 30.0, 100.0)
+        .expect_err("stopped report must be refused");
+    assert_eq!(err, "Impossibile accedere al profilo.");
+    assert!(!err.contains(&base_url), "error leaks the address: {err}");
+    assert!(!err.contains("127.0.0.1"), "error leaks the address: {err}");
+    assert!(!err.contains(&port.to_string()), "error leaks the port: {err}");
+    assert!(!err.contains("demo_user"), "error leaks the uuid: {err}");
+    assert!(!err.contains("demo_pass"), "error leaks the password: {err}");
+    assert!(!denied.can_report_for("p_denied"));
+    assert!(
+        stopped_paths.lock().unwrap().is_empty(),
+        "refused profile must send no Stopped request"
+    );
+    let resume = denied
+        .fetch_continue_watching(Some("p_denied"))
+        .expect("lenient continue watching still falls back to base");
+    assert_eq!(resume.len(), 1);
+    assert_eq!(resume[0].id, "m1");
+
+    // Granted token for another profile.
+    let granted = make_client("p_granted");
+    assert!(granted.report_playback_stopped("m1", 30.0, 100.0).is_ok());
+    assert_eq!(
+        stopped_tokens.lock().unwrap().as_slice(),
+        &["tok-friend".to_string()][..]
+    );
+    assert_eq!(
+        stopped_paths.lock().unwrap().as_slice(),
+        &["/jellyfin/Sessions/Playing/Stopped".to_string()][..]
+    );
+    assert!(granted.can_report_for("p_granted"));
+    assert!(!granted.can_report_for("p_other"));
+
+    stop.store(true, Ordering::Relaxed);
+    handle.join().unwrap();
 }
 
 #[test]
