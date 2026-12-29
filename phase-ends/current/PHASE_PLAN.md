@@ -111,7 +111,7 @@ Nuovi, nomi proposti (l'expert può rifinirli, non cambiarne il ruolo):
   note: dati ripetitivi da generare in codice, non da scrivere a mano: adatto a DeepSeek.
   Il catalogo che fallisce resta fuori dallo smoke test perché lì un errore di catalogo chiude l'app con esito negativo (`src/ui.rs:1509`). I due cataloghi attuali restano primi, con gli stessi id: altri test li usano.
   Avvio dell'app dagli agenti: `LOCALAPPDATA` e `APPDATA` su cartelle sotto `.run/2.1/`, la cartella StreamFast vera solo nel PATH per libmpv.
-- T3 | next | title: Home completa: caricare ogni riga quando sta per comparire, al massimo quattro alla volta | coder: opencode-go/deepseek | deps: T1, T2 | files: src/load_queue.rs, src/lib.rs, src/ui.rs | verify: "$HOME/.cargo/bin/cargo.exe" test | reads: R2.1-007, R0-004 | done-when: `.take(6)` non c'è più; all'arrivo dell'elenco partono le prime 4 righe e le altre solo entro circa una schermata dalla vista; mai più di 4 richieste di catalogo aperte, provato con il server finto; scorrendo fino in fondo compaiono tutti i cataloghi nell'ordine del server; una riga in attesa occupa già la sua altezza; un errore resta nella sua riga e sparisce se quel catalogo poi arriva; risposte di una connessione vecchia non contano; `cargo test` verde
+- T3 | done | title: Home completa: caricare ogni riga quando sta per comparire, al massimo quattro alla volta | coder: opencode-go/deepseek | deps: T1, T2 | files: src/load_queue.rs, src/lib.rs, src/ui.rs | verify: "$HOME/.cargo/bin/cargo.exe" test | reads: R2.1-007, R0-004 | done-when: `.take(6)` non c'è più; all'arrivo dell'elenco partono le prime 4 righe e le altre solo entro circa una schermata dalla vista; mai più di 4 richieste di catalogo aperte, provato con il server finto; scorrendo fino in fondo compaiono tutti i cataloghi nell'ordine del server; una riga in attesa occupa già la sua altezza; un errore resta nella sua riga e sparisce se quel catalogo poi arriva; risposte di una connessione vecchia non contano; `cargo test` verde
   note: la logica della coda si prova da sola, senza finestra: il coder ha un test che dice subito che cosa non va. È il task più delicato: due brief, prima `src/load_queue.rs` con i suoi test, poi l'uso in `src/ui.rs`.
   `CatalogsScheduled` non serve più. `is_loading` diventa vero finché manca l'elenco o c'è una richiesta aperta: controllare tutti i punti elencati in Interfaces e il test della disconnessione (`src/ui.rs:8288-8332`).
   Conservare il messaggio unico quando tutti i cataloghi chiesti falliscono per lo stesso motivo (`:2990`): con il server spento non deve comparire una fila di errori uguali, né una fila di riquadri vuoti senza fine.
@@ -151,4 +151,5 @@ Nuovi, nomi proposti (l'expert può rifinirli, non cambiarne il ruolo):
 ## Changes
 - 2026-12-29 router: T1 next -> done
 - 2026-12-29 router: T2 next -> done
+- 2026-12-29 router: T3 next -> done
 
