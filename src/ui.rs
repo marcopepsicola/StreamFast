@@ -1515,8 +1515,8 @@ impl StreamFastApp {
                             }
                         }
                         Err(e) => {
+                            // If another request already brought the seasons, keep them.
                             if !self.seasons_cache.contains_key(&series_id) {
-                                // Another request already brought the seasons; keep them.
                                 self.episodes_loading = false;
                                 self.episodes_error =
                                     Some(format!("Impossibile caricare le stagioni. {e}"));
