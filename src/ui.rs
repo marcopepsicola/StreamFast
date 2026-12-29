@@ -233,7 +233,9 @@ pub struct StreamFastApp {
     profile_textures: HashMap<String, TextureHandle>,
     manifest: Option<Manifest>,
     resume_items: Vec<CatalogItem>,
+    resume_error: Option<String>, // why "Continua a guardare" could not be loaded
     catalog_rows: HashMap<String, Vec<CatalogItem>>,
+    catalog_errors: HashMap<String, String>, // why a catalog is missing, by catalog id
     row_scroll_offsets: HashMap<String, f32>,
     items_by_id: HashMap<String, CatalogItem>,
     poster_textures: HashMap<String, TextureHandle>,
@@ -471,7 +473,9 @@ impl StreamFastApp {
             profile_textures: HashMap::new(),
             manifest: cached_manifest,
             resume_items: Vec::new(),
+            resume_error: None,
             catalog_rows: cached_rows,
+            catalog_errors: HashMap::new(),
             row_scroll_offsets: HashMap::new(),
             items_by_id: initial_items,
             poster_textures: HashMap::new(),
@@ -712,6 +716,8 @@ impl StreamFastApp {
         self.manifest = None;
         self.resume_items.clear();
         self.catalog_rows.clear();
+        self.resume_error = None;
+        self.catalog_errors.clear();
         self.items_by_id.clear();
         self.poster_textures.clear();
         self.posters_requested.clear();
@@ -803,6 +809,7 @@ impl StreamFastApp {
     }
 
     fn load_continue_watching(&mut self, ctx: &egui::Context) {
+        self.resume_error = None;
         let Some(ref client) = self.client else {
             return;
         };
@@ -1412,12 +1419,19 @@ impl StreamFastApp {
                     profile_id,
                     res,
                 } if gen == self.generation && profile_id == self.active_profile_id => {
-                    if let Ok(items) = res {
-                        for it in &items {
-                            self.items_by_id.insert(it.id.clone(), it.clone());
+                    match res {
+                        Ok(items) => {
+                            for it in &items {
+                                self.items_by_id.insert(it.id.clone(), it.clone());
+                            }
+                            self.load_posters(&items, ctx);
+                            self.resume_items = items;
+                            self.resume_error = None;
                         }
-                        self.load_posters(&items, ctx);
-                        self.resume_items = items;
+                        Err(e) => {
+                            self.resume_error =
+                                Some(format!("Impossibile caricare Continua a guardare. {e}"));
+                        }
                     }
                 }
                 WorkerMsg::CatalogLoaded {
@@ -1446,8 +1460,8 @@ impl StreamFastApp {
                             }
                         }
                         Err(e) => {
-                            self.status_text = format!("Catalog error: {e}");
                             self.fail_smoke(format!("Catalog error: {e}"), ctx);
+                            self.catalog_errors.insert(catalog_id, e);
                         }
                     }
                 }
@@ -2887,6 +2901,50 @@ impl StreamFastApp {
             .collect()
     }
 
+    fn catalog_error_texts(
+        &self,
+        catalogs: &[crate::types::CatalogRef],
+    ) -> Vec<(String, String)> {
+        let none_loaded = catalogs
+            .iter()
+            .all(|c| !self.catalog_rows.contains_key(&c.id));
+        if none_loaded && self.is_loading {
+            // The spinner is shown while the outcome is not known yet.
+            return Vec::new();
+        }
+        let failed: Vec<&crate::types::CatalogRef> = catalogs
+            .iter()
+            .filter(|c| self.catalog_errors.contains_key(&c.id))
+            .collect();
+        if failed.is_empty() {
+            return Vec::new();
+        }
+        if none_loaded && failed.len() > 1 {
+            let first_err = &self.catalog_errors[&failed[0].id];
+            if failed
+                .iter()
+                .all(|c| self.catalog_errors.get(&c.id) == Some(first_err))
+            {
+                return vec![(
+                    failed[0].id.clone(),
+                    format!("Impossibile caricare i cataloghi. {first_err}"),
+                )];
+            }
+        }
+        failed
+            .into_iter()
+            .map(|c| {
+                (
+                    c.id.clone(),
+                    format!(
+                        "Impossibile caricare il catalogo \"{}\". {}",
+                        c.name, self.catalog_errors[&c.id]
+                    ),
+                )
+            })
+            .collect()
+    }
+
     fn render_browse(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let catalogs = self.filtered_catalogs();
         let search_active = !self.search_submitted.is_empty();
@@ -3121,6 +3179,14 @@ impl StreamFastApp {
                     ui.add_space(32.0);
                 }
 
+                // Error for "Continua a guardare" (only on Home)
+                if self.nav == NavFilter::Home {
+                    if let Some(ref err) = self.resume_error {
+                        draw_load_error(ui, err);
+                        ui.add_space(16.0);
+                    }
+                }
+
                 // Continue Watching row (16:9 landscape cards, synced per profile; click starts the remembered version)
                 if self.nav == NavFilter::Home && !self.resume_items.is_empty() {
                     let resume_copy = self.resume_items.clone();
@@ -3173,6 +3239,34 @@ impl StreamFastApp {
                         );
                     });
                     ui.add_space(16.0);
+                    // Do not use filtered_catalogs here: it drops catalogs of any other
+                    // media type, even though they may hold titles for this page.
+                    let error_texts: Vec<String> = if let Some(ref manifest) = self.manifest {
+                        let page_catalogs: Vec<crate::types::CatalogRef> = manifest
+                            .catalogs
+                            .iter()
+                            .filter(|c| {
+                                if want_series {
+                                    !c.media_type.eq_ignore_ascii_case("movie")
+                                } else {
+                                    !is_series(&c.media_type)
+                                }
+                            })
+                            .cloned()
+                            .collect();
+                        self.catalog_error_texts(&page_catalogs)
+                            .into_iter()
+                            .map(|(_, text)| text)
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    for text in &error_texts {
+                        draw_load_error(ui, text);
+                    }
+                    if !error_texts.is_empty() {
+                        ui.add_space(16.0);
+                    }
                     if all_items.is_empty() && self.is_loading {
                         ui.vertical_centered(|ui| {
                             ui.add_space(60.0);
@@ -3180,25 +3274,34 @@ impl StreamFastApp {
                             ui.label(RichText::new("Caricamento cataloghi...").color(TEXT_MUTED));
                         });
                     } else if all_items.is_empty() {
-                        ui.horizontal(|ui| {
-                            ui.add_space(24.0);
-                            ui.label(
-                                RichText::new(if want_series {
-                                    "Nessuna serie disponibile nei cataloghi caricati."
-                                } else {
-                                    "Nessun film disponibile nei cataloghi caricati."
-                                })
-                                .color(TEXT_MUTED),
-                            );
-                        });
+                        if error_texts.is_empty() {
+                            ui.horizontal(|ui| {
+                                ui.add_space(24.0);
+                                ui.label(
+                                    RichText::new(if want_series {
+                                        "Nessuna serie disponibile nei cataloghi caricati."
+                                    } else {
+                                        "Nessun film disponibile nei cataloghi caricati."
+                                    })
+                                    .color(TEXT_MUTED),
+                                );
+                            });
+                        }
                     } else if let Some(id) = draw_poster_grid(ui, &all_items, &self.poster_textures)
                     {
                         open_detail_id = Some(id);
                     }
                     ui.add_space(24.0);
                 } else {
+                    let error_texts = self.catalog_error_texts(&catalogs);
                     for cat in &catalogs {
                         let Some(items) = self.catalog_rows.get(&cat.id) else {
+                            if let Some((_, text)) =
+                                error_texts.iter().find(|(id, _)| id == &cat.id)
+                            {
+                                draw_load_error(ui, text);
+                                ui.add_space(30.0);
+                            }
                             continue;
                         };
                         if items.is_empty() {
@@ -5314,6 +5417,18 @@ fn spawn_parallel_image_jobs(
     }
 }
 
+fn draw_load_error(ui: &mut egui::Ui, text: &str) {
+    ui.horizontal(|ui| {
+        ui.add_space(24.0);
+        ui.set_max_width(ui.available_width() - 24.0);
+        // Explicit wrap: labels in a horizontal layout do not wrap by default and
+        // long errors would be cut at the window's edge.
+        ui.add(
+            egui::Label::new(RichText::new(text).color(Color32::from_rgb(255, 120, 120))).wrap(),
+        );
+    });
+}
+
 fn draw_landscape_row(
     ui: &mut egui::Ui,
     row_id: &str,
@@ -6682,7 +6797,9 @@ mod tests {
             profile_textures: HashMap::new(),
             manifest: None,
             resume_items: Vec::new(),
+            resume_error: None,
             catalog_rows: HashMap::new(),
+            catalog_errors: HashMap::new(),
             row_scroll_offsets: HashMap::new(),
             items_by_id: HashMap::new(),
             poster_textures: HashMap::new(),
@@ -9651,5 +9768,503 @@ mod tests {
             "empty text not painted: {texts:?}"
         );
         assert!(!texts.iter().any(|t| t.contains("Impossibile")));
+    }
+
+    fn make_catalogs_app() -> StreamFastApp {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        app.client = None;
+        app.active_profile_id = Some("p1".into());
+        app.is_loading = true;
+        app.pending_catalogs = 3;
+        app.manifest = Some(Manifest {
+            id: "m".into(),
+            name: "AIO".into(),
+            version: "1.0".into(),
+            description: None,
+            logo: None,
+            types: vec!["movie".into(), "series".into()],
+            catalogs: vec![
+                crate::types::CatalogRef {
+                    media_type: "movie".into(),
+                    id: "movies".into(),
+                    name: "Film popolari".into(),
+                },
+                crate::types::CatalogRef {
+                    media_type: "movie".into(),
+                    id: "new".into(),
+                    name: "Film nuovi".into(),
+                },
+                crate::types::CatalogRef {
+                    media_type: "series".into(),
+                    id: "series".into(),
+                    name: "Serie popolari".into(),
+                },
+            ],
+        });
+        app
+    }
+
+    fn send_catalog(
+        app: &mut StreamFastApp,
+        ctx: &egui::Context,
+        id: &str,
+        res: Result<Vec<CatalogItem>, String>,
+    ) {
+        app.tx
+            .send(WorkerMsg::CatalogLoaded {
+                gen: app.generation,
+                catalog_id: id.to_string(),
+                res,
+            })
+            .unwrap();
+        app.process_messages(ctx);
+    }
+
+    fn send_resume(
+        app: &mut StreamFastApp,
+        ctx: &egui::Context,
+        res: Result<Vec<CatalogItem>, String>,
+    ) {
+        app.tx
+            .send(WorkerMsg::ResumeLoaded {
+                gen: app.generation,
+                profile_id: app.active_profile_id.clone(),
+                res,
+            })
+            .unwrap();
+        app.process_messages(ctx);
+    }
+
+    fn browse_painted_texts(
+        app: &mut StreamFastApp,
+        ctx: &egui::Context,
+        size: Vec2,
+    ) -> Vec<PaintedText> {
+        let out = run_settled_frame(ctx, size, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.render_browse(ui, ctx);
+            });
+        });
+        let (_, texts) = collect_output(&out);
+        texts
+    }
+
+    fn browse_texts(app: &mut StreamFastApp, ctx: &egui::Context) -> Vec<String> {
+        browse_painted_texts(app, ctx, Vec2::new(1000.0, 2000.0))
+            .into_iter()
+            .map(|t| t.text)
+            .collect()
+    }
+
+    #[test]
+    fn test_failed_catalog_shows_its_name_and_reason_and_the_others_stay() {
+        let mut app = make_catalogs_app();
+        let ctx = egui::Context::default();
+        let r1 = "Il server non risponde.";
+        send_catalog(
+            &mut app,
+            &ctx,
+            "movies",
+            Ok(vec![make_resume_card_item("m1", "movie", "Film Uno")]),
+        );
+        send_catalog(&mut app, &ctx, "new", Err(r1.into()));
+        send_catalog(
+            &mut app,
+            &ctx,
+            "series",
+            Ok(vec![make_resume_card_item("s1", "series", "Serie Uno")]),
+        );
+        let texts = browse_texts(&mut app, &ctx);
+        let expected =
+            "Impossibile caricare il catalogo \"Film nuovi\". Il server non risponde.";
+        assert_eq!(
+            texts.iter().filter(|t| t.as_str() == expected).count(),
+            1,
+            "error not painted: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "Film popolari"),
+            "row title missing: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "Serie popolari"),
+            "row title missing: {texts:?}"
+        );
+        let impossibili: Vec<_> = texts
+            .iter()
+            .filter(|t| t.contains("Impossibile"))
+            .collect();
+        assert_eq!(
+            impossibili.len(),
+            1,
+            "unexpected error texts: {impossibili:?}"
+        );
+    }
+
+    #[test]
+    fn test_all_catalogs_failed_for_the_same_reason_show_one_message() {
+        let mut app = make_catalogs_app();
+        let ctx = egui::Context::default();
+        let r1 = "Il server non risponde.";
+        send_catalog(&mut app, &ctx, "movies", Err(r1.into()));
+        send_catalog(&mut app, &ctx, "new", Err(r1.into()));
+        let texts = browse_texts(&mut app, &ctx);
+        assert!(
+            !texts.iter().any(|t| t.contains("Impossibile")),
+            "premature error: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "Caricamento cataloghi..."),
+            "spinner missing: {texts:?}"
+        );
+        send_catalog(&mut app, &ctx, "series", Err(r1.into()));
+        let texts = browse_texts(&mut app, &ctx);
+        let impossibili: Vec<_> = texts
+            .iter()
+            .filter(|t| t.contains("Impossibile"))
+            .collect();
+        assert_eq!(
+            impossibili.len(),
+            1,
+            "expected one error: {impossibili:?}"
+        );
+        assert_eq!(
+            impossibili[0].as_str(),
+            "Impossibile caricare i cataloghi. Il server non risponde."
+        );
+    }
+
+    #[test]
+    fn test_all_catalogs_failed_for_different_reasons_show_each_one() {
+        let mut app = make_catalogs_app();
+        let ctx = egui::Context::default();
+        let r1 = "Il server non risponde.";
+        let r2 = "Il server ha dato una risposta illeggibile.";
+        send_catalog(&mut app, &ctx, "movies", Err(r1.into()));
+        send_catalog(&mut app, &ctx, "new", Err(r1.into()));
+        send_catalog(&mut app, &ctx, "series", Err(r2.into()));
+        let texts = browse_texts(&mut app, &ctx);
+        let expected = [
+            "Impossibile caricare il catalogo \"Film popolari\". Il server non risponde.",
+            "Impossibile caricare il catalogo \"Film nuovi\". Il server non risponde.",
+            "Impossibile caricare il catalogo \"Serie popolari\". Il server ha dato una risposta illeggibile.",
+        ];
+        let impossibili: Vec<_> = texts
+            .iter()
+            .filter(|t| t.contains("Impossibile"))
+            .collect();
+        assert_eq!(
+            impossibili.len(),
+            3,
+            "expected three errors: {impossibili:?}"
+        );
+        for e in expected {
+            assert_eq!(
+                texts.iter().filter(|t| t.as_str() == e).count(),
+                1,
+                "missing error {e}: {texts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_movie_and_series_pages_show_the_error_instead_of_the_empty_text() {
+        let mut app = make_catalogs_app();
+        let ctx = egui::Context::default();
+        let r1 = "Il server non risponde.";
+        send_catalog(&mut app, &ctx, "movies", Err(r1.into()));
+        send_catalog(&mut app, &ctx, "new", Ok(vec![]));
+        send_catalog(
+            &mut app,
+            &ctx,
+            "series",
+            Ok(vec![make_resume_card_item("s1", "series", "Serie Uno")]),
+        );
+        app.nav = NavFilter::Movies;
+        let texts = browse_texts(&mut app, &ctx);
+        assert!(
+            texts.iter().any(|t| {
+                t == "Impossibile caricare il catalogo \"Film popolari\". Il server non risponde."
+            }),
+            "movie error missing: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t.contains("Nessun film disponibile")),
+            "empty text drawn: {texts:?}"
+        );
+        app.nav = NavFilter::Series;
+        let texts = browse_texts(&mut app, &ctx);
+        assert!(
+            texts.iter().any(|t| t == "Serie Uno"),
+            "series missing: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t.contains("Impossibile")),
+            "unexpected error: {texts:?}"
+        );
+
+        let mut app = make_catalogs_app();
+        send_catalog(
+            &mut app,
+            &ctx,
+            "movies",
+            Ok(vec![make_resume_card_item("m1", "movie", "Film Uno")]),
+        );
+        send_catalog(
+            &mut app,
+            &ctx,
+            "new",
+            Ok(vec![make_resume_card_item("m2", "movie", "Film Due")]),
+        );
+        send_catalog(&mut app, &ctx, "series", Err(r1.into()));
+        app.nav = NavFilter::Series;
+        let texts = browse_texts(&mut app, &ctx);
+        assert!(
+            texts.iter().any(|t| {
+                t == "Impossibile caricare il catalogo \"Serie popolari\". Il server non risponde."
+            }),
+            "series error missing: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t.contains("Nessuna serie disponibile")),
+            "empty text drawn: {texts:?}"
+        );
+        app.nav = NavFilter::Movies;
+        let texts = browse_texts(&mut app, &ctx);
+        assert!(
+            texts.iter().any(|t| t == "Film Uno"),
+            "film missing: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "Film Due"),
+            "film missing: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t.contains("Impossibile")),
+            "unexpected error: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn test_movie_page_shows_the_error_above_the_films_that_arrived() {
+        let mut app = make_catalogs_app();
+        let ctx = egui::Context::default();
+        let r1 = "Il server non risponde.";
+        send_catalog(
+            &mut app,
+            &ctx,
+            "movies",
+            Ok(vec![make_resume_card_item("m1", "movie", "Film Uno")]),
+        );
+        send_catalog(&mut app, &ctx, "new", Err(r1.into()));
+        send_catalog(&mut app, &ctx, "series", Ok(vec![]));
+        app.nav = NavFilter::Movies;
+        let texts = browse_texts(&mut app, &ctx);
+        assert!(
+            texts.iter().any(|t| t == "Film Uno"),
+            "film missing: {texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "Impossibile caricare il catalogo \"Film nuovi\". Il server non risponde."),
+            "error missing: {texts:?}"
+        );
+        app.nav = NavFilter::Series;
+        let texts = browse_texts(&mut app, &ctx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "Nessuna serie disponibile nei cataloghi caricati."),
+            "empty text missing: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t.contains("Impossibile")),
+            "unexpected error: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn test_empty_catalogs_still_show_the_empty_text() {
+        let mut app = make_catalogs_app();
+        let ctx = egui::Context::default();
+        send_catalog(&mut app, &ctx, "movies", Ok(vec![]));
+        send_catalog(&mut app, &ctx, "new", Ok(vec![]));
+        send_catalog(&mut app, &ctx, "series", Ok(vec![]));
+        app.nav = NavFilter::Movies;
+        let texts = browse_texts(&mut app, &ctx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "Nessun film disponibile nei cataloghi caricati."),
+            "movie empty text missing: {texts:?}"
+        );
+        app.nav = NavFilter::Series;
+        let texts = browse_texts(&mut app, &ctx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "Nessuna serie disponibile nei cataloghi caricati."),
+            "series empty text missing: {texts:?}"
+        );
+        app.nav = NavFilter::Home;
+        let texts = browse_texts(&mut app, &ctx);
+        assert!(
+            !texts.iter().any(|t| t.contains("Impossibile")),
+            "unexpected error: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn test_failed_continue_watching_shows_the_error_and_keeps_old_cards() {
+        let mut app = make_catalogs_app();
+        let ctx = egui::Context::default();
+        let r1 = "Il server non risponde.";
+        send_catalog(
+            &mut app,
+            &ctx,
+            "movies",
+            Ok(vec![make_resume_card_item("m1", "movie", "Film Uno")]),
+        );
+        send_catalog(&mut app, &ctx, "new", Ok(vec![]));
+        send_catalog(&mut app, &ctx, "series", Ok(vec![]));
+        send_resume(&mut app, &ctx, Err(r1.into()));
+        app.nav = NavFilter::Home;
+        let texts = browse_texts(&mut app, &ctx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "Impossibile caricare Continua a guardare. Il server non risponde."),
+            "resume error missing: {texts:?}"
+        );
+        app.nav = NavFilter::Movies;
+        let texts = browse_texts(&mut app, &ctx);
+        assert!(
+            !texts.iter().any(|t| t.contains("Impossibile")),
+            "resume error painted on Movies: {texts:?}"
+        );
+        app.nav = NavFilter::Home;
+        send_resume(
+            &mut app,
+            &ctx,
+            Ok(vec![make_resume_card_item("r1", "movie", "Ripresa Uno")]),
+        );
+        let texts = browse_texts(&mut app, &ctx);
+        assert!(
+            !texts.iter().any(|t| t.contains("Impossibile")),
+            "resume error not cleared: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "Ripresa Uno"),
+            "card missing: {texts:?}"
+        );
+        send_resume(&mut app, &ctx, Err(r1.into()));
+        let texts = browse_texts(&mut app, &ctx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "Impossibile caricare Continua a guardare. Il server non risponde."),
+            "resume error missing: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "Ripresa Uno"),
+            "old card lost: {texts:?}"
+        );
+        send_resume(
+            &mut app,
+            &ctx,
+            Ok(vec![make_resume_card_item("r1", "movie", "Ripresa Uno")]),
+        );
+        let before = browse_texts(&mut app, &ctx);
+        assert!(
+            !before.iter().any(|t| t.contains("Impossibile")),
+            "resume error not cleared: {before:?}"
+        );
+        app.tx
+            .send(WorkerMsg::ResumeLoaded {
+                gen: app.generation,
+                profile_id: Some("p2".into()),
+                res: Err(r1.into()),
+            })
+            .unwrap();
+        app.process_messages(&ctx);
+        let after = browse_texts(&mut app, &ctx);
+        assert!(
+            !after.iter().any(|t| t.contains("Impossibile")),
+            "other profile error painted: {after:?}"
+        );
+        assert!(
+            after.iter().any(|t| t == "Ripresa Uno"),
+            "card missing: {after:?}"
+        );
+    }
+
+    #[test]
+    fn test_reloading_clears_the_loading_errors() {
+        let mut app = make_catalogs_app();
+        let ctx = egui::Context::default();
+        let r1 = "Il server non risponde.";
+        send_catalog(&mut app, &ctx, "movies", Ok(vec![]));
+        send_catalog(&mut app, &ctx, "new", Ok(vec![]));
+        send_catalog(&mut app, &ctx, "series", Ok(vec![]));
+        send_resume(&mut app, &ctx, Err(r1.into()));
+        let texts = browse_texts(&mut app, &ctx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "Impossibile caricare Continua a guardare. Il server non risponde."),
+            "resume error missing: {texts:?}"
+        );
+        app.load_continue_watching(&ctx);
+        let texts = browse_texts(&mut app, &ctx);
+        assert!(
+            !texts.iter().any(|t| t.contains("Impossibile")),
+            "resume error not cleared: {texts:?}"
+        );
+
+        send_catalog(&mut app, &ctx, "movies", Err(r1.into()));
+        send_resume(&mut app, &ctx, Err(r1.into()));
+        app.base_url = "http://127.0.0.1:9".into();
+        app.connect(&ctx);
+        assert!(app.catalog_errors.is_empty(), "connect must clear catalog_errors");
+        assert!(app.resume_error.is_none(), "connect must clear resume_error");
+    }
+
+    #[test]
+    fn test_long_loading_error_wraps_inside_the_window() {
+        let mut app = make_catalogs_app();
+        let ctx = egui::Context::default();
+        let long = "Il server non risponde. Controlla l'indirizzo, la connessione e che il server sia acceso.";
+        send_catalog(
+            &mut app,
+            &ctx,
+            "movies",
+            Ok(vec![make_resume_card_item("m1", "movie", "Film Uno")]),
+        );
+        send_catalog(&mut app, &ctx, "new", Err(long.into()));
+        send_catalog(&mut app, &ctx, "series", Ok(vec![]));
+        let painted = browse_painted_texts(&mut app, &ctx, Vec2::new(700.0, 2000.0));
+        let err = painted
+            .iter()
+            .find(|t| t.text.starts_with("Impossibile caricare il catalogo"))
+            .unwrap_or_else(|| {
+                panic!(
+                    "error not painted: {:?}",
+                    painted.iter().map(|t| t.text.clone()).collect::<Vec<_>>()
+                )
+            });
+        assert!(
+            err.rows > 1,
+            "error did not wrap: rows={}",
+            err.rows
+        );
+        assert!(
+            err.rect.right() <= 700.0,
+            "error overflows window: right={}",
+            err.rect.right()
+        );
     }
 }
