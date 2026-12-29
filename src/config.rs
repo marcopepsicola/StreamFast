@@ -34,8 +34,7 @@ pub fn config_path() -> Option<PathBuf> {
     }
 }
 
-pub fn load_config() -> Option<AioConfig> {
-    let path = config_path()?;
+fn load_config_at(path: &std::path::Path) -> Option<AioConfig> {
     let bytes = fs::read(path).ok()?;
     let cfg: AioConfig = serde_json::from_slice(&bytes).ok()?;
     if cfg.base_url.trim().is_empty() {
@@ -44,19 +43,70 @@ pub fn load_config() -> Option<AioConfig> {
     Some(cfg)
 }
 
-pub fn save_config(cfg: &AioConfig) -> Result<(), String> {
-    let path = config_path().ok_or_else(|| "Impossibile determinare la cartella config".to_string())?;
+fn save_config_at(path: &std::path::Path, cfg: &AioConfig) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Errore creazione cartella config: {e}"))?;
     }
     let json = serde_json::to_vec_pretty(cfg)
         .map_err(|e| format!("Errore serializzazione config: {e}"))?;
-    fs::write(&path, json).map_err(|e| format!("Errore salvataggio config: {e}"))
+    fs::write(path, json).map_err(|e| format!("Errore salvataggio config: {e}"))
+}
+
+pub fn load_config() -> Option<AioConfig> {
+    load_config_at(&config_path()?)
+}
+
+pub fn save_config(cfg: &AioConfig) -> Result<(), String> {
+    let path =
+        config_path().ok_or_else(|| "Impossibile determinare la cartella config".to_string())?;
+    save_config_at(&path, cfg)
 }
 
 pub fn clear_config() {
     if let Some(path) = config_path() {
         let _ = fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+
+    #[test]
+    fn test_config_roundtrip_and_empty_url_rejection() {
+        let base = std::env::var_os("STREAMFAST_TEST_TMPDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = base.join(format!(
+            "sf_cfg_{}_{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let path = dir.join("config.json");
+        let cfg = AioConfig {
+            base_url: "https://example.com/jellyfin".into(),
+            uuid: "user1".into(),
+            password: "pw".into(),
+            active_profile_id: Some("prof1".into()),
+            default_audio_lang: Some("IT".into()),
+            default_sub_lang: Some("Nessuno".into()),
+        };
+        save_config_at(&path, &cfg).unwrap();
+        assert_eq!(load_config_at(&path), Some(cfg.clone()));
+
+        let empty_cfg = AioConfig {
+            base_url: "   ".into(),
+            ..cfg
+        };
+        save_config_at(&path, &empty_cfg).unwrap();
+        assert_eq!(load_config_at(&path), None);
+
+        fs::write(&path, b"corrupt").unwrap();
+        assert_eq!(load_config_at(&path), None);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

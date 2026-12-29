@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -47,24 +47,34 @@ fn hash_key(s: &str) -> String {
     format!("{h:016x}")
 }
 
-fn image_path(url: &str) -> Option<PathBuf> {
-    Some(cache_dir()?.join("images").join(format!("{}.img", hash_key(url))))
+fn image_path_in(dir: &Path, url: &str) -> PathBuf {
+    dir.join("images").join(format!("{}.img", hash_key(url)))
 }
 
-pub fn load_image_bytes(url: &str) -> Option<Vec<u8>> {
-    let path = image_path(url)?;
+pub fn load_image_bytes_in(dir: &Path, url: &str) -> Option<Vec<u8>> {
+    let path = image_path_in(dir, url);
     fs::read(path).ok().filter(|b| !b.is_empty())
 }
 
-pub fn save_image_bytes(url: &str, bytes: &[u8]) {
+pub fn save_image_bytes_in(dir: &Path, url: &str, bytes: &[u8]) {
     if bytes.is_empty() {
         return;
     }
-    if let Some(path) = image_path(url) {
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let _ = fs::write(path, bytes);
+    let path = image_path_in(dir, url);
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(path, bytes);
+}
+
+pub fn load_image_bytes(url: &str) -> Option<Vec<u8>> {
+    let dir = cache_dir()?;
+    load_image_bytes_in(&dir, url)
+}
+
+pub fn save_image_bytes(url: &str, bytes: &[u8]) {
+    if let Some(dir) = cache_dir() {
+        save_image_bytes_in(&dir, url, bytes);
     }
 }
 
@@ -72,10 +82,8 @@ fn profiles_path() -> Option<PathBuf> {
     Some(cache_dir()?.join("profiles.json"))
 }
 
-pub fn save_profiles(profiles: &[Profile]) {
-    let Some(path) = profiles_path() else {
-        return;
-    };
+pub fn save_profiles_in(dir: &Path, profiles: &[Profile]) {
+    let path = dir.join("profiles.json");
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -93,10 +101,14 @@ pub fn save_profiles(profiles: &[Profile]) {
     }
 }
 
-pub fn load_profiles() -> Vec<Profile> {
-    let Some(path) = profiles_path() else {
-        return Vec::new();
-    };
+pub fn save_profiles(profiles: &[Profile]) {
+    if let Some(dir) = cache_dir() {
+        save_profiles_in(&dir, profiles);
+    }
+}
+
+pub fn load_profiles_in(dir: &Path) -> Vec<Profile> {
+    let path = dir.join("profiles.json");
     let Ok(bytes) = fs::read(path) else {
         return Vec::new();
     };
@@ -109,7 +121,7 @@ pub fn load_profiles() -> Vec<Profile> {
             let avatar_rgba = p
                 .avatar_url
                 .as_deref()
-                .and_then(load_image_bytes)
+                .and_then(|u| load_image_bytes_in(dir, u))
                 .and_then(|b| image::load_from_memory(&b).ok())
                 .map(|img| {
                     let rgba = img.to_rgba8();
@@ -130,6 +142,13 @@ pub fn load_profiles() -> Vec<Profile> {
             }
         })
         .collect()
+}
+
+pub fn load_profiles() -> Vec<Profile> {
+    let Some(dir) = cache_dir() else {
+        return Vec::new();
+    };
+    load_profiles_in(&dir)
 }
 
 pub fn clear_profiles() {
@@ -164,13 +183,12 @@ fn catalogs_path() -> Option<PathBuf> {
     Some(cache_dir()?.join("catalogs.json"))
 }
 
-pub fn save_catalogs(
+pub fn save_catalogs_in(
+    dir: &Path,
     manifest: &crate::types::Manifest,
     rows: &std::collections::HashMap<String, Vec<crate::types::CatalogItem>>,
 ) {
-    let Some(path) = catalogs_path() else {
-        return;
-    };
+    let path = dir.join("catalogs.json");
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -206,11 +224,22 @@ pub fn save_catalogs(
     }
 }
 
-pub fn load_catalogs() -> Option<(
+pub fn save_catalogs(
+    manifest: &crate::types::Manifest,
+    rows: &std::collections::HashMap<String, Vec<crate::types::CatalogItem>>,
+) {
+    if let Some(dir) = cache_dir() {
+        save_catalogs_in(&dir, manifest, rows);
+    }
+}
+
+pub fn load_catalogs_in(
+    dir: &Path,
+) -> Option<(
     crate::types::Manifest,
     std::collections::HashMap<String, Vec<crate::types::CatalogItem>>,
 )> {
-    let path = catalogs_path()?;
+    let path = dir.join("catalogs.json");
     let bytes = fs::read(path).ok()?;
     let payload: CachedCatalogs = serde_json::from_slice(&bytes).ok()?;
     let rows = payload
@@ -241,8 +270,127 @@ pub fn load_catalogs() -> Option<(
     Some((payload.manifest, rows))
 }
 
+pub fn load_catalogs() -> Option<(
+    crate::types::Manifest,
+    std::collections::HashMap<String, Vec<crate::types::CatalogItem>>,
+)> {
+    let dir = cache_dir()?;
+    load_catalogs_in(&dir)
+}
+
 pub fn clear_catalogs() {
     if let Some(path) = catalogs_path() {
         let _ = fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{CatalogItem, CatalogRef, Manifest};
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let base = std::env::var_os("STREAMFAST_TEST_TMPDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let d = base.join(format!(
+            "sf_cache_{name}_{}_{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn test_hash_key_deterministic_fnv1a() {
+        let a = hash_key("https://example.com/poster.png");
+        let b = hash_key("https://example.com/poster.png");
+        let c = hash_key("https://example.com/other.png");
+        assert_eq!(a.len(), 16);
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+    }
+
+    #[test]
+    fn test_cached_profiles_and_catalogs_roundtrip_and_corrupt() {
+        let dir = temp_dir("roundtrip");
+        let profiles = vec![Profile {
+            id: "p1".into(),
+            name: "Marco".into(),
+            uuid: "u1".into(),
+            password: Some("secret-not-cached".into()),
+            avatar_url: Some("https://example.com/a.png".into()),
+            avatar_rgba: None,
+        }];
+        save_profiles_in(&dir, &profiles);
+        let loaded = load_profiles_in(&dir);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, "p1");
+        assert_eq!(loaded[0].name, "Marco");
+        assert_eq!(loaded[0].uuid, "u1");
+        assert!(loaded[0].password.is_none());
+
+        // Corrupt JSON gracefully returns empty Vec.
+        fs::write(dir.join("profiles.json"), b"{not json").unwrap();
+        assert!(load_profiles_in(&dir).is_empty());
+
+        let mut rows = HashMap::new();
+        rows.insert(
+            "movies".into(),
+            vec![CatalogItem {
+                id: "m1".into(),
+                media_type: "movie".into(),
+                name: "Film 1".into(),
+                poster: None,
+                backdrop: None,
+                poster_shape: None,
+                description: Some("Desc".into()),
+                release_info: Some("2024".into()),
+                imdb_rating: Some("8.1".into()),
+                progress_percent: Some(33.5),
+                genres: vec!["Sci-Fi".into()],
+                cast: vec!["Actor".into()],
+                poster_rgba: None,
+            }],
+        );
+        let manifest = Manifest {
+            id: "m".into(),
+            name: "AIO".into(),
+            version: "1.0".into(),
+            description: None,
+            logo: None,
+            types: vec!["movie".into()],
+            catalogs: vec![CatalogRef {
+                media_type: "movie".into(),
+                id: "movies".into(),
+                name: "Film".into(),
+            }],
+        };
+        save_catalogs_in(&dir, &manifest, &rows);
+        let (back_manifest, back_rows) = load_catalogs_in(&dir).expect("catalogs roundtrip");
+        assert_eq!(back_manifest.catalogs[0].id, "movies");
+        assert_eq!(back_rows["movies"][0].name, "Film 1");
+        assert_eq!(back_rows["movies"][0].progress_percent, Some(33.5));
+
+        // Corrupt catalogs JSON gracefully returns None.
+        fs::write(dir.join("catalogs.json"), b"{corrupt").unwrap();
+        assert!(load_catalogs_in(&dir).is_none());
+
+        // Image byte cache roundtrip & empty-byte guard.
+        save_image_bytes_in(&dir, "https://example.com/empty.png", &[]);
+        assert!(load_image_bytes_in(&dir, "https://example.com/empty.png").is_none());
+        save_image_bytes_in(&dir, "https://example.com/poster.png", b"PNGDATA");
+        assert_eq!(
+            load_image_bytes_in(&dir, "https://example.com/poster.png").as_deref(),
+            Some(&b"PNGDATA"[..])
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

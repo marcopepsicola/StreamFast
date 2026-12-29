@@ -1,0 +1,531 @@
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use streamfast::aiostreams::{normalize_lang_code, AioStreamsClient};
+use streamfast::types::{AioConfig, AudioCodec, DynamicRange, VideoCodec};
+
+struct MockJellyfinServer {
+    base_url: String,
+    stop: Arc<AtomicBool>,
+    stopped_reports: Arc<Mutex<Vec<String>>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl MockJellyfinServer {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock jellyfin");
+        listener.set_nonblocking(true).expect("set nonblocking");
+        let port = listener.local_addr().unwrap().port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped_reports = Arc::new(Mutex::new(Vec::new()));
+        let stop_c = Arc::clone(&stop);
+        let reports_c = Arc::clone(&stopped_reports);
+
+        let thread = thread::spawn(move || {
+            while !stop_c.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        handle_jf_conn(&mut stream, &reports_c);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        Self {
+            base_url: format!("http://127.0.0.1:{port}/jellyfin"),
+            stop,
+            stopped_reports,
+            thread: Some(thread),
+        }
+    }
+
+    fn client(&self) -> AioStreamsClient {
+        AioStreamsClient::new(AioConfig {
+            base_url: self.base_url.clone(),
+            uuid: "demo_user".into(),
+            password: "demo_pass".into(),
+            active_profile_id: None,
+            default_audio_lang: Some("IT".into()),
+            default_sub_lang: Some("IT".into()),
+        })
+    }
+}
+
+impl Drop for MockJellyfinServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = self.thread.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, String)> {
+    let mut buf = Vec::with_capacity(2048);
+    let mut tmp = [0u8; 1024];
+    let mut header_end = None;
+    loop {
+        match stream.read(&mut tmp) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&tmp[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                    }
+                }
+                if let Some(hend) = header_end {
+                    let hdr = String::from_utf8_lossy(&buf[..hend]);
+                    let cl = hdr
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            if k.trim().eq_ignore_ascii_case("content-length") {
+                                v.trim().parse::<usize>().ok()
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or(0);
+                    if buf.len() >= hend + cl {
+                        break;
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    let hend = header_end?;
+    let hdr = String::from_utf8_lossy(&buf[..hend]).to_string();
+    let body = String::from_utf8_lossy(&buf[hend..]).to_string();
+    let first = hdr.lines().next()?;
+    let mut parts = first.split_whitespace();
+    let method = parts.next()?.to_string();
+    let path = parts.next()?.to_string();
+    Some((method, path, body))
+}
+
+fn send_json(stream: &mut TcpStream, status: &str, body: &str) {
+    let resp = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(resp.as_bytes());
+}
+
+fn handle_jf_conn(stream: &mut TcpStream, stopped_reports: &Arc<Mutex<Vec<String>>>) {
+    let Some((method, full_path, body)) = read_http_request(stream) else {
+        return;
+    };
+    let path = full_path.split('?').next().unwrap_or(&full_path);
+
+    if method == "POST" && path == "/jellyfin/Users/AuthenticateByName" {
+        send_json(
+            stream,
+            "200 OK",
+            r#"{"AccessToken":"tok-123","User":{"Id":"u1","Name":"Marco"}}"#,
+        );
+        return;
+    }
+    if method == "GET" && path == "/jellyfin/Users" {
+        send_json(
+            stream,
+            "200 OK",
+            r#"[{"Id":"u1","Name":"Marco","PrimaryImageTag":"img1"}]"#,
+        );
+        return;
+    }
+    if method == "GET" && path == "/jellyfin/Users/u1/Views" {
+        send_json(
+            stream,
+            "200 OK",
+            r#"{"Items":[
+                {"Id":"v_movies","Name":"Film","CollectionType":"movies"},
+                {"Id":"v_series","Name":"Serie","CollectionType":"tvshows"}
+            ]}"#,
+        );
+        return;
+    }
+    if method == "GET" && path == "/jellyfin/Users/u1/Items/Resume" {
+        send_json(
+            stream,
+            "200 OK",
+            r#"{"Items":[
+                {
+                    "Id":"m1",
+                    "Name":"Dune Parte Due",
+                    "Type":"Movie",
+                    "ProductionYear":2024,
+                    "CommunityRating":8.6,
+                    "Overview":"Epopea sci-fi.",
+                    "Genres":["Sci-Fi","Avventura"],
+                    "People":[{"Name":"Timothée Chalamet","Type":"Actor"}],
+                    "BackdropImageTags":["bd1"],
+                    "UserData":{"PlayedPercentage":42.5}
+                }
+            ]}"#,
+        );
+        return;
+    }
+    if method == "GET" && path == "/jellyfin/Users/u1/Items" {
+        if full_path.contains("SearchTerm=Dune") {
+            send_json(
+                stream,
+                "200 OK",
+                r#"{"Items":[{"Id":"m1","Name":"Dune Parte Due","Type":"Movie","ProductionYear":2024}]}"#,
+            );
+        } else if full_path.contains("ParentId=v_movies") {
+            send_json(
+                stream,
+                "200 OK",
+                r#"{"Items":[
+                    {"Id":"m1","Name":"Dune Parte Due","Type":"Movie","ProductionYear":2024,"Genres":["Sci-Fi"]},
+                    {"Id":"m2","Name":"It (2017)","Type":"Movie","ProductionYear":2017,"Genres":["Horror"]}
+                ]}"#,
+            );
+        } else {
+            send_json(
+                stream,
+                "200 OK",
+                r#"{"Items":[{"Id":"s1","Name":"Severance","Type":"Series","ProductionYear":2022}]}"#,
+            );
+        }
+        return;
+    }
+    if method == "GET" && path == "/jellyfin/Shows/s1/Seasons" {
+        send_json(
+            stream,
+            "200 OK",
+            r#"{"Items":[{"Id":"sea1","Name":"Stagione 1","IndexNumber":1}]}"#,
+        );
+        return;
+    }
+    if method == "GET" && path == "/jellyfin/Shows/s1/Episodes" {
+        send_json(
+            stream,
+            "200 OK",
+            r#"{"Items":[{"Id":"ep1","Name":"Good News About Hell","IndexNumber":1,"ParentIndexNumber":1,"RunTimeTicks":34200000000}]}"#,
+        );
+        return;
+    }
+    if method == "POST" && path == "/jellyfin/Items/m1/PlaybackInfo" {
+        send_json(
+            stream,
+            "200 OK",
+            r#"{"MediaSources":[
+                {
+                    "Id":"ms_remux",
+                    "Name":"Dune.2024.4K.REMUX",
+                    "Container":"mkv",
+                    "Size":21474836480,
+                    "MediaStreams":[
+                        {"Type":"Video","Codec":"hevc","Width":3840,"Height":2160,"VideoRange":"HDR","VideoRangeType":"DOVIWithHDR10"},
+                        {"Type":"Audio","Codec":"aac","Language":"eng","Channels":2,"IsDefault":false},
+                        {"Type":"Audio","Codec":"truehd","Language":"ita","Channels":8,"IsDefault":true,"AudioSpatialFormat":"DolbyAtmos","DisplayTitle":"Italiano TrueHD 7.1 Atmos"},
+                        {"Type":"Subtitle","Language":"eng"},
+                        {"Type":"Subtitle","Language":"fre"},
+                        {"Type":"Subtitle","Language":"spa"},
+                        {"Type":"Subtitle","Language":"ger"},
+                        {"Type":"Subtitle","Language":"por"},
+                        {"Type":"Subtitle","Language":"rus"},
+                        {"Type":"Subtitle","Language":"jpn"},
+                        {"Type":"Subtitle","Language":"kor"},
+                        {"Type":"Subtitle","Language":"ita"},
+                        {"Type":"Subtitle","Language":"zho"}
+                    ]
+                },
+                {
+                    "Id":"ms_sdr_no_sub",
+                    "Name":"Movie.2024.DV.SUBS.1080p",
+                    "Container":"mkv",
+                    "Size":3221225472,
+                    "MediaStreams":[
+                        {"Type":"Video","Codec":"h264","Width":1920,"Height":1080,"VideoRange":"SDR","VideoRangeType":"SDR"},
+                        {"Type":"Audio","Codec":"eac3","Language":"eng","Channels":6}
+                    ]
+                },
+                {
+                    "Id":"ms_edge_cases",
+                    "Name":"Edge.Case.DV.File",
+                    "Container":"mkv",
+                    "Size":536870912,
+                    "MediaStreams":[
+                        {"Type":"video","Codec":"mjpeg","Width":600,"Height":900},
+                        {"Type":"video","Codec":"h264","Width":1920,"Height":1080,"VideoRangeType":"DOVIInvalid"},
+                        {"Type":"audio","Codec":"ac3","Language":"und","ChannelLayout":"5.1","DisplayTitle":"Italiano 5.1"},
+                        {"Type":"audio","Codec":"aac","Language":"none","Channels":2,"DisplayTitle":"Español Stereo"},
+                        {"Type":"audio","Codec":"opus","Language":"n/a","Channels":2,"DisplayTitle":"Français"},
+                        {"Type":"audio","Codec":"flac","Language":"zxx","Channels":2,"DisplayTitle":"Russo"},
+                        {"Type":"audio","Codec":"aac","Language":"mis","Channels":2,"DisplayTitle":"Polacco"},
+                        {"Type":"subtitle","Language":"pt-BR"},
+                        {"Type":"subtitle","Language":"es-419"}
+                    ]
+                }
+            ]}"#,
+        );
+        return;
+    }
+    if method == "POST" && path == "/jellyfin/Sessions/Playing/Stopped" {
+        stopped_reports.lock().unwrap().push(body);
+        send_json(stream, "204 No Content", "");
+        return;
+    }
+    send_json(stream, "404 Not Found", r#"{"error":"not found"}"#);
+}
+
+#[test]
+fn test_jellyfin_full_flow_and_mediastreams_fidelity() {
+    let srv = MockJellyfinServer::start();
+    let client = srv.client();
+
+    let profiles = client.fetch_profiles().expect("fetch_profiles");
+    assert_eq!(profiles.len(), 1);
+    assert_eq!(profiles[0].name, "Marco");
+
+    let manifest = client.fetch_manifest().expect("fetch_manifest");
+    assert_eq!(manifest.catalogs.len(), 2);
+
+    let resume = client.fetch_continue_watching(None).expect("resume");
+    assert_eq!(resume.len(), 1);
+    assert_eq!(resume[0].genres, vec!["Sci-Fi", "Avventura"]);
+    assert_eq!(resume[0].cast, vec!["Timothée Chalamet"]);
+    assert_eq!(resume[0].progress_percent, Some(42.5));
+
+    let movies = client.fetch_catalog("movie", "v_movies").expect("movies");
+    assert_eq!(movies.len(), 2);
+
+    let seasons = client.fetch_seasons("s1").expect("seasons");
+    assert_eq!(seasons.len(), 1);
+    let eps = client.fetch_episodes("s1", &seasons[0]).expect("episodes");
+    assert_eq!(eps.len(), 1);
+    assert_eq!(eps[0].runtime_minutes, Some(57));
+
+    let search = client.search("Dune", &manifest.catalogs).expect("search");
+    assert_eq!(search.len(), 1);
+    assert_eq!(search[0].id, "m1");
+
+    let streams = client.fetch_streams("movie", "m1").expect("PlaybackInfo");
+    assert_eq!(streams.len(), 3);
+
+    // 1. Rich 4K REMUX: codec & channel match highest-channel/IsDefault TrueHD 7.1 Atmos track.
+    let s0 = &streams[0];
+    assert!(s0.has_probed_media_streams);
+    assert_eq!(s0.resolution.as_deref(), Some("2160p"));
+    assert_eq!(s0.video_codec, Some(VideoCodec::Hevc));
+    assert_eq!(s0.dynamic_range, DynamicRange::DolbyVision);
+    assert!(s0.dolby_atmos);
+    assert_eq!(s0.audio_codec, Some(AudioCodec::TrueHd));
+    assert_eq!(s0.probed_audio_channels, Some(8));
+    assert_eq!(s0.probed_audio_langs, vec!["EN", "IT"]);
+    assert_eq!(s0.probed_sub_langs.len(), 10);
+    assert!(s0.probed_sub_langs.contains(&"IT".to_string()));
+    assert_eq!(s0.size_label.as_deref(), Some("20.0 GB"));
+
+    // 2. Probed SDR overrides title "DV", and 0 sub tracks with has_probed_media_streams=true.
+    let s1 = &streams[1];
+    assert!(s1.has_probed_media_streams);
+    assert_eq!(s1.dynamic_range, DynamicRange::Sdr);
+    assert!(s1.probed_sub_langs.is_empty());
+    assert_eq!(s1.audio_codec, Some(AudioCodec::Eac3));
+    assert_eq!(s1.probed_audio_channels, Some(6));
+
+    // 3. Lowercase types, skip mjpeg cover art, reject DOVIInvalid, Unicode label langs, ChannelLayout.
+    let s2 = &streams[2];
+    assert!(s2.has_probed_media_streams);
+    assert_eq!(s2.video_codec, Some(VideoCodec::H264));
+    assert_eq!(s2.resolution.as_deref(), Some("1080p"));
+    assert_eq!(s2.dynamic_range, DynamicRange::Sdr);
+    assert_eq!(s2.audio_codec, Some(AudioCodec::Ac3));
+    assert_eq!(s2.probed_audio_channels, Some(6));
+    assert_eq!(s2.probed_audio_langs, vec!["IT", "ES", "FR", "RU", "PL"]);
+    assert_eq!(s2.probed_sub_langs, vec!["PT", "ES"]);
+    assert_eq!(s2.size_label.as_deref(), Some("512 MB"));
+
+    // Report playback stopped.
+    client.report_playback_stopped("m1", 123.0);
+    let reports = srv.stopped_reports.lock().unwrap();
+    assert_eq!(reports.len(), 1);
+    assert!(reports[0].contains("\"ItemId\":\"m1\""));
+}
+
+#[test]
+fn test_stremio_behavior_hints_and_description() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock stremio");
+    let port = listener.local_addr().unwrap().port();
+    let base = format!("http://127.0.0.1:{port}");
+    let base_c = base.clone();
+    let handle = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = read_http_request(&mut stream);
+        let body = format!(
+            r#"{{"streams":[{{
+                "name":"AIO\n4K",
+                "title":"My Movie",
+                "description":"Seeders: 42",
+                "url":"{base_c}/media/file.mkv",
+                "behaviorHints":{{"videoSize":5368709120,"filename":"My.Movie.2024.2160p.HEVC.ITA.5.1.mkv"}}
+            }}]}}"#
+        );
+        send_json(&mut stream, "200 OK", &body);
+    });
+
+    let client = AioStreamsClient::new(AioConfig {
+        base_url: base,
+        uuid: "u".into(),
+        password: "p".into(),
+        active_profile_id: None,
+        default_audio_lang: None,
+        default_sub_lang: None,
+    });
+    let streams = client.fetch_streams("movie", "tt123").expect("stremio streams");
+    handle.join().unwrap();
+
+    assert_eq!(streams.len(), 1);
+    let s = &streams[0];
+    assert!(!s.has_probed_media_streams);
+    assert_eq!(s.resolution.as_deref(), Some("2160p"));
+    assert_eq!(s.video_codec, Some(VideoCodec::Hevc));
+    assert_eq!(s.size_label.as_deref(), Some("5.0 GB"));
+    assert!(s.title.contains("My Movie"));
+    assert!(s.title.contains("Seeders: 42"));
+    assert!(
+        s.title.contains("My.Movie.2024.2160p.HEVC.ITA.5.1.mkv"),
+        "behaviorHints.filename must be preserved in stream.title for UI badges: {:?}",
+        s.title
+    );
+}
+
+#[test]
+fn test_normalize_lang_code_edge_cases() {
+    assert_eq!(normalize_lang_code("none"), "");
+    assert_eq!(normalize_lang_code("n/a"), "");
+    assert_eq!(normalize_lang_code("N/A"), "");
+    assert_eq!(normalize_lang_code("zxx"), "");
+    assert_eq!(normalize_lang_code("mis"), "");
+    assert_eq!(normalize_lang_code("und"), "");
+    assert_eq!(normalize_lang_code("mul"), "");
+    assert_eq!(normalize_lang_code("pt-BR"), "PT");
+    assert_eq!(normalize_lang_code("es-419"), "ES");
+    assert_eq!(normalize_lang_code("ESPAÑOL"), "ES");
+    assert_eq!(normalize_lang_code("FRANÇAIS"), "FR");
+    assert_eq!(normalize_lang_code("spa"), "ES");
+    assert_eq!(normalize_lang_code("ger"), "DE");
+    assert_eq!(normalize_lang_code("jpn"), "JA");
+    assert_eq!(normalize_lang_code("ita"), "IT");
+    assert_eq!(normalize_lang_code("fre"), "FR");
+    assert_eq!(normalize_lang_code("eng."), "EN");
+    assert_eq!(normalize_lang_code("ita,"), "IT");
+    assert_eq!(normalize_lang_code("fre;"), "FR");
+}
+
+#[test]
+fn test_m2_cover_art_only_m3_ddp_boundaries_and_m4_audio_codec_channel_pairing() {
+    // M3: DD+/DDP word boundaries
+    let oddp = AioStreamsClient::parse_stream_metadata("AIO", "Movie.2024.ODDP.1080p", "http://x");
+    assert_eq!(oddp.audio_codec, None, "ODDP must not match DDP");
+    let addp = AioStreamsClient::parse_stream_metadata("AIO", "Movie.2024.ADD+.1080p", "http://x");
+    assert_eq!(addp.audio_codec, None, "ADD+ must not match DD+");
+    for valid in [
+        "Movie.2024.DDP5.1.1080p",
+        "Movie.2024.DD+5.1.1080p",
+        "Movie.2024.DD+.1080p",
+        "Movie.2024.DDP2.0.1080p",
+    ] {
+        let p = AioStreamsClient::parse_stream_metadata("AIO", valid, "http://x");
+        assert_eq!(p.audio_codec, Some(AudioCodec::Eac3), "expected Eac3 on {valid}");
+    }
+
+    // M2 & M4 via mock Jellyfin PlaybackInfo
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock jf edge");
+    let port = listener.local_addr().unwrap().port();
+    let base = format!("http://127.0.0.1:{port}/jellyfin");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_c = Arc::clone(&stop);
+    listener.set_nonblocking(true).unwrap();
+
+    let handle = thread::spawn(move || {
+        while !stop_c.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let Some((method, full_path, _)) = read_http_request(&mut stream) else {
+                        continue;
+                    };
+                    let path = full_path.split('?').next().unwrap_or(&full_path);
+                    if method == "POST" && path == "/jellyfin/Users/AuthenticateByName" {
+                        send_json(
+                            &mut stream,
+                            "200 OK",
+                            r#"{"AccessToken":"tok-edge","User":{"Id":"u1","Name":"Marco"}}"#,
+                        );
+                    } else if method == "POST" && path == "/jellyfin/Items/m_edge/PlaybackInfo" {
+                        send_json(
+                            &mut stream,
+                            "200 OK",
+                            r#"{"MediaSources":[
+                                {
+                                    "Id":"ms_cover_only",
+                                    "Name":"Movie.2024.ITA.ENG.SUBS.1080p",
+                                    "Container":"mkv",
+                                    "MediaStreams":[
+                                        {"Type":"video","Codec":"mjpeg","Width":600,"Height":900}
+                                    ]
+                                },
+                                {
+                                    "Id":"ms_audio_mismatch",
+                                    "Name":"Movie.2024.1080p",
+                                    "Container":"mkv",
+                                    "MediaStreams":[
+                                        {"Type":"video","Codec":"hevc","Width":1920,"Height":1080},
+                                        {"Type":"audio","Channels":8,"Codec":null,"Language":"eng"},
+                                        {"Type":"audio","Channels":2,"Codec":"ac3","Language":"ita"}
+                                    ]
+                                }
+                            ]}"#,
+                        );
+                    } else {
+                        send_json(&mut stream, "404 Not Found", "{}");
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let client = AioStreamsClient::new(AioConfig {
+        base_url: base,
+        uuid: "demo_user".into(),
+        password: "demo_pass".into(),
+        active_profile_id: None,
+        default_audio_lang: None,
+        default_sub_lang: None,
+    });
+    let streams = client.fetch_streams("movie", "m_edge").expect("PlaybackInfo");
+    stop.store(true, Ordering::Relaxed);
+    handle.join().unwrap();
+
+    assert_eq!(streams.len(), 2);
+    // M2: Cover-art-only mjpeg must NOT mark has_probed_media_streams = true.
+    assert!(
+        !streams[0].has_probed_media_streams,
+        "cover-art-only mjpeg must set has_probed_media_streams=false"
+    );
+    // M4: Winning 8ch track with Codec=None must NOT inherit Ac3 from lower-channel 2ch track.
+    assert_eq!(streams[1].probed_audio_channels, Some(8));
+    assert_eq!(
+        streams[1].audio_codec, None,
+        "winning 8ch track with Codec=None must not pair with 2ch ac3 track"
+    );
+}

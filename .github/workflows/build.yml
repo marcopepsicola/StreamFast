@@ -58,7 +58,8 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
-      - name: Run unit tests
+      - name: Run unit tests (Linux/macOS)
+        if: runner.os != 'Windows'
         run: cargo test --lib
 
       - name: Fetch and embed libmpv-2.dll (Windows)
@@ -81,6 +82,17 @@ jobs:
             throw "Failed to extract assets/libmpv-2.dll"
           }
           Write-Host "Embedded assets/libmpv-2.dll ($((Get-Item assets/libmpv-2.dll).Length) bytes)"
+
+      - name: Run full test suite with real libmpv-2.dll (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path "Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $destDir = Join-Path $env:LOCALAPPDATA "StreamFast"
+          New-Item -ItemType Directory -Force -Path $destDir | Out-Null
+          Copy-Item "assets/libmpv-2.dll" (Join-Path $destDir "libmpv-2-$ver.dll") -Force
+          $env:PATH = (Resolve-Path "assets").Path + ";" + $env:PATH
+          cargo test --all-targets
 
       - name: Build release binary
         run: cargo build --release
@@ -129,9 +141,9 @@ jobs:
             <key>CFBundleIdentifier</key>
             <string>com.streamfast.app</string>
             <key>CFBundleVersion</key>
-            <string>1.1.0</string>
+            <string>1.1.1</string>
             <key>CFBundleShortVersionString</key>
-            <string>1.1.0</string>
+            <string>1.1.1</string>
             <key>CFBundleExecutable</key>
             <string>streamfast</string>
             <key>CFBundleIconFile</key>

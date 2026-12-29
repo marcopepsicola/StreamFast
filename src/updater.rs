@@ -110,28 +110,63 @@ pub fn check_for_update() -> Result<Option<UpdateInfo>, String> {
     }))
 }
 
-pub fn cleanup_old_files() {
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
-    {
-        if let Ok(exe) = std::env::current_exe() {
-            let old = exe.with_extension("old");
-            if old.exists() {
-                let _ = std::fs::remove_file(&old);
-            }
-            if let Some(parent) = exe.parent() {
-                if let Ok(entries) = std::fs::read_dir(parent) {
-                    for entry in entries.flatten() {
-                        let name = entry.file_name();
-                        let name_str = name.to_string_lossy();
-                        if name_str.starts_with(".streamfast-update-")
-                            || name_str.ends_with(".old")
-                        {
-                            let _ = std::fs::remove_file(entry.path());
-                        }
-                    }
+pub fn cleanup_old_files_in_dirs(
+    exe_dir: Option<&std::path::Path>,
+    current_exe: Option<&std::path::Path>,
+    local_streamfast_dir: Option<&std::path::Path>,
+    current_pkg_version: &str,
+) {
+    if let Some(exe) = current_exe {
+        let old = exe.with_extension("old");
+        if old.exists() {
+            let _ = std::fs::remove_file(&old);
+        }
+    }
+    if let Some(parent) = exe_dir {
+        if let Ok(entries) = std::fs::read_dir(parent) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                if name_str.starts_with(".streamfast-update-") || name_str.ends_with(".old") {
+                    let _ = std::fs::remove_file(entry.path());
                 }
             }
         }
+    }
+    if let Some(sf_dir) = local_streamfast_dir {
+        let keep = format!("libmpv-2-{current_pkg_version}.dll");
+        if let Ok(entries) = std::fs::read_dir(sf_dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                let is_old_versioned = name_str.starts_with("libmpv-2-")
+                    && name_str.ends_with(".dll")
+                    && name_str != keep;
+                let is_stale_tmp = name_str.starts_with(".libmpv-2") && name_str.ends_with(".tmp");
+                if is_old_versioned || is_stale_tmp {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
+}
+
+pub fn cleanup_old_files() {
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    {
+        let exe = std::env::current_exe().ok();
+        let exe_dir = exe.as_deref().and_then(|p| p.parent());
+        #[cfg(target_os = "windows")]
+        let local_sf = std::env::var_os("LOCALAPPDATA")
+            .map(|d| std::path::PathBuf::from(d).join("StreamFast"));
+        #[cfg(not(target_os = "windows"))]
+        let local_sf: Option<std::path::PathBuf> = None;
+        cleanup_old_files_in_dirs(
+            exe_dir,
+            exe.as_deref(),
+            local_sf.as_deref(),
+            CURRENT_VERSION,
+        );
     }
 }
 
@@ -215,8 +250,11 @@ pub fn download_and_install(info: &UpdateInfo) -> Result<String, String> {
 pub fn local_libmpv_path() -> Option<std::path::PathBuf> {
     #[cfg(target_os = "windows")]
     {
-        std::env::var_os("LOCALAPPDATA")
-            .map(|d| std::path::PathBuf::from(d).join("StreamFast").join("libmpv-2.dll"))
+        std::env::var_os("LOCALAPPDATA").map(|d| {
+            std::path::PathBuf::from(d)
+                .join("StreamFast")
+                .join(format!("libmpv-2-{CURRENT_VERSION}.dll"))
+        })
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -233,11 +271,28 @@ pub fn download_libmpv() -> Result<String, String> {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("Errore creazione cartella: {e}"))?;
         }
-        let url =
-            "https://github.com/marcopepsicola/StreamFast/releases/latest/download/libmpv-2.dll";
         let agent = build_agent();
+        let rel_resp = agent
+            .get(LATEST_RELEASE_API)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", &format!("StreamFast/{CURRENT_VERSION}"))
+            .call()
+            .map_err(|e| format!("Controllo release libmpv fallito: {e}"))?;
+        let rel_bytes = rel_resp
+            .into_body()
+            .read_to_vec()
+            .map_err(|e| format!("Errore lettura release libmpv: {e}"))?;
+        let release: ReleaseDto = serde_json::from_slice(&rel_bytes)
+            .map_err(|e| format!("Errore parsing release libmpv: {e}"))?;
+        let asset = release
+            .assets
+            .into_iter()
+            .find(|a| a.name.eq_ignore_ascii_case("libmpv-2.dll"))
+            .ok_or_else(|| {
+                "libmpv-2.dll è già integrata nell'eseguibile ufficiale streamfast-windows-x86_64.exe (nessun download separato disponibile).".to_string()
+            })?;
         let resp = agent
-            .get(url)
+            .get(&asset.browser_download_url)
             .header("User-Agent", &format!("StreamFast/{CURRENT_VERSION}"))
             .call()
             .map_err(|e| format!("Download libmpv-2.dll fallito: {e}"))?;
@@ -269,5 +324,71 @@ pub fn download_libmpv() -> Result<String, String> {
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         Err("Piattaforma non supportata.".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+
+    #[test]
+    fn test_parse_version() {
+        assert_eq!(parse_version("v1.1.1"), Some((1, 1, 1)));
+        assert_eq!(parse_version("1.2.3-beta"), Some((1, 2, 3)));
+        assert_eq!(parse_version("V2.0"), Some((2, 0, 0)));
+        assert_eq!(parse_version("invalid"), None);
+        assert_eq!(CURRENT_VERSION, "1.1.1");
+    }
+
+    #[test]
+    fn test_cleanup_old_files_removes_stale_dlls_and_keeps_current() {
+        let base = std::env::var_os("STREAMFAST_TEST_TMPDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let root = base.join(format!(
+            "sf_updater_{}_{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let exe_dir = root.join("bin");
+        let sf_dir = root.join("local");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        std::fs::create_dir_all(&sf_dir).unwrap();
+
+        let cur_exe = exe_dir.join("streamfast.exe");
+        let old_exe = exe_dir.join("streamfast.old");
+        let upd_tmp = exe_dir.join(".streamfast-update-1.1.1.tmp");
+        let old_dll = sf_dir.join("libmpv-2-1.1.0.dll");
+        let cur_dll = sf_dir.join("libmpv-2-1.1.1.dll");
+        let tmp_dll = sf_dir.join(".libmpv-2-1.1.1.dll.1234.tmp");
+        let other_file = sf_dir.join("keep.txt");
+
+        for p in [
+            &cur_exe,
+            &old_exe,
+            &upd_tmp,
+            &old_dll,
+            &cur_dll,
+            &tmp_dll,
+            &other_file,
+        ] {
+            std::fs::write(p, b"data").unwrap();
+        }
+
+        cleanup_old_files_in_dirs(Some(&exe_dir), Some(&cur_exe), Some(&sf_dir), "1.1.1");
+
+        assert!(cur_exe.exists());
+        assert!(!old_exe.exists());
+        assert!(!upd_tmp.exists());
+        assert!(!old_dll.exists());
+        assert!(cur_dll.exists());
+        assert!(!tmp_dll.exists());
+        assert!(other_file.exists());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

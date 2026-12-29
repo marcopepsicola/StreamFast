@@ -94,6 +94,14 @@ struct StreamsResponseDto {
     streams: Vec<StreamDto>,
 }
 
+#[derive(Debug, Deserialize, Default)]
+struct StreamBehaviorHints {
+    #[serde(default, rename = "videoSize")]
+    video_size: Option<u64>,
+    #[serde(default)]
+    filename: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 struct StreamDto {
     #[serde(default)]
@@ -104,6 +112,8 @@ struct StreamDto {
     description: Option<String>,
     #[serde(default)]
     url: Option<String>,
+    #[serde(default, rename = "behaviorHints")]
+    behavior_hints: Option<StreamBehaviorHints>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -243,12 +253,22 @@ struct JfMediaStream {
     language: Option<String>,
     #[serde(default, rename = "Channels")]
     channels: Option<u32>,
+    #[serde(default, rename = "ChannelLayout")]
+    channel_layout: Option<String>,
+    #[serde(default, rename = "IsDefault")]
+    is_default: Option<bool>,
+    #[serde(default, rename = "Width")]
+    width: Option<u32>,
     #[serde(default, rename = "Height")]
     height: Option<u32>,
     #[serde(default, rename = "VideoRange")]
     video_range: Option<String>,
     #[serde(default, rename = "VideoRangeType")]
     video_range_type: Option<String>,
+    #[serde(default, rename = "Profile")]
+    profile: Option<String>,
+    #[serde(default, rename = "AudioSpatialFormat")]
+    audio_spatial_format: Option<String>,
     #[serde(default, rename = "Title")]
     title: Option<String>,
     #[serde(default, rename = "DisplayTitle")]
@@ -512,8 +532,43 @@ impl AioStreamsClient {
                 continue;
             }
             let name = s.name.unwrap_or_default();
-            let title = s.title.or(s.description).unwrap_or_default();
-            out.push(parse_stream_metadata(&name, &title, &resolved_url));
+            let raw_title = match (
+                s.title.as_deref().map(str::trim).filter(|t| !t.is_empty()),
+                s.description
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty()),
+            ) {
+                (Some(t), Some(d)) if !t.eq_ignore_ascii_case(d) && !t.contains(d) => {
+                    format!("{t}\n{d}")
+                }
+                (Some(t), _) => t.to_string(),
+                (None, Some(d)) => d.to_string(),
+                (None, None) => String::new(),
+            };
+            let hints = s.behavior_hints.as_ref();
+            let filename = hints
+                .and_then(|h| h.filename.as_deref())
+                .map(str::trim)
+                .filter(|f| !f.is_empty());
+            let mut title = if raw_title.is_empty() {
+                filename.unwrap_or("").to_string()
+            } else {
+                raw_title
+            };
+            if let Some(fn_str) = filename {
+                if !title.to_ascii_lowercase().contains(&fn_str.to_ascii_lowercase()) {
+                    title = format!("{title}\n{fn_str}");
+                }
+            }
+            let mut parsed = parse_stream_metadata(&name, &title, &resolved_url);
+            parsed.title = title;
+            if parsed.size_label.is_none() {
+                if let Some(sz) = hints.and_then(|h| h.video_size).filter(|&b| b > 0) {
+                    parsed.size_label = Some(format_byte_size(sz));
+                }
+            }
+            out.push(parsed);
         }
         Ok(out)
     }
@@ -1014,88 +1069,153 @@ impl AioStreamsClient {
             };
             let title = ms.name.unwrap_or_else(|| "Stream".to_string());
             let mut parsed = parse_stream_metadata(&title, &title, &raw_url);
+            let mut saw_probed_video = false;
+            let mut saw_probed_audio = false;
+            let mut saw_probed_subtitle = false;
+            let mut best_audio_rank: Option<(u32, bool)> = None;
+            let mut best_audio_codec: Option<AudioCodec> = None;
+            let mut best_audio_channels: Option<u32> = None;
             for s in &ms.media_streams {
-                match s.stream_type.as_deref() {
-                    Some("Video") => {
-                        if parsed.resolution.is_none() {
-                            if let Some(h) = s.height {
-                                parsed.resolution = Some(if h >= 1800 {
-                                    "2160p".to_string()
-                                } else if h >= 900 {
-                                    "1080p".to_string()
-                                } else if h >= 600 {
-                                    "720p".to_string()
-                                } else {
-                                    format!("{h}p")
-                                });
-                            }
+                let stype = s
+                    .stream_type
+                    .as_deref()
+                    .map(|t| t.trim().to_ascii_lowercase());
+                match stype.as_deref() {
+                    Some("video") if !saw_probed_video => {
+                        let codec_lower = s
+                            .codec
+                            .as_deref()
+                            .map(|c| c.trim().to_ascii_lowercase())
+                            .unwrap_or_default();
+                        // Skip embedded cover art / attached image streams.
+                        if matches!(
+                            codec_lower.as_str(),
+                            "mjpeg" | "jpeg" | "png" | "bmp" | "webp" | "gif" | "mjp" | "tiff"
+                        ) {
+                            continue;
                         }
-                        if parsed.video_codec.is_none() {
-                            if let Some(ref c) = s.codec {
-                                parsed.video_codec = match c.to_ascii_lowercase().as_str() {
-                                    "hevc" | "h265" => Some(VideoCodec::Hevc),
-                                    "h264" | "avc" => Some(VideoCodec::H264),
-                                    "av1" => Some(VideoCodec::Av1),
-                                    "vp9" => Some(VideoCodec::Vp9),
-                                    other => Some(VideoCodec::Unknown(other.to_string())),
-                                };
-                            }
+                        saw_probed_video = true;
+                        let w = s.width.unwrap_or(0);
+                        let h = s.height.unwrap_or(0);
+                        if w > 0 || h > 0 {
+                            parsed.resolution = Some(if w >= 3400 || h >= 1800 {
+                                "2160p".to_string()
+                            } else if w >= 1700 || h >= 900 {
+                                "1080p".to_string()
+                            } else if w >= 1100 || h >= 600 {
+                                "720p".to_string()
+                            } else if h > 0 {
+                                format!("{h}p")
+                            } else {
+                                format!("{w}w")
+                            });
                         }
-                        if parsed.dynamic_range == DynamicRange::Sdr {
-                            let vr = format!(
-                                "{} {}",
-                                s.video_range_type.as_deref().unwrap_or(""),
-                                s.video_range.as_deref().unwrap_or("")
-                            )
-                            .to_ascii_uppercase();
-                            if vr.contains("DOVI") || vr.contains("DOLBY") {
-                                parsed.dynamic_range = DynamicRange::DolbyVision;
-                            } else if vr.contains("HDR10PLUS") || vr.contains("HDR10+") {
-                                parsed.dynamic_range = DynamicRange::Hdr10Plus;
-                            } else if vr.contains("HDR") {
-                                parsed.dynamic_range = DynamicRange::Hdr10;
-                            } else if vr.contains("HLG") {
-                                parsed.dynamic_range = DynamicRange::Hlg;
-                            }
+                        if !codec_lower.is_empty() {
+                            parsed.video_codec = match codec_lower.as_str() {
+                                "hevc" | "h265" | "hvc1" | "hev1" => Some(VideoCodec::Hevc),
+                                "h264" | "avc" | "avc1" => Some(VideoCodec::H264),
+                                "av1" | "av01" => Some(VideoCodec::Av1),
+                                "vp9" | "vp09" => Some(VideoCodec::Vp9),
+                                other => Some(VideoCodec::Unknown(other.to_string())),
+                            };
+                        }
+                        let raw_vr = format!(
+                            "{} {}",
+                            s.video_range_type.as_deref().unwrap_or(""),
+                            s.video_range.as_deref().unwrap_or("")
+                        )
+                        .to_ascii_uppercase();
+                        let vr_clean = raw_vr.replace("DOVIINVALID", "");
+                        if vr_clean.contains("DOVI") || vr_clean.contains("DOLBY") {
+                            parsed.dynamic_range = DynamicRange::DolbyVision;
+                        } else if vr_clean.contains("HDR10PLUS") || vr_clean.contains("HDR10+") {
+                            parsed.dynamic_range = DynamicRange::Hdr10Plus;
+                        } else if vr_clean.contains("HDR") {
+                            parsed.dynamic_range = DynamicRange::Hdr10;
+                        } else if vr_clean.contains("HLG") {
+                            parsed.dynamic_range = DynamicRange::Hlg;
+                        } else if vr_clean.contains("SDR") || raw_vr.contains("DOVIINVALID") {
+                            parsed.dynamic_range = DynamicRange::Sdr;
                         }
                     }
-                    Some("Audio") => {
-                        if let Some(ref lang) = s.language {
-                            let code = normalize_lang_code(lang);
-                            if !code.is_empty() && !parsed.probed_audio_langs.contains(&code) {
+                    Some("audio") => {
+                        saw_probed_audio = true;
+                        let lang_code = s
+                            .language
+                            .as_deref()
+                            .map(normalize_lang_code)
+                            .filter(|c| !c.is_empty())
+                            .or_else(|| {
+                                extract_lang_from_stream_label(
+                                    s.display_title.as_deref().unwrap_or(""),
+                                    s.title.as_deref().unwrap_or(""),
+                                )
+                            });
+                        if let Some(code) = lang_code {
+                            if !parsed.probed_audio_langs.contains(&code) {
                                 parsed.probed_audio_langs.push(code);
                             }
                         }
-                        if parsed.probed_audio_channels.is_none() {
-                            parsed.probed_audio_channels = s.channels.filter(|&c| c > 0);
-                        }
-                        if parsed.audio_codec.is_none() {
-                            if let Some(ref c) = s.codec {
-                                parsed.audio_codec = match c.to_ascii_lowercase().as_str() {
-                                    "eac3" | "ec-3" => Some(AudioCodec::Eac3),
-                                    "ac3" => Some(AudioCodec::Ac3),
-                                    "truehd" => Some(AudioCodec::TrueHd),
-                                    "dts" | "dca" => Some(AudioCodec::Dts),
-                                    "opus" => Some(AudioCodec::Opus),
-                                    "flac" => Some(AudioCodec::Flac),
-                                    "aac" => Some(AudioCodec::Aac),
-                                    other => Some(AudioCodec::Unknown(other.to_string())),
-                                };
+                        let ch = s
+                            .channels
+                            .filter(|&c| c > 0)
+                            .or_else(|| {
+                                s.channel_layout
+                                    .as_deref()
+                                    .and_then(channels_from_layout)
+                            });
+                        let ch_val = ch.unwrap_or(0);
+                        let is_def = s.is_default.unwrap_or(false);
+                        let rank = (ch_val, is_def);
+                        let parsed_codec = s.codec.as_deref().and_then(|c| {
+                            let cl = c.trim().to_ascii_lowercase();
+                            if cl.is_empty() {
+                                None
+                            } else {
+                                Some(match cl.as_str() {
+                                    "eac3" | "ec-3" | "e-ac-3" => AudioCodec::Eac3,
+                                    "ac3" | "ac-3" => AudioCodec::Ac3,
+                                    "truehd" | "mlp" => AudioCodec::TrueHd,
+                                    "dts" | "dca" => AudioCodec::Dts,
+                                    "opus" => AudioCodec::Opus,
+                                    "flac" => AudioCodec::Flac,
+                                    "aac" => AudioCodec::Aac,
+                                    other => AudioCodec::Unknown(other.to_string()),
+                                })
                             }
+                        });
+                        if best_audio_rank.map_or(true, |prev| rank > prev) {
+                            best_audio_rank = Some(rank);
+                            best_audio_codec = parsed_codec;
+                            best_audio_channels = (ch_val > 0).then_some(ch_val);
                         }
-                        let combined_title = format!(
-                            "{} {}",
+                        let combined_audio = format!(
+                            "{} {} {} {}",
                             s.title.as_deref().unwrap_or(""),
-                            s.display_title.as_deref().unwrap_or("")
-                        );
-                        if combined_title.to_ascii_uppercase().contains("ATMOS") {
+                            s.display_title.as_deref().unwrap_or(""),
+                            s.profile.as_deref().unwrap_or(""),
+                            s.audio_spatial_format.as_deref().unwrap_or(""),
+                        )
+                        .to_ascii_uppercase();
+                        if combined_audio.contains("ATMOS") || combined_audio.contains("JOC") {
                             parsed.dolby_atmos = true;
                         }
                     }
-                    Some("Subtitle") => {
-                        if let Some(ref lang) = s.language {
-                            let code = normalize_lang_code(lang);
-                            if !code.is_empty() && !parsed.probed_sub_langs.contains(&code) {
+                    Some("subtitle") => {
+                        saw_probed_subtitle = true;
+                        let lang_code = s
+                            .language
+                            .as_deref()
+                            .map(normalize_lang_code)
+                            .filter(|c| !c.is_empty())
+                            .or_else(|| {
+                                extract_lang_from_stream_label(
+                                    s.display_title.as_deref().unwrap_or(""),
+                                    s.title.as_deref().unwrap_or(""),
+                                )
+                            });
+                        if let Some(code) = lang_code {
+                            if !parsed.probed_sub_langs.contains(&code) {
                                 parsed.probed_sub_langs.push(code);
                             }
                         }
@@ -1103,14 +1223,17 @@ impl AioStreamsClient {
                     _ => {}
                 }
             }
+            parsed.has_probed_media_streams =
+                saw_probed_video || saw_probed_audio || saw_probed_subtitle;
+            if saw_probed_audio {
+                parsed.audio_codec = best_audio_codec;
+                if let Some(ch) = best_audio_channels {
+                    parsed.probed_audio_channels = Some(ch);
+                }
+            }
             if parsed.size_label.is_none() {
                 if let Some(sz) = ms.size.filter(|&b| b > 0) {
-                    let gb = sz as f64 / (1024.0 * 1024.0 * 1024.0);
-                    parsed.size_label = if gb >= 1.0 {
-                        Some(format!("{gb:.1} GB"))
-                    } else {
-                        Some(format!("{:.0} MB", sz as f64 / (1024.0 * 1024.0)))
-                    };
+                    parsed.size_label = Some(format_byte_size(sz));
                 }
             }
             out.push(parsed);
@@ -1418,8 +1541,7 @@ pub fn parse_stream_metadata(name: &str, title: &str, url: &str) -> StreamVersio
 
     let audio_codec = if contains_token(&upper, "TRUEHD") {
         Some(AudioCodec::TrueHd)
-    } else if upper.contains("DD+")
-        || upper.contains("DDP")
+    } else if contains_ddp_token(&upper)
         || contains_token(&upper, "EAC3")
         || upper.contains("E-AC-3")
         || upper.contains("DOLBY DIGITAL PLUS")
@@ -1466,23 +1588,148 @@ pub fn parse_stream_metadata(name: &str, title: &str, url: &str) -> StreamVersio
         probed_audio_langs: Vec::new(),
         probed_sub_langs: Vec::new(),
         probed_audio_channels: None,
+        has_probed_media_streams: false,
     }
 }
 
-fn normalize_lang_code(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
+pub fn normalize_lang_code(raw: &str) -> String {
+    let trimmed = raw
+        .trim()
+        .trim_matches(|c: char| matches!(c, '.' | ',' | ';' | ':'))
+        .to_lowercase();
+    if matches!(
+        trimmed.as_str(),
+        "" | "und" | "unk" | "unknown" | "none" | "n/a" | "na" | "zxx" | "mis" | "mul"
+    ) {
+        return String::new();
+    }
+    let base = trimmed
+        .split(|c: char| matches!(c, '-' | '_' | ' ' | '/'))
+        .next()
+        .unwrap_or("")
+        .trim_matches(|c: char| matches!(c, '.' | ',' | ';' | ':'));
+    match base {
         "ita" | "it" | "italian" | "italiano" => "IT".to_string(),
-        "eng" | "en" | "english" => "EN".to_string(),
-        "spa" | "esp" | "es" | "spanish" => "ES".to_string(),
-        "fra" | "fre" | "fr" | "french" => "FR".to_string(),
-        "deu" | "ger" | "de" | "german" => "DE".to_string(),
-        "jpn" | "ja" | "japanese" => "JA".to_string(),
-        "por" | "pt" | "portuguese" => "PT".to_string(),
-        "rus" | "ru" | "russian" => "RU".to_string(),
-        "kor" | "ko" | "korean" => "KO".to_string(),
-        "chi" | "zho" | "zh" | "chinese" => "ZH".to_string(),
-        "und" | "" => String::new(),
-        other => other.chars().take(3).collect::<String>().to_ascii_uppercase(),
+        "eng" | "en" | "english" | "inglese" => "EN".to_string(),
+        "spa" | "esp" | "es" | "spanish" | "spagnolo" | "español" | "latino" => "ES".to_string(),
+        "fra" | "fre" | "fr" | "french" | "francese" | "français" => "FR".to_string(),
+        "deu" | "ger" | "de" | "german" | "tedesco" | "deutsch" => "DE".to_string(),
+        "jpn" | "jap" | "ja" | "japanese" | "giapponese" => "JA".to_string(),
+        "por" | "pt" | "portuguese" | "portoghese" | "português" => "PT".to_string(),
+        "rus" | "ru" | "russian" | "russo" => "RU".to_string(),
+        "kor" | "ko" | "korean" | "coreano" => "KO".to_string(),
+        "chi" | "zho" | "zh" | "chinese" | "mandarin" | "cinese" => "ZH".to_string(),
+        "pol" | "pl" | "polish" | "polacco" => "PL".to_string(),
+        "nld" | "dut" | "nl" | "dutch" | "olandese" => "NL".to_string(),
+        "tur" | "tr" | "turkish" | "turco" => "TR".to_string(),
+        "ara" | "ar" | "arabic" | "arabo" => "AR".to_string(),
+        "hin" | "hi" | "hindi" => "HI".to_string(),
+        "und" | "unk" | "unknown" | "none" | "n/a" | "na" | "zxx" | "mis" | "mul" | "" => {
+            String::new()
+        }
+        other => other
+            .chars()
+            .filter(|c| c.is_ascii_alphabetic())
+            .take(3)
+            .collect::<String>()
+            .to_ascii_uppercase(),
+    }
+}
+
+fn extract_lang_from_stream_label(display_title: &str, title: &str) -> Option<String> {
+    let combined = format!("{display_title} {title}");
+    let lower = combined.to_lowercase();
+    for (code, tokens) in [
+        ("IT", &["italian", "italiano", "ita"][..]),
+        ("EN", &["english", "inglese", "eng"][..]),
+        (
+            "ES",
+            &["spanish", "spagnolo", "español", "latino", "spa", "esp"][..],
+        ),
+        ("FR", &["french", "francese", "français", "fra", "fre"][..]),
+        (
+            "DE",
+            &["german", "deutsch", "tedesco", "deu", "ger"][..],
+        ),
+        ("JA", &["japanese", "giapponese", "jpn", "jap"][..]),
+        (
+            "PT",
+            &["portuguese", "portoghese", "português", "por"][..],
+        ),
+        ("RU", &["russian", "russo", "rus"][..]),
+        ("KO", &["korean", "coreano", "kor"][..]),
+        ("ZH", &["chinese", "mandarin", "cinese", "chi", "zho"][..]),
+        ("PL", &["polish", "polacco", "pol"][..]),
+        ("NL", &["dutch", "olandese", "nld", "dut"][..]),
+        ("TR", &["turkish", "turco", "tur"][..]),
+        ("AR", &["arabic", "arabo", "ara"][..]),
+        ("HI", &["hindi", "hin"][..]),
+    ] {
+        if tokens.iter().any(|t| contains_token_unicode(&lower, t)) {
+            return Some(code.to_string());
+        }
+    }
+    None
+}
+
+fn contains_token_unicode(haystack: &str, token: &str) -> bool {
+    if token.is_empty() || haystack.len() < token.len() {
+        return false;
+    }
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(token) {
+        let idx = start + rel;
+        let end = idx + token.len();
+        let left_ok = haystack[..idx]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric());
+        let right_ok = haystack[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric());
+        if left_ok && right_ok {
+            return true;
+        }
+        let step = haystack[idx..]
+            .chars()
+            .next()
+            .map(char::len_utf8)
+            .unwrap_or(1);
+        start = idx + step;
+    }
+    false
+}
+
+fn format_byte_size(bytes: u64) -> String {
+    let gb = bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+    if gb >= 1.0 {
+        format!("{gb:.1} GB")
+    } else {
+        format!("{:.0} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+fn channels_from_layout(layout: &str) -> Option<u32> {
+    let l = layout.trim().to_ascii_lowercase();
+    if l.contains("7.1") {
+        Some(8)
+    } else if l.contains("6.1") {
+        Some(7)
+    } else if l.contains("5.1") {
+        Some(6)
+    } else if l.contains("5.0") {
+        Some(5)
+    } else if l.contains("4.0") || l.contains("quad") {
+        Some(4)
+    } else if l.contains("2.1") {
+        Some(3)
+    } else if l.contains("stereo") || l.contains("2.0") {
+        Some(2)
+    } else if l.contains("mono") || l.contains("1.0") {
+        Some(1)
+    } else {
+        None
     }
 }
 
@@ -1502,6 +1749,30 @@ fn contains_token(haystack: &str, token: &str) -> bool {
             return true;
         }
         start = idx + 1;
+    }
+    false
+}
+
+fn contains_ddp_token(haystack_upper: &str) -> bool {
+    let bytes = haystack_upper.as_bytes();
+    for token in ["DD+", "DDP"] {
+        let t_bytes = token.as_bytes();
+        if bytes.len() < t_bytes.len() {
+            continue;
+        }
+        let mut start = 0;
+        while let Some(pos) = haystack_upper[start..].find(token) {
+            let idx = start + pos;
+            let left_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
+            let right_idx = idx + t_bytes.len();
+            // Allow end, delimiter, or digit channels (e.g. DDP5.1, DD+5.1, DDP2.0),
+            // while rejecting words like "ODDP", "ADD+", or "DDPA".
+            let right_ok = right_idx == bytes.len() || !bytes[right_idx].is_ascii_alphabetic();
+            if left_ok && right_ok {
+                return true;
+            }
+            start = idx + 1;
+        }
     }
     false
 }

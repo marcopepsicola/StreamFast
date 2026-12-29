@@ -23,10 +23,10 @@ use crate::updater::{self, UpdateInfo};
 
 const BG_DARK: Color32 = Color32::from_rgb(10, 12, 16);
 const BG_HERO: Color32 = Color32::from_rgb(16, 18, 25);
-const BG_SURFACE: Color32 = Color32::from_rgb(18, 21, 28);
-const BG_CARD: Color32 = Color32::from_rgb(24, 28, 36);
-const BG_CARD_HOVER: Color32 = Color32::from_rgb(36, 42, 54);
-const BORDER_SUBTLE: Color32 = Color32::from_rgb(44, 50, 62);
+const BG_SURFACE: Color32 = Color32::from_rgb(16, 19, 26);
+const BG_CARD: Color32 = Color32::from_rgb(28, 33, 44);
+const BG_CARD_HOVER: Color32 = Color32::from_rgb(40, 47, 62);
+const BORDER_SUBTLE: Color32 = Color32::from_rgb(56, 65, 82);
 const ACCENT_RED: Color32 = Color32::from_rgb(229, 9, 20);
 const TEXT_PRIMARY: Color32 = Color32::from_rgb(244, 245, 248);
 const TEXT_MUTED: Color32 = Color32::from_rgb(156, 163, 176);
@@ -73,7 +73,7 @@ pub enum AppMode {
     SmokeTest,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum NavFilter {
     Home,
     Movies,
@@ -96,6 +96,10 @@ enum WorkerMsg {
     ManifestLoaded {
         gen: u64,
         res: Result<Manifest, String>,
+    },
+    CatalogsScheduled {
+        gen: u64,
+        count: usize,
     },
     CatalogLoaded {
         gen: u64,
@@ -129,6 +133,7 @@ enum WorkerMsg {
     EpisodesLoaded {
         gen: u64,
         series_id: String,
+        season_id: String,
         res: Result<Vec<Episode>, String>,
     },
     EpisodeThumbLoaded {
@@ -194,6 +199,7 @@ pub struct StreamFastApp {
     status_text: String,
     error_text: Option<String>,
     is_loading: bool,
+    pending_catalogs: usize,
 
     // Updater state
     available_update: Option<UpdateInfo>,
@@ -223,6 +229,7 @@ pub struct StreamFastApp {
     episodes_cache: HashMap<String, Vec<Episode>>,
     seasons_series_id: Option<String>,
     selected_season_idx: usize,
+    selected_season_id: Option<String>,
     episodes: Vec<Episode>,
     episodes_loading: bool,
     episode_textures: HashMap<String, TextureHandle>,
@@ -379,6 +386,7 @@ impl StreamFastApp {
             status_text: String::new(),
             error_text: None,
             is_loading: false,
+            pending_catalogs: 0,
             available_update: None,
             update_in_progress: false,
             update_status: None,
@@ -407,6 +415,7 @@ impl StreamFastApp {
             episodes_cache: HashMap::new(),
             seasons_series_id: None,
             selected_season_idx: 0,
+            selected_season_id: None,
             episodes: Vec::new(),
             episodes_loading: false,
             episode_textures: HashMap::new(),
@@ -568,6 +577,7 @@ impl StreamFastApp {
         self.generation += 1;
         let gen = self.generation;
         self.is_loading = true;
+        self.pending_catalogs = 0;
         self.error_text = None;
         self.status_text = "Connessione...".to_string();
         if self.mode != AppMode::Normal {
@@ -628,18 +638,22 @@ impl StreamFastApp {
             let ctx_m = ctx.clone();
             thread::spawn(move || {
                 let manifest_res = c.fetch_manifest();
-                let catalogs = manifest_res
+                let catalogs: Vec<_> = manifest_res
                     .as_ref()
                     .ok()
-                    .map(|m| m.catalogs.clone())
+                    .map(|m| m.catalogs.iter().take(6).cloned().collect())
                     .unwrap_or_default();
                 let _ = tx_m.send(WorkerMsg::ManifestLoaded {
                     gen,
                     res: manifest_res,
                 });
+                let _ = tx_m.send(WorkerMsg::CatalogsScheduled {
+                    gen,
+                    count: catalogs.len(),
+                });
                 ctx_m.request_repaint();
 
-                for cat in catalogs.into_iter().take(6) {
+                for cat in catalogs {
                     let cc = Arc::clone(&c);
                     let tx_c = tx_m.clone();
                     let ctx_c = ctx_m.clone();
@@ -721,6 +735,7 @@ impl StreamFastApp {
         self.seasons.clear();
         self.seasons_series_id = None;
         self.selected_season_idx = 0;
+        self.selected_season_id = None;
         self.episodes.clear();
         self.episodes_loading = false;
         self.episode_textures.clear();
@@ -779,8 +794,10 @@ impl StreamFastApp {
     }
 
     fn load_episodes(&mut self, series_id: &str, season: Season, ctx: &egui::Context) {
+        self.selected_season_id = Some(season.id.clone());
         let cache_key = format!("{series_id}:{}", season.id);
         if let Some(cached) = self.episodes_cache.get(&cache_key).cloned() {
+            self.load_episode_thumbs(&cached, ctx);
             self.episodes = cached;
             self.episodes_loading = false;
             self.selected_episode_id = None;
@@ -800,6 +817,7 @@ impl StreamFastApp {
         let gen = self.generation;
         let client = Arc::clone(client);
         let series_id = series_id.to_string();
+        let season_id = season.id.clone();
         let tx = self.tx.clone();
         let ctx = ctx.clone();
 
@@ -808,6 +826,7 @@ impl StreamFastApp {
             let _ = tx.send(WorkerMsg::EpisodesLoaded {
                 gen,
                 series_id,
+                season_id,
                 res,
             });
             ctx.request_repaint();
@@ -964,6 +983,8 @@ impl StreamFastApp {
             self.status_text = format!("Errore apertura: {e}");
             return;
         }
+        self.player.set_volume(self.volume as f64);
+        self.player.set_muted(self.muted);
         if let Err(e) = self.player.play() {
             self.player_error = Some(e.clone());
             self.status_text = format!("Errore riproduzione: {e}");
@@ -981,19 +1002,19 @@ impl StreamFastApp {
         }
         self.applied_default_tracks = true;
 
-        if self.default_audio_lang != "Default" {
-            let target = self.default_audio_lang.to_ascii_uppercase();
-            if let Some(t) = audio_tracks.iter().find(|t| t.label.to_ascii_uppercase().contains(&target)) {
-                self.player.set_audio_track(t.id);
-                self.selected_audio = t.label.clone();
+        if self.selected_audio != "Default" {
+            if let Some(id) = find_matching_track_id(&audio_tracks, &self.selected_audio) {
+                if let Some(t) = audio_tracks.iter().find(|t| t.id == id) {
+                    self.player.set_audio_track(t.id);
+                    self.selected_audio = t.label.clone();
+                }
             }
         }
-        if self.default_sub_lang == "Nessuno" {
+        if self.selected_sub == "Nessuno" {
             self.player.set_sub_track(0);
             self.selected_sub = "Nessuno".to_string();
-        } else {
-            let target = self.default_sub_lang.to_ascii_uppercase();
-            if let Some(t) = sub_tracks.iter().find(|t| t.label.to_ascii_uppercase().contains(&target)) {
+        } else if let Some(id) = find_matching_track_id(&sub_tracks, &self.selected_sub) {
+            if let Some(t) = sub_tracks.iter().find(|t| t.id == id) {
                 self.player.set_sub_track(t.id);
                 self.selected_sub = t.label.clone();
             }
@@ -1070,10 +1091,12 @@ impl StreamFastApp {
                             self.view = View::Profiles;
                         }
                         if empty {
+                            self.pending_catalogs = 0;
                             self.is_loading = false;
                         }
                     }
                     Err(e) => {
+                        self.pending_catalogs = 0;
                         self.is_loading = false;
                         self.error_text = Some(format!("Errore connessione: {e}"));
                         self.status_text = format!("Errore: {e}");
@@ -1081,6 +1104,12 @@ impl StreamFastApp {
                         self.fail_smoke(format!("Manifest error: {e}"), ctx);
                     }
                 },
+                WorkerMsg::CatalogsScheduled { gen, count } if gen == self.generation => {
+                    self.pending_catalogs = count;
+                    if count == 0 {
+                        self.is_loading = false;
+                    }
+                }
                 WorkerMsg::ResumeLoaded { gen, res } if gen == self.generation => {
                     if let Ok(items) = res {
                         for it in &items {
@@ -1095,7 +1124,10 @@ impl StreamFastApp {
                     catalog_id,
                     res,
                 } if gen == self.generation => {
-                    self.is_loading = false;
+                    self.pending_catalogs = self.pending_catalogs.saturating_sub(1);
+                    if self.pending_catalogs == 0 {
+                        self.is_loading = false;
+                    }
                     match res {
                         Ok(items) => {
                             if let Some(first) = items.first().cloned() {
@@ -1179,20 +1211,26 @@ impl StreamFastApp {
                 WorkerMsg::EpisodesLoaded {
                     gen,
                     series_id,
+                    season_id,
                     res,
                 } if gen == self.generation && self.seasons_series_id.as_deref() == Some(&series_id) => {
-                    self.episodes_loading = false;
+                    let is_current_season = self.selected_season_id.as_deref() == Some(&season_id);
+                    if is_current_season {
+                        self.episodes_loading = false;
+                    }
                     match res {
                         Ok(eps) => {
-                            if let Some(season) = self.seasons.get(self.selected_season_idx) {
-                                let cache_key = format!("{series_id}:{}", season.id);
-                                self.episodes_cache.insert(cache_key, eps.clone());
+                            let cache_key = format!("{series_id}:{season_id}");
+                            self.episodes_cache.insert(cache_key, eps.clone());
+                            if is_current_season {
+                                self.load_episode_thumbs(&eps, ctx);
+                                self.episodes = eps;
                             }
-                            self.load_episode_thumbs(&eps, ctx);
-                            self.episodes = eps;
                         }
                         Err(e) => {
-                            self.status_text = format!("Errore episodi: {e}");
+                            if is_current_season {
+                                self.status_text = format!("Errore episodi: {e}");
+                            }
                         }
                     }
                 }
@@ -1223,8 +1261,18 @@ impl StreamFastApp {
     }
 
     fn poll_player(&mut self, ctx: &egui::Context) -> PlayerStatus {
-        while let Some(frame) = self.player.poll_video_frame() {
-            if frame.width > 0 && frame.height > 0 && !frame.rgba.is_empty() {
+        // Drain observed properties (vo-configured, dwidth/dheight, track-list, logs)
+        // BEFORE polling a video frame so the renderer never sees stale state.
+        let status = self.player.status();
+        if let Some(frame) = self.player.poll_video_frame() {
+            let expected_len = (frame.width as usize)
+                .saturating_mul(frame.height as usize)
+                .saturating_mul(4);
+            if frame.width > 0
+                && frame.height > 0
+                && expected_len > 0
+                && frame.rgba.len() == expected_len
+            {
                 self.video_frames_received += 1;
                 let color_img = ColorImage::from_rgba_unmultiplied(
                     [frame.width as usize, frame.height as usize],
@@ -1242,7 +1290,6 @@ impl StreamFastApp {
                 }
             }
         }
-        let status = self.player.status();
         if status.state == PlaybackState::Playing {
             self.try_apply_default_tracks();
         }
@@ -1491,6 +1538,8 @@ impl StreamFastApp {
                                 .on_hover_cursor(CursorIcon::PointingHand)
                                 .clicked()
                             {
+                                self.show_detail_modal = false;
+                                self.show_versions_modal = false;
                                 self.show_settings_modal = true;
                             }
                         }
@@ -1686,9 +1735,14 @@ impl StreamFastApp {
             }
             if open_settings {
                 self.show_profile_menu = false;
+                self.show_detail_modal = false;
+                self.show_versions_modal = false;
                 self.show_settings_modal = true;
             }
             if logout {
+                self.generation = self.generation.wrapping_add(1);
+                self.is_loading = false;
+                self.pending_catalogs = 0;
                 self.show_profile_menu = false;
                 self.profile_picked = false;
                 if self.mode == AppMode::Normal {
@@ -1710,7 +1764,7 @@ impl StreamFastApp {
         let screen = ctx.screen_rect();
 
         egui::Area::new(egui::Id::new("settings_backdrop"))
-            .order(egui::Order::Foreground)
+            .order(egui::Order::Middle)
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
                 let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
@@ -1721,7 +1775,7 @@ impl StreamFastApp {
             });
 
         egui::Area::new(egui::Id::new("settings_box"))
-            .order(egui::Order::Tooltip)
+            .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 egui::Frame::none()
@@ -2189,7 +2243,7 @@ impl StreamFastApp {
         let mut play_item: Option<CatalogItem> = None;
 
         egui::ScrollArea::vertical()
-            .id_salt("browse_scroll")
+            .id_salt(("browse_scroll", self.nav, search_active))
             .auto_shrink([false, false])
             .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
             .show(ui, |ui| {
@@ -2427,13 +2481,18 @@ impl StreamFastApp {
 
                 // Film / Serie page: full grid; Home: big horizontal rows with hidden scrollbars + arrows
                 if self.nav != NavFilter::Home {
+                    let want_series = self.nav == NavFilter::Series;
                     let mut all_items: Vec<CatalogItem> = Vec::new();
                     let mut seen = HashSet::new();
-                    for cat in &catalogs {
-                        if let Some(items) = self.catalog_rows.get(&cat.id) {
-                            for it in items {
-                                if seen.insert(it.id.clone()) {
-                                    all_items.push(it.clone());
+                    if let Some(ref manifest) = self.manifest {
+                        for cat in &manifest.catalogs {
+                            if let Some(items) = self.catalog_rows.get(&cat.id) {
+                                for it in items {
+                                    if is_series(&it.media_type) == want_series
+                                        && seen.insert(it.id.clone())
+                                    {
+                                        all_items.push(it.clone());
+                                    }
                                 }
                             }
                         }
@@ -2452,9 +2511,29 @@ impl StreamFastApp {
                         );
                     });
                     ui.add_space(16.0);
-                    if let Some(id) = draw_poster_grid(ui, &all_items, &self.poster_textures) {
+                    if all_items.is_empty() && self.is_loading {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(60.0);
+                            ui.spinner();
+                            ui.label(RichText::new("Caricamento cataloghi...").color(TEXT_MUTED));
+                        });
+                    } else if all_items.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.add_space(24.0);
+                            ui.label(
+                                RichText::new(if want_series {
+                                    "Nessuna serie disponibile nei cataloghi caricati."
+                                } else {
+                                    "Nessun film disponibile nei cataloghi caricati."
+                                })
+                                .color(TEXT_MUTED),
+                            );
+                        });
+                    } else if let Some(id) = draw_poster_grid(ui, &all_items, &self.poster_textures)
+                    {
                         open_detail_id = Some(id);
                     }
+                    ui.add_space(24.0);
                 } else {
                     for cat in &catalogs {
                         let Some(items) = self.catalog_rows.get(&cat.id) else {
@@ -2490,9 +2569,11 @@ impl StreamFastApp {
             self.open_detail(id, ctx);
         }
         if let Some(item) = play_item {
-            // Direct versions modal (works for Movies AND Continue Watching Episodes without opening Series detail!)
+            // Direct versions modal (works for Movies AND Continue Watching items without opening Series detail!)
             let yr = item.release_info.as_deref().unwrap_or("");
             self.selected_item_id = Some(item.id.clone());
+            self.selected_episode_id = None;
+            self.selected_episode_label = None;
             self.load_streams(&item.media_type, &item.id, &item.name, yr, ctx);
         }
     }
@@ -2530,9 +2611,13 @@ impl StreamFastApp {
                 }
             });
 
-        let modal_w = (screen.width() - 96.0).clamp(520.0, 860.0);
-        let modal_h = (screen.height() - 64.0).clamp(440.0, 740.0);
-        let bd_h = 220.0_f32;
+        let modal_w = (screen.width() - 48.0)
+            .clamp(320.0, 860.0)
+            .min((screen.width() - 16.0).max(200.0));
+        let modal_h = (screen.height() - 40.0)
+            .clamp(300.0, 820.0)
+            .min((screen.height() - 16.0).max(200.0));
+        let bd_h = if series_mode { 220.0_f32 } else { 180.0_f32 };
 
         egui::Area::new(egui::Id::new("detail_modal_box"))
             .order(egui::Order::Foreground)
@@ -2548,8 +2633,8 @@ impl StreamFastApp {
                         ui.set_max_height(modal_h);
 
                         egui::ScrollArea::vertical()
-                            .id_salt("detail_modal_scroll")
-                            .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
+                            .id_salt(("detail_modal_scroll", &item.id))
+                            .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
                             .max_height(modal_h)
                             .show(ui, |ui| {
                                 // Top backdrop header with smooth fade
@@ -2571,10 +2656,15 @@ impl StreamFastApp {
                                 paint_vertical_gradient(
                                     p,
                                     Rect::from_min_max(
-                                        Pos2::new(top_rect.left(), top_rect.bottom() - 180.0),
+                                        Pos2::new(top_rect.left(), top_rect.bottom() - 160.0),
                                         top_rect.right_bottom(),
                                     ),
-                                    Color32::from_rgba_unmultiplied(BG_SURFACE.r(), BG_SURFACE.g(), BG_SURFACE.b(), 0),
+                                    Color32::from_rgba_unmultiplied(
+                                        BG_SURFACE.r(),
+                                        BG_SURFACE.g(),
+                                        BG_SURFACE.b(),
+                                        0,
+                                    ),
                                     BG_SURFACE,
                                 );
 
@@ -2610,19 +2700,25 @@ impl StreamFastApp {
 
                                 // Title & Play CTA over bottom of backdrop
                                 let cta_rect = Rect::from_min_max(
-                                    Pos2::new(top_rect.left() + 28.0, top_rect.bottom() - 110.0),
-                                    Pos2::new(top_rect.right() - 28.0, top_rect.bottom() - 10.0),
+                                    Pos2::new(top_rect.left() + 28.0, top_rect.bottom() - 104.0),
+                                    Pos2::new(top_rect.right() - 28.0, top_rect.bottom() - 8.0),
                                 );
                                 #[allow(deprecated)]
                                 ui.allocate_ui_at_rect(cta_rect, |ui| {
+                                    ui.set_max_width(cta_rect.width());
                                     ui.vertical(|ui| {
-                                        ui.label(
-                                            RichText::new(&item.name)
-                                                .size(30.0)
-                                                .strong()
-                                                .color(Color32::WHITE),
+                                        let max_chars =
+                                            (cta_rect.width() / 15.0).floor().max(16.0) as usize;
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(truncate_text(&item.name, max_chars))
+                                                    .size(26.0)
+                                                    .strong()
+                                                    .color(Color32::WHITE),
+                                            )
+                                            .truncate(),
                                         );
-                                        ui.add_space(10.0);
+                                        ui.add_space(8.0);
                                         if !series_mode {
                                             let btn = egui::Button::new(
                                                 RichText::new("Riproduci")
@@ -2633,7 +2729,7 @@ impl StreamFastApp {
                                             .fill(Color32::WHITE)
                                             .stroke(Stroke::NONE)
                                             .rounding(Rounding::ZERO)
-                                            .min_size(Vec2::new(140.0, 38.0));
+                                            .min_size(Vec2::new(140.0, 36.0));
                                             if ui
                                                 .add(btn)
                                                 .on_hover_cursor(CursorIcon::PointingHand)
@@ -2646,9 +2742,9 @@ impl StreamFastApp {
                                 });
 
                                 // Meta + overview
-                                ui.add_space(8.0);
+                                ui.add_space(6.0);
                                 egui::Frame::none()
-                                    .inner_margin(Margin::symmetric(28.0, 8.0))
+                                    .inner_margin(Margin::symmetric(28.0, 6.0))
                                     .show(ui, |ui| {
                                         let mut meta = Vec::new();
                                         meta.push(
@@ -2666,19 +2762,24 @@ impl StreamFastApp {
                                                 .size(13.5)
                                                 .color(TEXT_MUTED),
                                         );
-                                        ui.add_space(10.0);
+                                        ui.add_space(8.0);
                                         if let Some(ref desc) = item.description {
+                                            let shown_desc = if series_mode {
+                                                desc.clone()
+                                            } else {
+                                                truncate_text(desc, 340)
+                                            };
                                             ui.add(
                                                 egui::Label::new(
-                                                    RichText::new(desc)
-                                                        .size(14.0)
+                                                    RichText::new(shown_desc)
+                                                        .size(13.5)
                                                         .color(Color32::from_rgb(220, 224, 232)),
                                                 )
                                                 .wrap(),
                                             );
                                         }
                                         if !item.genres.is_empty() || !item.cast.is_empty() {
-                                            ui.add_space(10.0);
+                                            ui.add_space(8.0);
                                             if !item.cast.is_empty() {
                                                 ui.horizontal_wrapped(|ui| {
                                                     ui.label(
@@ -2711,7 +2812,7 @@ impl StreamFastApp {
 
                                         // Series Seasons Dropdown & Episodes
                                         if series_mode {
-                                            ui.add_space(22.0);
+                                            ui.add_space(20.0);
                                             ui.horizontal(|ui| {
                                                 ui.label(
                                                     RichText::new("Episodi")
@@ -2773,160 +2874,222 @@ impl StreamFastApp {
                                                         .color(TEXT_MUTED),
                                                 );
                                             } else {
-                                                for ep in &self.episodes {
-                                                    let row_w = ui.available_width();
-                                                    ui.vertical(|ui| {
-                                                    let (row_rect, resp) = ui.allocate_exact_size(
-                                                        Vec2::new(row_w, 96.0),
-                                                        egui::Sense::click(),
-                                                    );
-                                                    let hovered = resp.hovered();
-                                                    ui.painter().rect_filled(
-                                                        row_rect,
-                                                        Rounding::ZERO,
-                                                        if hovered { BG_CARD_HOVER } else { BG_CARD },
-                                                    );
-                                                    ui.painter().rect_stroke(
-                                                        row_rect,
-                                                        Rounding::ZERO,
-                                                        Stroke::new(
+                                                let row_w = ui.available_width();
+                                                for (idx, ep) in self.episodes.iter().enumerate() {
+                                                    let inner_pad = Margin::symmetric(14.0, 12.0);
+                                                    let mut prepared = egui::Frame::none()
+                                                        .fill(BG_CARD)
+                                                        .stroke(Stroke::new(
                                                             1.0_f32,
-                                                            if hovered {
-                                                                Color32::WHITE
-                                                            } else {
-                                                                BORDER_SUBTLE
-                                                            },
-                                                        ),
-                                                    );
-
-                                                    ui.painter().text(
-                                                        Pos2::new(
-                                                            row_rect.left() + 20.0,
-                                                            row_rect.center().y,
-                                                        ),
-                                                        egui::Align2::CENTER_CENTER,
-                                                        format!("{}", ep.episode_number),
-                                                        FontId::proportional(18.0),
-                                                        TEXT_MUTED,
-                                                    );
-
-                                                    let thumb_rect = Rect::from_min_size(
-                                                        Pos2::new(
-                                                            row_rect.left() + 42.0,
-                                                            row_rect.top() + 10.0,
-                                                        ),
-                                                        Vec2::new(134.0, 76.0),
-                                                    );
-                                                    if let Some(tex) =
-                                                        self.episode_textures.get(&ep.id)
+                                                            BORDER_SUBTLE,
+                                                        ))
+                                                        .rounding(Rounding::ZERO)
+                                                        .inner_margin(inner_pad)
+                                                        .outer_margin(Margin {
+                                                            left: 0.0,
+                                                            right: 0.0,
+                                                            top: 0.0,
+                                                            bottom: 12.0,
+                                                        })
+                                                        .begin(ui);
                                                     {
-                                                        ui.painter().image(
-                                                            tex.id(),
-                                                            thumb_rect,
-                                                            cover_uv(
-                                                                tex.size_vec2(),
-                                                                thumb_rect.size(),
-                                                            ),
-                                                            Color32::WHITE,
-                                                        );
-                                                    } else {
-                                                        ui.painter().rect_filled(
-                                                            thumb_rect,
-                                                            Rounding::ZERO,
-                                                            Color32::from_gray(30),
-                                                        );
-                                                    }
-
-                                                    let t_rect = Rect::from_min_max(
-                                                        Pos2::new(
-                                                            thumb_rect.right() + 16.0,
-                                                            row_rect.top() + 12.0,
-                                                        ),
-                                                        Pos2::new(
-                                                            row_rect.right() - 14.0,
-                                                            row_rect.bottom() - 10.0,
-                                                        ),
-                                                    );
-                                                    #[allow(deprecated)]
-                                                    ui.allocate_ui_at_rect(t_rect, |ui| {
-                                                        ui.vertical(|ui| {
-                                                            ui.horizontal(|ui| {
-                                                                ui.label(
-                                                                    RichText::new(&ep.name)
-                                                                        .size(14.5)
-                                                                        .strong()
-                                                                        .color(Color32::WHITE),
+                                                        let ui = &mut prepared.content_ui;
+                                                        let content_w = (row_w - 28.0).max(200.0);
+                                                        ui.set_width(content_w);
+                                                        ui.horizontal(|ui| {
+                                                            ui.spacing_mut().item_spacing.x = 14.0;
+                                                            let (num_rect, _) = ui
+                                                                .allocate_exact_size(
+                                                                    Vec2::new(26.0, 76.0),
+                                                                    egui::Sense::hover(),
                                                                 );
-                                                                if let Some(m) = ep.runtime_minutes
-                                                                {
-                                                                    ui.with_layout(
-                                                                        Layout::right_to_left(
-                                                                            Align::Center,
+                                                            ui.painter().text(
+                                                                num_rect.center(),
+                                                                egui::Align2::CENTER_CENTER,
+                                                                format!("{}", ep.episode_number),
+                                                                FontId::proportional(18.0),
+                                                                TEXT_MUTED,
+                                                            );
+
+                                                            let (thumb_rect, _) = ui
+                                                                .allocate_exact_size(
+                                                                    Vec2::new(134.0, 76.0),
+                                                                    egui::Sense::hover(),
+                                                                );
+                                                            if let Some(tex) =
+                                                                self.episode_textures.get(&ep.id)
+                                                            {
+                                                                ui.painter().image(
+                                                                    tex.id(),
+                                                                    thumb_rect,
+                                                                    cover_uv(
+                                                                        tex.size_vec2(),
+                                                                        thumb_rect.size(),
+                                                                    ),
+                                                                    Color32::WHITE,
+                                                                );
+                                                            } else {
+                                                                ui.painter().rect_filled(
+                                                                    thumb_rect,
+                                                                    Rounding::ZERO,
+                                                                    Color32::from_gray(30),
+                                                                );
+                                                            }
+
+                                                            let text_w = (content_w
+                                                                - 26.0
+                                                                - 134.0
+                                                                - 28.0)
+                                                                .max(120.0);
+                                                            ui.vertical(|ui| {
+                                                                ui.set_width(text_w);
+                                                                ui.set_max_width(text_w);
+                                                                let runtime_text = ep
+                                                                    .runtime_minutes
+                                                                    .map(|m| format!("{m} min"));
+                                                                let runtime_w = runtime_text
+                                                                    .as_deref()
+                                                                    .map(|rt| {
+                                                                        ui.painter()
+                                                                            .layout_no_wrap(
+                                                                                rt.to_string(),
+                                                                                FontId::proportional(
+                                                                                    12.5,
+                                                                                ),
+                                                                                TEXT_MUTED,
+                                                                            )
+                                                                            .size()
+                                                                            .x
+                                                                            + 10.0
+                                                                    })
+                                                                    .unwrap_or(0.0);
+                                                                let title_w = if runtime_w > 0.0 {
+                                                                    (text_w - runtime_w - 6.0)
+                                                                        .max(60.0)
+                                                                } else {
+                                                                    text_w
+                                                                };
+                                                                let mut rt_pos_rect = Rect::NOTHING;
+                                                                ui.horizontal(|ui| {
+                                                                    ui.spacing_mut()
+                                                                        .item_spacing
+                                                                        .x = 6.0;
+                                                                    ui.allocate_ui_with_layout(
+                                                                        Vec2::new(title_w, 0.0),
+                                                                        Layout::top_down(
+                                                                            Align::LEFT,
                                                                         ),
                                                                         |ui| {
-                                                                            ui.label(
-                                                                                RichText::new(
-                                                                                    format!(
-                                                                                        "{m} min"
+                                                                            ui.set_max_width(
+                                                                                title_w,
+                                                                            );
+                                                                            ui.add(
+                                                                                egui::Label::new(
+                                                                                    RichText::new(
+                                                                                        truncate_text(
+                                                                                            &ep.name,
+                                                                                            72,
+                                                                                        ),
+                                                                                    )
+                                                                                    .size(14.5)
+                                                                                    .strong()
+                                                                                    .color(
+                                                                                        Color32::WHITE,
                                                                                     ),
                                                                                 )
-                                                                                .size(12.5)
-                                                                                .color(TEXT_MUTED),
+                                                                                .wrap(),
                                                                             );
                                                                         },
                                                                     );
+                                                                    if runtime_w > 0.0 {
+                                                                        let (r, _) = ui
+                                                                            .allocate_exact_size(
+                                                                                Vec2::new(
+                                                                                    runtime_w, 18.0,
+                                                                                ),
+                                                                                egui::Sense::hover(),
+                                                                            );
+                                                                        rt_pos_rect = r;
+                                                                    }
+                                                                });
+                                                                if let Some(ref rt) = runtime_text {
+                                                                    ui.painter().text(
+                                                                        Pos2::new(
+                                                                            rt_pos_rect.right(),
+                                                                            rt_pos_rect.top() + 1.0,
+                                                                        ),
+                                                                        egui::Align2::RIGHT_TOP,
+                                                                        rt,
+                                                                        FontId::proportional(12.5),
+                                                                        TEXT_MUTED,
+                                                                    );
+                                                                }
+                                                                if let Some(ref d) = ep.description
+                                                                {
+                                                                    ui.add_space(4.0);
+                                                                    ui.add(
+                                                                        egui::Label::new(
+                                                                            RichText::new(
+                                                                                truncate_text(
+                                                                                    d, 175,
+                                                                                ),
+                                                                            )
+                                                                            .size(12.5)
+                                                                            .color(TEXT_MUTED),
+                                                                        )
+                                                                        .wrap(),
+                                                                    );
                                                                 }
                                                             });
-                                                            ui.add_space(4.0);
-                                                            if let Some(ref d) = ep.description {
-                                                                ui.add(
-                                                                    egui::Label::new(
-                                                                        RichText::new(
-                                                                            truncate_text(d, 175),
-                                                                        )
-                                                                        .size(12.5)
-                                                                        .color(TEXT_MUTED),
-                                                                    )
-                                                                    .wrap(),
-                                                                );
-                                                            }
                                                         });
-                                                    });
-
+                                                    }
+                                                    let card_rect = prepared
+                                                        .content_ui
+                                                        .min_rect()
+                                                        .expand2(Vec2::new(14.0, 12.0));
+                                                    let resp = ui.interact(
+                                                        card_rect,
+                                                        egui::Id::new(("ep_row", idx, &ep.id)),
+                                                        egui::Sense::click(),
+                                                    );
+                                                    if resp.hovered() {
+                                                        prepared.frame.fill = BG_CARD_HOVER;
+                                                        prepared.frame.stroke =
+                                                            Stroke::new(1.0_f32, Color32::WHITE);
+                                                    }
+                                                    prepared.end(ui);
                                                     if resp
                                                         .on_hover_cursor(CursorIcon::PointingHand)
                                                         .clicked()
                                                     {
                                                         clicked_ep = Some(ep.clone());
                                                     }
-                                                    });
-                                                    ui.add_space(10.0);
                                                 }
                                             }
                                         } else {
-                                            // Movie "Altri titoli simili" section so Movie modal feels rich
-                                            let similar: Vec<CatalogItem> = self
-                                                .items_by_id
-                                                .values()
-                                                .filter(|it| {
-                                                    it.id != item.id && !is_series(&it.media_type)
-                                                })
-                                                .take(4)
-                                                .cloned()
-                                                .collect();
+                                            // Movie "Altri titoli simili": deterministic genre-prioritized sort
+                                            // and true 2:3 poster aspect ratio that fits cleanly at 1280x720+.
+                                            let similar =
+                                                select_similar_movies(&item, &self.items_by_id, 4);
                                             if !similar.is_empty() {
-                                                ui.add_space(22.0);
+                                                ui.add_space(16.0);
                                                 ui.label(
                                                     RichText::new("Altri titoli simili")
-                                                        .size(18.0)
+                                                        .size(17.5)
                                                         .strong()
                                                         .color(Color32::WHITE),
                                                 );
-                                                ui.add_space(12.0);
+                                                ui.add_space(10.0);
+                                                let avail_w = ui.available_width();
+                                                let gap = 12.0_f32;
+                                                let aspect = POSTER_W / POSTER_H;
+                                                let raw_w = ((avail_w - gap * 3.0) / 4.0)
+                                                    .floor()
+                                                    .clamp(96.0, 178.0);
+                                                let sim_h = (raw_w / aspect).round().min(196.0);
+                                                let sim_w = (sim_h * aspect).round();
                                                 ui.horizontal(|ui| {
-                                                    let sim_w = ((modal_w - 56.0 - 36.0) / 4.0)
-                                                        .clamp(120.0, 190.0);
-                                                    let sim_h = (sim_w * 1.42).min(210.0);
+                                                    ui.spacing_mut().item_spacing.x = gap;
                                                     for sim in &similar {
                                                         if draw_poster_card(
                                                             ui,
@@ -2937,12 +3100,11 @@ impl StreamFastApp {
                                                         ) {
                                                             switch_detail_id = Some(sim.id.clone());
                                                         }
-                                                        ui.add_space(12.0);
                                                     }
                                                 });
                                             }
                                         }
-                                        ui.add_space(28.0);
+                                        ui.add_space(20.0);
                                     });
                             });
                     });
@@ -2954,8 +3116,14 @@ impl StreamFastApp {
         }
         if close {
             self.show_detail_modal = false;
+            if !self.show_versions_modal {
+                self.selected_episode_id = None;
+                self.selected_episode_label = None;
+            }
         }
         if fetch_movie_versions {
+            self.selected_episode_id = None;
+            self.selected_episode_label = None;
             let yr = item.release_info.as_deref().unwrap_or("");
             self.load_streams(&item.media_type, &item.id, &item.name, yr, ctx);
         }
@@ -2994,9 +3162,13 @@ impl StreamFastApp {
                 }
             });
 
-        let modal_w = (screen.width() - 96.0).clamp(560.0, 860.0);
-        let modal_h = (screen.height() - 90.0).clamp(460.0, 740.0);
-        let scroll_h = (modal_h - 150.0).max(340.0);
+        let modal_w = (screen.width() - 48.0)
+            .clamp(320.0, 860.0)
+            .min((screen.width() - 16.0).max(200.0));
+        let modal_h = (screen.height() - 64.0)
+            .clamp(320.0, 740.0)
+            .min((screen.height() - 16.0).max(200.0));
+        let scroll_h = (modal_h - 150.0).max(160.0);
         let filter_q = self.versions_filter.trim().to_ascii_lowercase();
 
         egui::Area::new(egui::Id::new("versions_modal_box"))
@@ -3107,157 +3279,205 @@ impl StreamFastApp {
                                 |ui| {
                                     egui::ScrollArea::vertical()
                                         .id_salt("versions_modal_scroll")
-                                        .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
+                                        .scroll_bar_visibility(
+                                            ScrollBarVisibility::VisibleWhenNeeded,
+                                        )
                                         .max_height(scroll_h)
                                         .show(ui, |ui| {
                                             ui.set_min_height(scroll_h);
+                                            let row_w = ui.available_width();
                                             for (idx, stream) in self.streams.iter().enumerate() {
-                                        let combined = format!("{} {}", stream.name, stream.title);
-                                        if !filter_q.is_empty()
-                                            && !combined.to_ascii_lowercase().contains(&filter_q)
-                                        {
-                                            continue;
-                                        }
-                                        let active = self.active_stream_idx == Some(idx)
-                                            && self.view == View::Player;
-                                        let lines: Vec<String> = stream
-                                            .title
-                                            .lines()
-                                            .map(|l| clean_display_text(l))
-                                            .filter(|l| !l.is_empty())
-                                            .collect();
-                                        let headline = lines
-                                            .first()
-                                            .cloned()
-                                            .unwrap_or_else(|| clean_display_text(&stream.name));
-                                        let meta_line = lines.get(1).cloned().unwrap_or_default();
-
-                                        let row_w = ui.available_width();
-                                        let (row_rect, resp) = ui.allocate_exact_size(
-                                            Vec2::new(row_w, 86.0),
-                                            egui::Sense::click(),
-                                        );
-                                        let hovered = resp.hovered();
-                                        ui.painter().rect_filled(
-                                            row_rect,
-                                            Rounding::ZERO,
-                                            if hovered || active {
-                                                BG_CARD_HOVER
-                                            } else {
-                                                BG_CARD
-                                            },
-                                        );
-                                        ui.painter().rect_stroke(
-                                            row_rect,
-                                            Rounding::ZERO,
-                                            Stroke::new(
-                                                1.0_f32,
-                                                if hovered || active {
-                                                    Color32::WHITE
-                                                } else {
-                                                    BORDER_SUBTLE
-                                                },
-                                            ),
-                                        );
-
-                                        // Play icon box on left (AIOStreams style)
-                                        let play_box = Rect::from_min_size(
-                                            Pos2::new(row_rect.left() + 14.0, row_rect.top() + 24.0),
-                                            Vec2::splat(36.0),
-                                        );
-                                        ui.painter().rect_filled(
-                                            play_box,
-                                            Rounding::ZERO,
-                                            if hovered {
-                                                ACCENT_RED
-                                            } else {
-                                                Color32::from_rgb(42, 48, 60)
-                                            },
-                                        );
-                                        let c = play_box.center();
-                                        ui.painter().add(egui::Shape::convex_polygon(
-                                            vec![
-                                                Pos2::new(c.x - 5.0, c.y - 7.0),
-                                                Pos2::new(c.x - 5.0, c.y + 7.0),
-                                                Pos2::new(c.x + 7.0, c.y),
-                                            ],
-                                            Color32::WHITE,
-                                            Stroke::NONE,
-                                        ));
-
-                                        let inner = Rect::from_min_max(
-                                            Pos2::new(play_box.right() + 16.0, row_rect.top() + 10.0),
-                                            Pos2::new(row_rect.right() - 78.0, row_rect.bottom() - 8.0),
-                                        );
-                                        #[allow(deprecated)]
-                                        ui.allocate_ui_at_rect(inner, |ui| {
-                                            ui.vertical(|ui| {
-                                                ui.label(
-                                                    RichText::new(truncate_text(&headline, 76))
-                                                        .size(14.0)
-                                                        .strong()
-                                                        .color(Color32::WHITE),
-                                                );
-                                                if !meta_line.is_empty() {
-                                                    ui.label(
-                                                        RichText::new(truncate_text(&meta_line, 76))
-                                                            .size(12.5)
-                                                            .color(TEXT_MUTED),
-                                                    );
+                                                let combined =
+                                                    format!("{} {}", stream.name, stream.title);
+                                                if !filter_q.is_empty()
+                                                    && !stream_matches_filter(stream, &filter_q)
+                                                {
+                                                    continue;
                                                 }
-                                                ui.add_space(5.0);
-                                                ui.horizontal_wrapped(|ui| {
-                                                    draw_aiostreams_badges(ui, stream, &combined);
-                                                });
-                                            });
-                                        });
+                                                let active = self.active_stream_idx == Some(idx)
+                                                    && self.view == View::Player;
+                                                let lines: Vec<String> = stream
+                                                    .title
+                                                    .lines()
+                                                    .map(|l| clean_display_text(l))
+                                                    .filter(|l| !l.is_empty())
+                                                    .collect();
+                                                let headline = lines
+                                                    .first()
+                                                    .cloned()
+                                                    .unwrap_or_else(|| {
+                                                        clean_display_text(&stream.name)
+                                                    });
+                                                let meta_line =
+                                                    lines.get(1).cloned().unwrap_or_default();
 
-                                        // Copy stream URL button on right
-                                        let copy_rect = Rect::from_min_size(
-                                            Pos2::new(row_rect.right() - 68.0, row_rect.top() + 26.0),
-                                            Vec2::new(56.0, 32.0),
-                                        );
-                                        let copy_resp = ui.interact(
-                                            copy_rect,
-                                            egui::Id::new(("copy_stream", idx)),
-                                            egui::Sense::click(),
-                                        );
-                                        ui.painter().rect_filled(
-                                            copy_rect,
-                                            Rounding::ZERO,
-                                            if copy_resp.hovered() {
-                                                Color32::from_rgb(56, 64, 80)
-                                            } else {
-                                                Color32::from_rgb(32, 36, 46)
-                                            },
-                                        );
-                                        ui.painter().rect_stroke(
-                                            copy_rect,
-                                            Rounding::ZERO,
-                                            Stroke::new(1.0_f32, BORDER_SUBTLE),
-                                        );
-                                        ui.painter().text(
-                                            copy_rect.center(),
-                                            egui::Align2::CENTER_CENTER,
-                                            "Copia",
-                                            FontId::proportional(11.5),
-                                            Color32::WHITE,
-                                        );
-                                        if copy_resp
-                                            .on_hover_cursor(CursorIcon::PointingHand)
-                                            .clicked()
-                                        {
-                                            ctx.copy_text(stream.url.clone());
-                                            self.status_text = "Link copiato".to_string();
-                                        } else if resp
-                                            .on_hover_cursor(CursorIcon::PointingHand)
-                                            .clicked()
-                                        {
-                                            chosen = Some((idx, stream.clone()));
-                                        }
-                                        ui.add_space(10.0);
-                                    }
-                                });
+                                                let mut prepared = egui::Frame::none()
+                                                    .fill(if active {
+                                                        BG_CARD_HOVER
+                                                    } else {
+                                                        BG_CARD
+                                                    })
+                                                    .stroke(Stroke::new(
+                                                        1.0_f32,
+                                                        if active {
+                                                            Color32::WHITE
+                                                        } else {
+                                                            BORDER_SUBTLE
+                                                        },
+                                                    ))
+                                                    .rounding(Rounding::ZERO)
+                                                    .inner_margin(Margin::symmetric(14.0, 12.0))
+                                                    .outer_margin(Margin {
+                                                        left: 0.0,
+                                                        right: 0.0,
+                                                        top: 0.0,
+                                                        bottom: 10.0,
+                                                    })
+                                                    .begin(ui);
+                                                let play_box;
+                                                let copy_box;
+                                                {
+                                                    let ui = &mut prepared.content_ui;
+                                                    let content_w = (row_w - 28.0).max(260.0);
+                                                    ui.set_width(content_w);
+                                                    let mut pb = Rect::NOTHING;
+                                                    let mut cb = Rect::NOTHING;
+                                                    ui.horizontal(|ui| {
+                                                        ui.spacing_mut().item_spacing.x = 14.0;
+                                                        let (p_rect, _) = ui.allocate_exact_size(
+                                                            Vec2::splat(36.0),
+                                                            egui::Sense::hover(),
+                                                        );
+                                                        pb = p_rect;
+
+                                                        let mid_w =
+                                                            (content_w - 36.0 - 58.0 - 28.0)
+                                                                .max(120.0);
+                                                        ui.vertical(|ui| {
+                                                            ui.set_width(mid_w);
+                                                            ui.set_max_width(mid_w);
+                                                            ui.label(
+                                                                RichText::new(truncate_text(
+                                                                    &headline, 76,
+                                                                ))
+                                                                .size(14.0)
+                                                                .strong()
+                                                                .color(Color32::WHITE),
+                                                            );
+                                                            if !meta_line.is_empty() {
+                                                                ui.label(
+                                                                    RichText::new(truncate_text(
+                                                                        &meta_line, 76,
+                                                                    ))
+                                                                    .size(12.5)
+                                                                    .color(TEXT_MUTED),
+                                                                );
+                                                            }
+                                                            ui.add_space(6.0);
+                                                            ui.horizontal_wrapped(|ui| {
+                                                                ui.spacing_mut().item_spacing =
+                                                                    Vec2::new(6.0, 6.0);
+                                                                draw_aiostreams_badges_with_pref(
+                                                                    ui,
+                                                                    stream,
+                                                                    &combined,
+                                                                    &self.default_sub_lang,
+                                                                );
+                                                            });
+                                                        });
+
+                                                        // Allocate with Sense::hover() inside content_ui;
+                                                        // click interaction is registered AFTER card_rect
+                                                        // below so Copia always wins egui's hit test.
+                                                        let (c_rect, _) = ui.allocate_exact_size(
+                                                            Vec2::new(56.0, 32.0),
+                                                            egui::Sense::hover(),
+                                                        );
+                                                        cb = c_rect;
+                                                    });
+                                                    play_box = pb;
+                                                    copy_box = cb;
+                                                }
+                                                let card_rect = prepared
+                                                    .content_ui
+                                                    .min_rect()
+                                                    .expand2(Vec2::new(14.0, 12.0));
+                                                let resp = ui.interact(
+                                                    card_rect,
+                                                    egui::Id::new(("stream_row", idx)),
+                                                    egui::Sense::click(),
+                                                );
+                                                let copy_resp = ui.interact(
+                                                    copy_box,
+                                                    egui::Id::new(("stream_copy", idx)),
+                                                    egui::Sense::click(),
+                                                );
+                                                let copy_hovered = copy_resp.hovered();
+                                                let hovered = resp.hovered() && !copy_hovered;
+                                                if hovered || active {
+                                                    prepared.frame.fill = BG_CARD_HOVER;
+                                                    prepared.frame.stroke =
+                                                        Stroke::new(1.0_f32, Color32::WHITE);
+                                                }
+                                                prepared.end(ui);
+
+                                                // Paint Play icon box and Copia button after frame background.
+                                                ui.painter().rect_filled(
+                                                    play_box,
+                                                    Rounding::ZERO,
+                                                    if hovered {
+                                                        ACCENT_RED
+                                                    } else {
+                                                        Color32::from_rgb(42, 48, 60)
+                                                    },
+                                                );
+                                                let c = play_box.center();
+                                                ui.painter().add(egui::Shape::convex_polygon(
+                                                    vec![
+                                                        Pos2::new(c.x - 5.0, c.y - 7.0),
+                                                        Pos2::new(c.x - 5.0, c.y + 7.0),
+                                                        Pos2::new(c.x + 7.0, c.y),
+                                                    ],
+                                                    Color32::WHITE,
+                                                    Stroke::NONE,
+                                                ));
+
+                                                ui.painter().rect_filled(
+                                                    copy_box,
+                                                    Rounding::ZERO,
+                                                    if copy_hovered {
+                                                        Color32::from_rgb(56, 64, 80)
+                                                    } else {
+                                                        Color32::from_rgb(32, 36, 46)
+                                                    },
+                                                );
+                                                ui.painter().rect_stroke(
+                                                    copy_box,
+                                                    Rounding::ZERO,
+                                                    Stroke::new(1.0_f32, BORDER_SUBTLE),
+                                                );
+                                                ui.painter().text(
+                                                    copy_box.center(),
+                                                    egui::Align2::CENTER_CENTER,
+                                                    "Copia",
+                                                    FontId::proportional(11.5),
+                                                    Color32::WHITE,
+                                                );
+
+                                                if copy_resp
+                                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                                    .clicked()
+                                                {
+                                                    ctx.copy_text(stream.url.clone());
+                                                    self.status_text = "Link copiato".to_string();
+                                                } else if resp
+                                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                                    .clicked()
+                                                {
+                                                    chosen = Some((idx, stream.clone()));
+                                                }
+                                            }
+                                        });
                                 },
                             );
                         }
@@ -3278,6 +3498,8 @@ impl StreamFastApp {
         }
         if close {
             self.show_versions_modal = false;
+            self.selected_episode_id = None;
+            self.selected_episode_label = None;
         }
         if let Some((idx, s)) = chosen {
             self.open_and_play(&s, Some(idx));
@@ -3290,15 +3512,73 @@ impl StreamFastApp {
         let mut trigger_install_mpv = false;
         let mut toggle_fullscreen = false;
 
-        // Track mouse activity for 3s auto-hide
-        let pointer_pos = ctx.input(|i| i.pointer.hover_pos());
-        if pointer_pos != self.last_pointer_pos {
+        // Track mouse activity & clicks for 3s auto-hide
+        let (pointer_pos, any_pressed) =
+            ctx.input(|i| (i.pointer.hover_pos(), i.pointer.any_pressed()));
+        if pointer_pos != self.last_pointer_pos || any_pressed {
             self.last_pointer_pos = pointer_pos;
             self.last_mouse_move = Instant::now();
+        }
+        let popup_open = ctx.memory(|m| m.any_popup_open());
+        if !self.show_versions_modal
+            && !self.show_settings_modal
+            && !popup_open
+            && !ctx.wants_keyboard_input()
+        {
+            let (space, esc, left, right, key_f, key_m) = ctx.input(|i| {
+                (
+                    i.key_pressed(egui::Key::Space),
+                    i.key_pressed(egui::Key::Escape),
+                    i.key_pressed(egui::Key::ArrowLeft),
+                    i.key_pressed(egui::Key::ArrowRight),
+                    i.key_pressed(egui::Key::F),
+                    i.key_pressed(egui::Key::M),
+                )
+            });
+            if space || esc || left || right || key_f || key_m {
+                self.last_mouse_move = Instant::now();
+            }
+            if space {
+                let res = if status.state == PlaybackState::Playing {
+                    self.player.pause()
+                } else {
+                    if status.state == PlaybackState::Ended {
+                        let _ = self.player.seek(0.0);
+                    }
+                    self.player.play()
+                };
+                if let Err(e) = res {
+                    self.player_error = Some(e);
+                }
+            }
+            if esc {
+                if self.is_fullscreen {
+                    toggle_fullscreen = true;
+                } else {
+                    exit_player = true;
+                }
+            }
+            if left {
+                seek_delta = Some(-10.0);
+            } else if right {
+                seek_delta = Some(10.0);
+            }
+            if key_f {
+                toggle_fullscreen = true;
+            }
+            if key_m {
+                self.muted = !self.muted;
+                if !self.muted && self.volume <= 0.1 {
+                    self.volume = 80.0;
+                    self.player.set_volume(self.volume as f64);
+                }
+                self.player.set_muted(self.muted);
+            }
         }
         let show_controls = status.state != PlaybackState::Playing
             || self.player_error.is_some()
             || self.show_versions_modal
+            || popup_open
             || self.last_mouse_move.elapsed() < Duration::from_secs(3);
         if show_controls && status.state == PlaybackState::Playing {
             ctx.request_repaint_after(Duration::from_millis(250));
@@ -3308,6 +3588,11 @@ impl StreamFastApp {
             .frame(egui::Frame::none().fill(Color32::BLACK))
             .show(ctx, |ui| {
                 let outer = ui.max_rect();
+
+                let err_msg = self.player_error.as_deref().or(match &status.state {
+                    PlaybackState::Error(e) => Some(e.as_str()),
+                    _ => None,
+                });
 
                 // Video frame filling the entire window
                 if let Some(ref tex) = self.video_texture {
@@ -3330,11 +3615,32 @@ impl StreamFastApp {
                         Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                         Color32::WHITE,
                     );
+                    if let Some(e) = err_msg {
+                        let banner_rect = Rect::from_center_size(
+                            Pos2::new(outer.center().x, outer.top() + 54.0),
+                            Vec2::new((outer.width() - 120.0).clamp(240.0, 620.0), 42.0),
+                        );
+                        let mut banner_ui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(banner_rect)
+                                .layout(Layout::top_down(Align::Center)),
+                        );
+                        egui::Frame::none()
+                            .fill(Color32::from_rgba_unmultiplied(36, 12, 16, 232))
+                            .stroke(Stroke::new(1.0_f32, ACCENT_RED))
+                            .inner_margin(Margin::symmetric(12.0, 8.0))
+                            .show(&mut banner_ui, |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(e)
+                                            .size(13.5)
+                                            .color(Color32::from_rgb(255, 132, 132)),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                    }
                 } else {
-                    let err_msg = self.player_error.as_deref().or(match &status.state {
-                        PlaybackState::Error(e) => Some(e.as_str()),
-                        _ => None,
-                    });
                     let msg_rect = Rect::from_center_size(
                         outer.center(),
                         Vec2::new((outer.width() - 80.0).clamp(280.0, 660.0), 170.0),
@@ -3458,15 +3764,24 @@ impl StreamFastApp {
                 );
 
                 // Red progress bar with knob + time remaining on the right
-                let dur = status.duration_secs.max(0.0);
+                let dur = if status.duration_secs.is_finite() {
+                    status.duration_secs.max(0.0)
+                } else {
+                    0.0
+                };
+                let cur_pos = if status.position_secs.is_finite() {
+                    status.position_secs.max(0.0)
+                } else {
+                    0.0
+                };
                 let mut pos = self
                     .seek_drag_secs
-                    .unwrap_or(status.position_secs)
+                    .unwrap_or(cur_pos)
                     .clamp(0.0, dur.max(0.01));
                 let bar_y = outer.bottom() - 58.0;
                 let bar_rect = Rect::from_min_max(
                     Pos2::new(outer.left() + 24.0, bar_y - 3.0),
-                    Pos2::new(outer.right() - 94.0, bar_y + 3.0),
+                    Pos2::new((outer.right() - 94.0).max(outer.left() + 80.0), bar_y + 3.0),
                 );
                 let bar_resp = ui.interact(
                     bar_rect.expand2(Vec2::new(0.0, 10.0)),
@@ -3475,8 +3790,8 @@ impl StreamFastApp {
                 );
                 if (bar_resp.clicked() || bar_resp.dragged()) && dur > 0.0 {
                     if let Some(pointer) = bar_resp.interact_pointer_pos() {
-                        let frac =
-                            ((pointer.x - bar_rect.left()) / bar_rect.width()).clamp(0.0, 1.0);
+                        let frac = ((pointer.x - bar_rect.left()) / bar_rect.width().max(1.0))
+                            .clamp(0.0, 1.0);
                         pos = frac as f64 * dur;
                         self.seek_drag_secs = Some(pos);
                         if bar_resp.clicked() {
@@ -3485,10 +3800,13 @@ impl StreamFastApp {
                         }
                     }
                 }
-                if bar_resp.drag_stopped() {
-                    if let Err(e) = self.player.seek(pos) {
-                        self.player_error = Some(e);
+                if bar_resp.drag_stopped() && dur > 0.0 && self.seek_drag_secs.is_some() {
+                    if let Some(target) = self.seek_drag_secs.take() {
+                        if let Err(e) = self.player.seek(target.clamp(0.0, dur)) {
+                            self.player_error = Some(e);
+                        }
                     }
+                } else if bar_resp.drag_stopped() {
                     self.seek_drag_secs = None;
                 }
                 let _ = bar_resp.on_hover_cursor(CursorIcon::PointingHand);
@@ -3545,6 +3863,9 @@ impl StreamFastApp {
                             let res = if is_playing {
                                 self.player.pause()
                             } else {
+                                if status.state == PlaybackState::Ended {
+                                    let _ = self.player.seek(0.0);
+                                }
                                 self.player.play()
                             };
                             if let Err(e) = res {
@@ -3597,6 +3918,10 @@ impl StreamFastApp {
                         );
                         if vol_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                             self.muted = !self.muted;
+                            if !self.muted && self.volume <= 0.1 {
+                                self.volume = 80.0;
+                                self.player.set_volume(self.volume as f64);
+                            }
                             self.player.set_muted(self.muted);
                         }
                         ui.spacing_mut().slider_width = 64.0;
@@ -3611,140 +3936,169 @@ impl StreamFastApp {
                             self.player.set_muted(self.muted);
                         }
 
-                        ui.add_space(14.0);
-                        if let Some(ref title) = self.active_stream_title {
-                            ui.label(
-                                RichText::new(truncate_text(title, 44))
-                                    .size(13.5)
-                                    .strong()
-                                    .color(Color32::WHITE),
-                            );
-                        }
+                        let left_end = ui.cursor().left() + 12.0;
+                        let right_start = ui
+                            .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let (fs_r, fs_resp) =
+                                    ui.allocate_exact_size(Vec2::splat(28.0), egui::Sense::click());
+                                draw_icon_fullscreen(
+                                    ui.painter(),
+                                    fs_r.center(),
+                                    if fs_resp.hovered() {
+                                        ACCENT_RED
+                                    } else {
+                                        Color32::WHITE
+                                    },
+                                );
+                                if fs_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                    toggle_fullscreen = true;
+                                }
 
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let (fs_r, fs_resp) =
-                                ui.allocate_exact_size(Vec2::splat(28.0), egui::Sense::click());
-                            draw_icon_fullscreen(
-                                ui.painter(),
-                                fs_r.center(),
-                                if fs_resp.hovered() {
-                                    ACCENT_RED
-                                } else {
-                                    Color32::WHITE
-                                },
-                            );
-                            if fs_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                toggle_fullscreen = true;
-                            }
-
-                            ui.add_space(8.0);
-                            if !self.streams.is_empty()
-                                && ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new("Versioni")
-                                                .size(12.5)
-                                                .color(Color32::WHITE),
+                                ui.add_space(8.0);
+                                if !self.streams.is_empty()
+                                    && ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("Versioni")
+                                                    .size(12.5)
+                                                    .color(Color32::WHITE),
+                                            )
+                                            .fill(if self.show_versions_modal {
+                                                ACCENT_RED
+                                            } else {
+                                                BG_CARD
+                                            })
+                                            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                            .rounding(Rounding::ZERO),
                                         )
-                                        .fill(if self.show_versions_modal {
-                                            ACCENT_RED
+                                        .on_hover_cursor(CursorIcon::PointingHand)
+                                        .clicked()
+                                {
+                                    self.show_versions_modal = !self.show_versions_modal;
+                                }
+
+                                ui.add_space(8.0);
+                                let sub_tracks = self.player.sub_tracks();
+                                let active_sub_label = sub_tracks
+                                    .iter()
+                                    .find(|t| t.selected)
+                                    .map(|t| truncate_text(&t.label, 12))
+                                    .unwrap_or_else(|| truncate_text(&self.selected_sub, 12));
+                                let mut pick_sub: Option<i64> = None;
+                                egui::ComboBox::from_id_salt("player_sub_lang")
+                                    .selected_text(format!("Sub: {active_sub_label}"))
+                                    .width(104.0)
+                                    .show_ui(ui, |ui| {
+                                        if sub_tracks.is_empty() {
+                                            for lang in SUB_LANG_OPTIONS {
+                                                if ui
+                                                    .selectable_value(
+                                                        &mut self.selected_sub,
+                                                        (*lang).to_string(),
+                                                        *lang,
+                                                    )
+                                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                                    .clicked()
+                                                    && *lang == "Nessuno"
+                                                {
+                                                    pick_sub = Some(0);
+                                                }
+                                            }
                                         } else {
-                                            BG_CARD
-                                        })
-                                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                                        .rounding(Rounding::ZERO),
+                                            let none_sel = !sub_tracks.iter().any(|t| t.selected);
+                                            if ui
+                                                .selectable_label(none_sel, "Nessuno")
+                                                .on_hover_cursor(CursorIcon::PointingHand)
+                                                .clicked()
+                                            {
+                                                pick_sub = Some(0);
+                                                self.selected_sub = "Nessuno".to_string();
+                                            }
+                                            for t in &sub_tracks {
+                                                if ui
+                                                    .selectable_label(t.selected, &t.label)
+                                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                                    .clicked()
+                                                {
+                                                    pick_sub = Some(t.id);
+                                                    self.selected_sub = t.label.clone();
+                                                }
+                                            }
+                                        }
+                                    });
+                                if let Some(id) = pick_sub {
+                                    self.player.set_sub_track(id);
+                                }
+
+                                ui.add_space(8.0);
+                                let audio_tracks = self.player.audio_tracks();
+                                let active_audio_label = audio_tracks
+                                    .iter()
+                                    .find(|t| t.selected)
+                                    .map(|t| truncate_text(&t.label, 12))
+                                    .unwrap_or_else(|| truncate_text(&self.selected_audio, 12));
+                                let mut pick_audio: Option<i64> = None;
+                                let audio_resp = egui::ComboBox::from_id_salt("player_audio_lang")
+                                    .selected_text(format!("Audio: {active_audio_label}"))
+                                    .width(114.0)
+                                    .show_ui(ui, |ui| {
+                                        if audio_tracks.is_empty() {
+                                            for lang in AUDIO_LANG_OPTIONS {
+                                                ui.selectable_value(
+                                                    &mut self.selected_audio,
+                                                    (*lang).to_string(),
+                                                    *lang,
+                                                )
+                                                .on_hover_cursor(CursorIcon::PointingHand);
+                                            }
+                                        } else {
+                                            for t in &audio_tracks {
+                                                if ui
+                                                    .selectable_label(t.selected, &t.label)
+                                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                                    .clicked()
+                                                {
+                                                    pick_audio = Some(t.id);
+                                                    self.selected_audio = t.label.clone();
+                                                }
+                                            }
+                                        }
+                                    });
+                                if let Some(id) = pick_audio {
+                                    self.player.set_audio_track(id);
+                                }
+                                audio_resp.response.rect.left()
+                            })
+                            .inner;
+
+                        let title_right = (right_start - 8.0).max(left_end);
+                        let max_title_px = (title_right - left_end).max(0.0);
+                        if let Some(ref title) = self.active_stream_title {
+                            if max_title_px >= 60.0 {
+                                let title_rect = Rect::from_min_max(
+                                    Pos2::new(left_end, ctrl_rect.top()),
+                                    Pos2::new(title_right, ctrl_rect.bottom()),
+                                );
+                                let mut title_ui = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(title_rect)
+                                        .layout(Layout::left_to_right(Align::Center)),
+                                );
+                                title_ui.set_max_width(max_title_px);
+                                title_ui.set_clip_rect(title_rect);
+                                let max_chars =
+                                    (max_title_px / 7.5).floor().clamp(8.0, 44.0) as usize;
+                                title_ui.add(
+                                    egui::Label::new(
+                                        RichText::new(truncate_text(title, max_chars))
+                                            .size(13.5)
+                                            .strong()
+                                            .color(Color32::WHITE),
                                     )
-                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                    .clicked()
-                            {
-                                self.show_versions_modal = !self.show_versions_modal;
+                                    .truncate(),
+                                );
                             }
-
-                            ui.add_space(8.0);
-                            let sub_tracks = self.player.sub_tracks();
-                            let active_sub_label = sub_tracks
-                                .iter()
-                                .find(|t| t.selected)
-                                .map(|t| truncate_text(&t.label, 12))
-                                .unwrap_or_else(|| self.selected_sub.clone());
-                            let mut pick_sub: Option<i64> = None;
-                            egui::ComboBox::from_id_salt("player_sub_lang")
-                                .selected_text(format!("Sub: {active_sub_label}"))
-                                .width(104.0)
-                                .show_ui(ui, |ui| {
-                                    if sub_tracks.is_empty() {
-                                        for lang in SUB_LANG_OPTIONS {
-                                            ui.selectable_value(
-                                                &mut self.selected_sub,
-                                                (*lang).to_string(),
-                                                *lang,
-                                            )
-                                            .on_hover_cursor(CursorIcon::PointingHand);
-                                        }
-                                    } else {
-                                        let none_sel = !sub_tracks.iter().any(|t| t.selected);
-                                        if ui
-                                            .selectable_label(none_sel, "Nessuno")
-                                            .on_hover_cursor(CursorIcon::PointingHand)
-                                            .clicked()
-                                        {
-                                            pick_sub = Some(0);
-                                            self.selected_sub = "Nessuno".to_string();
-                                        }
-                                        for t in &sub_tracks {
-                                            if ui
-                                                .selectable_label(t.selected, &t.label)
-                                                .on_hover_cursor(CursorIcon::PointingHand)
-                                                .clicked()
-                                            {
-                                                pick_sub = Some(t.id);
-                                                self.selected_sub = t.label.clone();
-                                            }
-                                        }
-                                    }
-                                });
-                            if let Some(id) = pick_sub {
-                                self.player.set_sub_track(id);
-                            }
-
-                            ui.add_space(8.0);
-                            let audio_tracks = self.player.audio_tracks();
-                            let active_audio_label = audio_tracks
-                                .iter()
-                                .find(|t| t.selected)
-                                .map(|t| truncate_text(&t.label, 12))
-                                .unwrap_or_else(|| self.selected_audio.clone());
-                            let mut pick_audio: Option<i64> = None;
-                            egui::ComboBox::from_id_salt("player_audio_lang")
-                                .selected_text(format!("Audio: {active_audio_label}"))
-                                .width(114.0)
-                                .show_ui(ui, |ui| {
-                                    if audio_tracks.is_empty() {
-                                        for lang in AUDIO_LANG_OPTIONS {
-                                            ui.selectable_value(
-                                                &mut self.selected_audio,
-                                                (*lang).to_string(),
-                                                *lang,
-                                            )
-                                            .on_hover_cursor(CursorIcon::PointingHand);
-                                        }
-                                    } else {
-                                        for t in &audio_tracks {
-                                            if ui
-                                                .selectable_label(t.selected, &t.label)
-                                                .on_hover_cursor(CursorIcon::PointingHand)
-                                                .clicked()
-                                            {
-                                                pick_audio = Some(t.id);
-                                                self.selected_audio = t.label.clone();
-                                            }
-                                        }
-                                    }
-                                });
-                            if let Some(id) = pick_audio {
-                                self.player.set_audio_track(id);
-                            }
-                        });
+                        }
                     });
                 });
                 }
@@ -3758,7 +4112,16 @@ impl StreamFastApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.is_fullscreen));
         }
         if let Some(delta) = seek_delta {
-            let target = (status.position_secs + delta).max(0.0);
+            let base = if status.position_secs.is_finite() {
+                status.position_secs.max(0.0)
+            } else {
+                0.0
+            };
+            let target = if status.duration_secs.is_finite() && status.duration_secs > 0.0 {
+                (base + delta).clamp(0.0, status.duration_secs)
+            } else {
+                (base + delta).max(0.0)
+            };
             let _ = self.player.seek(target);
         }
 
@@ -4067,17 +4430,25 @@ fn draw_poster_grid(
     textures: &HashMap<String, TextureHandle>,
 ) -> Option<String> {
     let mut clicked = None;
-    let avail = (ui.available_width() - 48.0).max(240.0);
-    let gap = 16.0;
-    let cols = ((avail + gap) / (POSTER_W + gap)).floor().max(2.0) as usize;
+    let pad_x = 24.0_f32;
+    let gap = 16.0_f32;
+    let avail = (ui.available_width() - pad_x * 2.0).max(240.0);
+    let cols = ((avail + gap) / (196.0 + gap)).round().max(2.0) as usize;
+    let card_w = ((avail - gap * (cols.saturating_sub(1) as f32)) / cols as f32)
+        .floor()
+        .clamp(140.0, 260.0);
+    let poster_h = (card_w * (POSTER_H / POSTER_W)).round();
     for chunk in items.chunks(cols) {
         ui.horizontal(|ui| {
-            ui.add_space(24.0);
-            for item in chunk {
-                if draw_poster_card(ui, item, textures.get(&item.id), POSTER_W, POSTER_H) {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(pad_x);
+            for (i, item) in chunk.iter().enumerate() {
+                if i > 0 {
+                    ui.add_space(gap);
+                }
+                if draw_poster_card(ui, item, textures.get(&item.id), card_w, poster_h) {
                     clicked = Some(item.id.clone());
                 }
-                ui.add_space(gap);
             }
         });
         ui.add_space(20.0);
@@ -4097,6 +4468,7 @@ fn draw_poster_card(
     let p_rect = Rect::from_min_size(card_rect.min, Vec2::new(card_w, poster_h));
     let hovered = resp.hovered();
     let painter = ui.painter();
+    let title_max_chars = (card_w / 7.5).floor().max(10.0) as usize;
     if let Some(tex) = tex {
         let uv = cover_uv(tex.size_vec2(), p_rect.size());
         painter.image(
@@ -4111,10 +4483,10 @@ fn draw_poster_card(
         );
     } else {
         painter.rect_filled(p_rect, Rounding::ZERO, BG_CARD);
-        painter.text(
+        painter.with_clip_rect(p_rect).text(
             p_rect.center(),
             egui::Align2::CENTER_CENTER,
-            truncate_text(&item.name, 22),
+            truncate_text(&item.name, title_max_chars),
             FontId::proportional(13.0),
             TEXT_MUTED,
         );
@@ -4141,52 +4513,311 @@ fn draw_poster_card(
         painter.rect_filled(bg_bar, Rounding::ZERO, Color32::from_black_alpha(180));
         painter.rect_filled(fg_bar, Rounding::ZERO, ACCENT_RED);
     }
-    painter.text(
+    painter.with_clip_rect(card_rect).text(
         Pos2::new(card_rect.left() + 2.0, p_rect.bottom() + 6.0),
         egui::Align2::LEFT_TOP,
-        truncate_text(&item.name, 26),
+        truncate_text(&item.name, title_max_chars),
         FontId::proportional(13.5),
         if hovered { Color32::WHITE } else { TEXT_MUTED },
     );
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
+fn select_similar_movies(
+    current: &CatalogItem,
+    items_by_id: &HashMap<String, CatalogItem>,
+    limit: usize,
+) -> Vec<CatalogItem> {
+    let cur_genres: HashSet<String> = current
+        .genres
+        .iter()
+        .map(|g| g.trim().to_ascii_lowercase())
+        .filter(|g| !g.is_empty())
+        .collect();
+    let mut candidates: Vec<(usize, CatalogItem)> = items_by_id
+        .values()
+        .filter(|it| it.id != current.id && !is_series(&it.media_type))
+        .map(|it| {
+            let shared = it
+                .genres
+                .iter()
+                .filter(|g| cur_genres.contains(&g.trim().to_ascii_lowercase()))
+                .count();
+            (shared, it.clone())
+        })
+        .collect();
+    candidates.sort_by(|(sa, a), (sb, b)| {
+        sb.cmp(sa)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    candidates.into_iter().take(limit).map(|(_, it)| it).collect()
+}
+
+fn audio_channel_label(ch: u32) -> &'static str {
+    match ch {
+        8 => "7.1",
+        7 => "6.1",
+        6 => "5.1",
+        5 => "5.0",
+        4 => "4.0",
+        3 => "2.1",
+        2 => "2.0",
+        1 => "1.0",
+        _ => "",
+    }
+}
+
+fn stream_matches_filter(stream: &StreamVersion, filter_q: &str) -> bool {
+    let q = filter_q.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    let mut hay = String::with_capacity(256);
+    hay.push_str(&stream.name);
+    hay.push(' ');
+    hay.push_str(&stream.title);
+    if let Some(ref res) = stream.resolution {
+        hay.push(' ');
+        hay.push_str(res);
+        if res == "2160p" {
+            hay.push_str(" 4k uhd");
+        }
+    }
+    if let Some(ref vc) = stream.video_codec {
+        hay.push(' ');
+        hay.push_str(video_codec_label(vc));
+    }
+    if let Some(ref ac) = stream.audio_codec {
+        hay.push(' ');
+        hay.push_str(match ac {
+            AudioCodec::Eac3 => "eac3 e-ac-3 ddp dd+ dolby digital+",
+            AudioCodec::Ac3 => "ac3 ac-3 dd dolby digital",
+            AudioCodec::TrueHd => "truehd",
+            AudioCodec::Dts => "dts",
+            AudioCodec::Flac => "flac",
+            AudioCodec::Opus => "opus",
+            AudioCodec::Aac => "aac",
+            AudioCodec::Unknown(s) => s.as_str(),
+        });
+    }
+    match stream.dynamic_range {
+        DynamicRange::DolbyVision => hay.push_str(" dv dovi dolby vision"),
+        DynamicRange::Hdr10Plus => hay.push_str(" hdr10+ hdr10plus hdr"),
+        DynamicRange::Hdr10 => hay.push_str(" hdr10 hdr"),
+        DynamicRange::Hlg => hay.push_str(" hlg"),
+        DynamicRange::Sdr => hay.push_str(" sdr"),
+    }
+    if stream.dolby_atmos {
+        hay.push_str(" dolby atmos joc");
+    }
+    if let Some(ch) = stream.probed_audio_channels {
+        let lbl = audio_channel_label(ch);
+        if !lbl.is_empty() {
+            hay.push(' ');
+            hay.push_str(lbl);
+        }
+    }
+    if let Some(ref sz) = stream.size_label {
+        hay.push(' ');
+        hay.push_str(sz);
+    }
+    for l in &stream.probed_audio_langs {
+        hay.push(' ');
+        hay.push_str(l);
+    }
+    for l in &stream.probed_sub_langs {
+        hay.push_str(" sub ");
+        hay.push_str(l);
+    }
+    hay.to_ascii_lowercase().contains(&q)
+}
+
+fn find_matching_track_id(tracks: &[crate::player::TrackOption], target_lang: &str) -> Option<i64> {
+    let target = crate::aiostreams::normalize_lang_code(target_lang);
+    if target.is_empty() {
+        return None;
+    }
+    // Primary pass: match the leading language segment (before '·'), which mpv populates from ISO 639-2 tags.
+    for t in tracks {
+        let lead = t.label.split('·').next().unwrap_or("").trim();
+        let norm = crate::aiostreams::normalize_lang_code(lead);
+        if !norm.is_empty() && norm == target {
+            return Some(t.id);
+        }
+    }
+    // Fallback pass: check explicit tokenized words against normalize_lang_code (rejecting "Subtitles" -> "IT").
+    for t in tracks {
+        for tok in t
+            .label
+            .split(|c: char| matches!(c, '·' | '-' | '_' | '/' | ' ' | '(' | ')' | '[' | ']' | ','))
+        {
+            let tok = tok.trim();
+            if tok.is_empty() {
+                continue;
+            }
+            let norm = crate::aiostreams::normalize_lang_code(tok);
+            if norm == target {
+                return Some(t.id);
+            }
+        }
+    }
+    None
+}
+
+fn prioritize_sub_langs(langs: &[String], preferred_sub: &str) -> (Vec<String>, usize) {
+    let pref = crate::aiostreams::normalize_lang_code(preferred_sub);
+    let mut ordered = Vec::with_capacity(langs.len());
+    for wanted in [pref.as_str(), "IT", "EN"] {
+        if wanted.is_empty() {
+            continue;
+        }
+        for l in langs {
+            if l.eq_ignore_ascii_case(wanted) && !ordered.iter().any(|x: &String| x == l) {
+                ordered.push(l.clone());
+            }
+        }
+    }
+    for l in langs {
+        if !ordered.iter().any(|x| x == l) {
+            ordered.push(l.clone());
+        }
+    }
+    let extra = ordered.len().saturating_sub(4);
+    ordered.truncate(4);
+    (ordered, extra)
+}
+
+fn detect_audio_channels_from_title(raw: &str) -> Option<&'static str> {
+    let upper = raw.to_ascii_uppercase();
+    for (ch_str, canonical) in [("7.1", "7.1"), ("5.1", "5.1"), ("2.0", "2.0")] {
+        let mut start = 0;
+        while let Some(rel) = upper[start..].find(ch_str) {
+            let idx = start + rel;
+            let end = idx + ch_str.len();
+            start = idx + 1;
+
+            let before = &upper[..idx];
+            let prev_char = before.chars().next_back();
+            let left_delim = prev_char.is_none_or(|c| !c.is_ascii_alphanumeric());
+            let left_codec_prefix = ["DD", "DDP", "DD+", "DTS", "AAC", "AC3", "EAC3"]
+                .iter()
+                .any(|pref| {
+                    before.strip_suffix(pref).is_some_and(|head| {
+                        head.chars().next_back().is_none_or(|c| !c.is_ascii_alphanumeric())
+                    })
+                });
+            if !left_delim && !left_codec_prefix {
+                continue;
+            }
+
+            let after = &upper[end..];
+            let next_char = after.chars().next();
+            if next_char.is_some_and(|c| c.is_ascii_digit() || c == '/') {
+                continue;
+            }
+            let right_delim = next_char.is_none_or(|c| !c.is_ascii_alphanumeric());
+            let right_ch = after.strip_prefix("CH").is_some_and(|tail| {
+                tail.chars().next().is_none_or(|c| !c.is_ascii_alphanumeric())
+            });
+            if !right_delim && !right_ch {
+                continue;
+            }
+
+            let after_trimmed = after
+                .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '.' | '-' | '_'));
+            let is_size_suffix = ["GB", "GIB", "MB", "MIB", "TB", "TIB", "KB", "KIB"]
+                .iter()
+                .any(|unit| {
+                    after_trimmed.strip_prefix(unit).is_some_and(|tail| {
+                        tail.chars().next().is_none_or(|c| !c.is_ascii_alphanumeric())
+                    })
+                });
+            if is_size_suffix {
+                continue;
+            }
+
+            let before_trimmed = before.trim_end_matches(|c: char| {
+                c.is_whitespace() || matches!(c, '.' | '-' | '_' | ':' | '(' | '[')
+            });
+            let is_rating_prefix = ["IMDB", "RATING", "VOTO", "TMDB"].iter().any(|tag| {
+                before_trimmed.strip_suffix(tag).is_some_and(|head| {
+                    head.chars().next_back().is_none_or(|c| !c.is_ascii_alphanumeric())
+                })
+            });
+            if is_rating_prefix {
+                continue;
+            }
+
+            return Some(canonical);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
 fn draw_aiostreams_badges(ui: &mut egui::Ui, stream: &StreamVersion, raw: &str) {
+    draw_aiostreams_badges_with_pref(ui, stream, raw, "IT");
+}
+
+fn draw_aiostreams_badges_with_pref(
+    ui: &mut egui::Ui,
+    stream: &StreamVersion,
+    raw: &str,
+    preferred_sub: &str,
+) {
     let up = raw.to_ascii_uppercase();
 
-    // Languages: GREEN when probed from real stream metadata, YELLOW when parsed from title
+    // Languages & channels:
+    //   GREEN  = probed directly from AIOStreams/Jellyfin MediaStreams
+    //   YELLOW = parsed heuristically from the stream title
     let probed_col = Color32::from_rgb(28, 128, 72);
-    let title_col = Color32::from_rgb(168, 128, 24);
+    let title_col = Color32::from_rgb(176, 126, 20);
     if !stream.probed_audio_langs.is_empty() {
         for lang in &stream.probed_audio_langs {
             badge(ui, lang, probed_col);
         }
-    } else {
-        for lang in detect_languages(raw) {
+    } else if !stream.has_probed_media_streams {
+        let audio_slice = match find_sub_section_pos(raw) {
+            Some(pos) if pos > 0 => &raw[..pos],
+            _ => raw,
+        };
+        for lang in detect_languages(audio_slice) {
             badge(ui, &lang, title_col);
         }
     }
+
     if !stream.probed_sub_langs.is_empty() {
-        for lang in stream.probed_sub_langs.iter().take(4) {
+        let (shown, extra) = prioritize_sub_langs(&stream.probed_sub_langs, preferred_sub);
+        for lang in shown {
             badge(ui, &format!("SUB {lang}"), probed_col);
         }
-    } else if up.contains("SUB") {
-        let mut found_sub = false;
-        for (code, keys) in [
-            ("SUB IT", &["ITA", " IT"][..]),
-            ("SUB EN", &["ENG", " EN"][..]),
-            ("SUB ES", &["SPA", "ESP", " ES"][..]),
-            ("SUB FR", &["FRA", "FRE", " FR"][..]),
-            ("SUB DE", &["DEU", "GER", " DE"][..]),
-            ("SUB JA", &["JPN", "JAP", " JA"][..]),
-        ] {
-            if keys.iter().any(|k| up.contains(k)) {
-                badge(ui, code, title_col);
-                found_sub = true;
-            }
+        if extra > 0 {
+            badge(ui, &format!("+{extra}"), probed_col);
         }
-        if !found_sub {
-            badge(ui, "SUB", title_col);
+    } else if !stream.has_probed_media_streams {
+        let sub_slice = find_sub_section(raw);
+        if let Some(sub_text) = sub_slice {
+            let sub_up = sub_text.to_ascii_uppercase();
+            let mut found_sub = false;
+            for (badge_lbl, code2, keys) in [
+                ("SUB IT", "IT", &["SUBITA", "ITA", "ITALIAN", "ITALIANO"][..]),
+                ("SUB EN", "EN", &["SUBENG", "ENG", "ENGLISH", "INGLESE"][..]),
+                ("SUB ES", "ES", &["SUBSPA", "SUBESP", "SPA", "ESP", "SPANISH"][..]),
+                ("SUB FR", "FR", &["SUBFRA", "SUBFRE", "FRA", "FRE", "FRENCH"][..]),
+                ("SUB DE", "DE", &["SUBDEU", "SUBGER", "DEU", "GER", "GERMAN"][..]),
+                ("SUB JA", "JA", &["SUBJPN", "SUBJAP", "JPN", "JAP", "JAPANESE"][..]),
+            ] {
+                if keys.iter().any(|k| contains_word(&sub_up, k))
+                    || contains_explicit_lang_tag(sub_text, code2)
+                {
+                    badge(ui, badge_lbl, title_col);
+                    found_sub = true;
+                }
+            }
+            if !found_sub {
+                badge(ui, "SUB", title_col);
+            }
         }
     }
 
@@ -4196,17 +4827,18 @@ fn draw_aiostreams_badges(ui: &mut egui::Ui, stream: &StreamVersion, raw: &str) 
         badge(ui, lbl, Color32::from_rgb(48, 56, 72));
     }
 
-    // Source
+    // Source (distinct slate-blue so green stays reserved for probed MediaStreams)
     for (needle, lbl) in [
         ("REMUX", "REMUX"),
         ("WEB-DL", "WEB-DL"),
         ("WEBDL", "WEB-DL"),
         ("WEBRIP", "WEBRip"),
         ("BLURAY", "BluRay"),
+        ("BLU-RAY", "BluRay"),
         ("BDRIP", "BDRip"),
     ] {
         if up.contains(needle) {
-            badge(ui, lbl, Color32::from_rgb(32, 108, 66));
+            badge(ui, lbl, Color32::from_rgb(38, 76, 118));
             break;
         }
     }
@@ -4214,10 +4846,10 @@ fn draw_aiostreams_badges(ui: &mut egui::Ui, stream: &StreamVersion, raw: &str) 
     // Dynamic range / HDR / Dolby Vision
     if stream.dynamic_range != DynamicRange::Sdr {
         let (lbl, col) = match stream.dynamic_range {
-            DynamicRange::DolbyVision => ("DOLBY VISION", Color32::from_rgb(168, 96, 20)),
-            DynamicRange::Hdr10Plus => ("HDR10+", Color32::from_rgb(168, 96, 20)),
-            DynamicRange::Hdr10 => ("HDR10", Color32::from_rgb(150, 90, 24)),
-            DynamicRange::Hlg => ("HLG", Color32::from_rgb(120, 90, 36)),
+            DynamicRange::DolbyVision => ("DOLBY VISION", Color32::from_rgb(154, 72, 24)),
+            DynamicRange::Hdr10Plus => ("HDR10+", Color32::from_rgb(154, 72, 24)),
+            DynamicRange::Hdr10 => ("HDR10", Color32::from_rgb(138, 74, 28)),
+            DynamicRange::Hlg => ("HLG", Color32::from_rgb(112, 74, 34)),
             DynamicRange::Sdr => ("SDR", Color32::from_gray(64)),
         };
         badge(ui, lbl, col);
@@ -4241,20 +4873,12 @@ fn draw_aiostreams_badges(ui: &mut egui::Ui, stream: &StreamVersion, raw: &str) 
         badge(ui, lbl, Color32::from_rgb(44, 60, 82));
     }
     if let Some(ch) = stream.probed_audio_channels {
-        let lbl = match ch {
-            8 => "7.1",
-            6 => "5.1",
-            2 => "2.0",
-            1 => "1.0",
-            _ => "",
-        };
+        let lbl = audio_channel_label(ch);
         if !lbl.is_empty() {
             badge(ui, lbl, probed_col);
         }
-    } else if up.contains("7.1") {
-        badge(ui, "7.1", title_col);
-    } else if up.contains("5.1") {
-        badge(ui, "5.1", title_col);
+    } else if let Some(lbl) = detect_audio_channels_from_title(raw) {
+        badge(ui, lbl, title_col);
     }
 
     // Video codec
@@ -4267,8 +4891,42 @@ fn draw_aiostreams_badges(ui: &mut egui::Ui, stream: &StreamVersion, raw: &str) 
         badge(ui, sz, Color32::from_gray(54));
     }
     if stream.is_cached {
-        badge(ui, "In libreria", Color32::from_rgb(28, 118, 62));
+        badge(ui, "In libreria", Color32::from_rgb(24, 96, 114));
     }
+}
+
+fn find_sub_section_pos(raw: &str) -> Option<usize> {
+    let up = raw.to_ascii_uppercase();
+    for tok in ["SUBITA", "SUBENG", "SUBSPA", "SUBESP", "SUBFRA", "SUBFRE", "SUBDEU", "SUBGER", "SUBJPN", "SUBJAP", "SUBS", "SUB"] {
+        if let Some(pos) = find_word_pos(&up, tok) {
+            return Some(pos);
+        }
+    }
+    None
+}
+
+fn find_sub_section(raw: &str) -> Option<&str> {
+    find_sub_section_pos(raw).map(|pos| &raw[pos..])
+}
+
+fn find_word_pos(haystack_upper: &str, token: &str) -> Option<usize> {
+    let bytes = haystack_upper.as_bytes();
+    let t_bytes = token.as_bytes();
+    if t_bytes.is_empty() || bytes.len() < t_bytes.len() {
+        return None;
+    }
+    let mut start = 0;
+    while let Some(pos) = haystack_upper[start..].find(token) {
+        let idx = start + pos;
+        let left_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
+        let right_idx = idx + t_bytes.len();
+        let right_ok = right_idx == bytes.len() || !bytes[right_idx].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return Some(idx);
+        }
+        start = idx + 1;
+    }
+    None
 }
 
 fn cover_uv(tex_size: Vec2, rect_size: Vec2) -> Rect {
@@ -4329,18 +4987,78 @@ fn clean_display_text(s: &str) -> String {
         .join("  |  ")
 }
 
-fn detect_languages(text: &str) -> Vec<String> {
+fn contains_word(haystack_upper: &str, token: &str) -> bool {
+    find_word_pos(haystack_upper, token).is_some()
+}
+
+/// Matches a 2-letter ISO 639-1 tag only when explicitly tagged (bracketed,
+/// pipe/bullet/slash/dot/hyphen/underscore-delimited uppercase token), avoiding
+/// false positives on English/Romance words like "It (2017)" or "La Casa de Papel".
+fn contains_explicit_lang_tag(text: &str, code2: &str) -> bool {
+    let bytes = text.as_bytes();
+    let c_bytes = code2.as_bytes();
+    if c_bytes.len() != 2 || bytes.len() < 2 {
+        return false;
+    }
+    let mut i = 0;
+    while i + 2 <= bytes.len() {
+        if bytes[i..i + 2] == *c_bytes {
+            let prev = if i > 0 {
+                text[..i].chars().next_back()
+            } else {
+                None
+            };
+            let next = text[i + 2..].chars().next();
+            let prev_is_alnum = prev.is_some_and(|c| c.is_alphanumeric());
+            let next_is_alnum = next.is_some_and(|c| c.is_alphanumeric());
+            if !prev_is_alnum && !next_is_alnum {
+                let is_bracketed = matches!(
+                    (prev, next),
+                    (Some('['), Some(']'))
+                        | (Some('('), Some(')'))
+                        | (Some('{'), Some('}'))
+                );
+                let is_delim_tag = matches!(
+                    prev,
+                    Some('.' | '-' | '_' | '|' | '/' | '·' | '•' | '[' | '(' | '+')
+                ) || matches!(
+                    next,
+                    Some('.' | '-' | '_' | '|' | '/' | '·' | '•' | ']' | ')' | '+')
+                );
+                if is_bracketed || is_delim_tag {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+pub(crate) fn detect_languages(text: &str) -> Vec<String> {
     let upper = text.to_ascii_uppercase();
     let mut out = Vec::new();
-    for (code, keys) in [
-        ("IT", &["ITA", " IT ", "|IT|", "IT·", "IT "][..]),
-        ("EN", &["ENG", " EN ", "|EN|", "EN·", "EN "][..]),
-        ("ES", &["SPA", "ESP", " ES "][..]),
-        ("FR", &["FRA", "FRE", " FR "][..]),
-        ("DE", &["DEU", "GER", " DE "][..]),
-        ("JA", &["JPN", "JAP", " JA "][..]),
+    for (code, code2, flags, tokens) in [
+        ("IT", "IT", &["🇮🇹"][..], &["ITA", "ITALIAN", "ITALIANO"][..]),
+        ("EN", "EN", &["🇬🇧", "🇺🇸"][..], &["ENG", "ENGLISH", "INGLESE"][..]),
+        (
+            "ES",
+            "ES",
+            &["🇪🇸", "🇲🇽"][..],
+            &["SPA", "ESP", "SPANISH", "SPAGNOLO", "LATINO"][..],
+        ),
+        ("FR", "FR", &["🇫🇷"][..], &["FRA", "FRE", "FRENCH", "FRANCESE"][..]),
+        ("DE", "DE", &["🇩🇪"][..], &["DEU", "GER", "GERMAN", "DEUTSCH", "TEDESCO"][..]),
+        ("JA", "JA", &["🇯🇵"][..], &["JPN", "JAP", "JAPANESE", "GIAPPONESE"][..]),
+        ("PT", "PT", &["🇵🇹", "🇧🇷"][..], &["POR", "PORTUGUESE", "PORTOGHESE"][..]),
+        ("RU", "RU", &["🇷🇺"][..], &["RUS", "RUSSIAN", "RUSSO"][..]),
+        ("KO", "KO", &["🇰🇷"][..], &["KOR", "KOREAN", "COREANO"][..]),
+        ("ZH", "ZH", &["🇨🇳"][..], &["CHI", "ZHO", "CHINESE", "MANDARIN"][..]),
     ] {
-        if keys.iter().any(|k| upper.contains(k)) {
+        let matched = flags.iter().any(|f| text.contains(f))
+            || tokens.iter().any(|k| contains_word(&upper, k))
+            || contains_explicit_lang_tag(text, code2);
+        if matched {
             out.push(code.to_string());
         }
     }
@@ -4355,29 +5073,38 @@ fn texture_from_rgba(ctx: &egui::Context, name: &str, img: &ImageRgba) -> Textur
     ctx.load_texture(name, color, TextureOptions::LINEAR)
 }
 
+/// Renders an indivisible single-line badge using `layout_no_wrap` + `allocate_exact_size`.
+/// Strips newlines so even untrusted codec strings can NEVER wrap vertically.
 fn badge(ui: &mut egui::Ui, label: &str, bg: Color32) {
+    let clean: String = label
+        .chars()
+        .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+        .collect();
+    let clean = truncate_text(&clean, 32);
     let border = Color32::from_rgba_unmultiplied(
         bg.r().saturating_add(48),
         bg.g().saturating_add(48),
         bg.b().saturating_add(48),
-        160,
+        170,
     );
-    egui::Frame::none()
-        .fill(bg)
-        .stroke(Stroke::new(1.0_f32, border))
-        .rounding(Rounding::ZERO)
-        .inner_margin(Margin::symmetric(8.0, 3.0))
-        .show(ui, |ui| {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(label)
-                        .size(11.0)
-                        .strong()
-                        .color(Color32::WHITE),
-                )
-                .wrap_mode(egui::TextWrapMode::Extend),
-            );
-        });
+    let galley = ui
+        .painter()
+        .layout_no_wrap(clean, FontId::proportional(11.0), Color32::WHITE);
+    let pad_x = 8.0_f32;
+    let pad_y = 3.5_f32;
+    let size = Vec2::new(
+        (galley.size().x + pad_x * 2.0).ceil(),
+        (galley.size().y + pad_y * 2.0).ceil(),
+    );
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, Rounding::ZERO, bg);
+    painter.rect_stroke(rect, Rounding::ZERO, Stroke::new(1.0_f32, border));
+    let text_pos = Pos2::new(
+        rect.left() + (rect.width() - galley.size().x) * 0.5,
+        rect.top() + (rect.height() - galley.size().y) * 0.5,
+    );
+    painter.galley(text_pos, galley, Color32::WHITE);
 }
 
 fn truncate_text(s: &str, max_chars: usize) -> String {
@@ -4476,5 +5203,1308 @@ fn video_codec_label(vc: &VideoCodec) -> &str {
         VideoCodec::Av1 => "AV1",
         VideoCodec::Vp9 => "VP9",
         VideoCodec::Unknown(s) => s.as_str(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::player::TrackOption;
+    use crate::types::{CodecCapabilities, MediaTrackInfo, VideoFrame};
+
+    #[derive(Clone, Default)]
+    struct MockLog {
+        call_order: Arc<Mutex<Vec<&'static str>>>,
+        seeks: Arc<Mutex<Vec<f64>>>,
+        volumes: Arc<Mutex<Vec<f64>>>,
+        mutes: Arc<Mutex<Vec<bool>>>,
+        audio_picks: Arc<Mutex<Vec<i64>>>,
+        sub_picks: Arc<Mutex<Vec<i64>>>,
+        plays: Arc<Mutex<usize>>,
+        pauses: Arc<Mutex<usize>>,
+    }
+
+    struct MockPlayer {
+        caps: CodecCapabilities,
+        status: Arc<Mutex<PlayerStatus>>,
+        next_frame: Arc<Mutex<Option<VideoFrame>>>,
+        audio_tracks: Vec<TrackOption>,
+        sub_tracks: Vec<TrackOption>,
+        log: MockLog,
+    }
+
+    impl MockPlayer {
+        fn new(log: MockLog, status: Arc<Mutex<PlayerStatus>>, next_frame: Arc<Mutex<Option<VideoFrame>>>) -> Self {
+            Self {
+                caps: CodecCapabilities {
+                    backend_name: "mock",
+                    ..CodecCapabilities::default()
+                },
+                status,
+                next_frame,
+                audio_tracks: Vec::new(),
+                sub_tracks: Vec::new(),
+                log,
+            }
+        }
+    }
+
+    impl MediaPlayer for MockPlayer {
+        fn capabilities(&self) -> &CodecCapabilities {
+            &self.caps
+        }
+        fn inspect_media(&self, _url: &str) -> Result<MediaTrackInfo, String> {
+            Ok(MediaTrackInfo::default())
+        }
+        fn open(&mut self, _url: &str) -> Result<(), String> {
+            self.log.call_order.lock().unwrap().push("open");
+            Ok(())
+        }
+        fn play(&mut self) -> Result<(), String> {
+            *self.log.plays.lock().unwrap() += 1;
+            self.log.call_order.lock().unwrap().push("play");
+            self.status.lock().unwrap().state = PlaybackState::Playing;
+            Ok(())
+        }
+        fn pause(&mut self) -> Result<(), String> {
+            *self.log.pauses.lock().unwrap() += 1;
+            self.log.call_order.lock().unwrap().push("pause");
+            self.status.lock().unwrap().state = PlaybackState::Paused;
+            Ok(())
+        }
+        fn seek(&mut self, pos: f64) -> Result<(), String> {
+            self.log.seeks.lock().unwrap().push(pos);
+            self.status.lock().unwrap().position_secs = pos;
+            Ok(())
+        }
+        fn stop(&mut self) {
+            self.log.call_order.lock().unwrap().push("stop");
+        }
+        fn status(&mut self) -> PlayerStatus {
+            self.log.call_order.lock().unwrap().push("status");
+            self.status.lock().unwrap().clone()
+        }
+        fn poll_video_frame(&mut self) -> Option<VideoFrame> {
+            self.log.call_order.lock().unwrap().push("poll_video_frame");
+            self.next_frame.lock().unwrap().take()
+        }
+        fn audio_tracks(&mut self) -> Vec<TrackOption> {
+            self.audio_tracks.clone()
+        }
+        fn sub_tracks(&mut self) -> Vec<TrackOption> {
+            self.sub_tracks.clone()
+        }
+        fn set_audio_track(&mut self, id: i64) {
+            self.log.audio_picks.lock().unwrap().push(id);
+            for t in &mut self.audio_tracks {
+                t.selected = t.id == id;
+            }
+        }
+        fn set_sub_track(&mut self, id: i64) {
+            self.log.sub_picks.lock().unwrap().push(id);
+            for t in &mut self.sub_tracks {
+                t.selected = id > 0 && t.id == id;
+            }
+        }
+        fn set_volume(&mut self, v: f64) {
+            self.log.volumes.lock().unwrap().push(v);
+        }
+        fn set_muted(&mut self, m: bool) {
+            self.log.mutes.lock().unwrap().push(m);
+        }
+    }
+
+    fn make_test_app(player: Box<dyn MediaPlayer>) -> StreamFastApp {
+        let (tx, rx) = mpsc::channel();
+        StreamFastApp {
+            mode: AppMode::MockDemo,
+            view: View::Browse,
+            nav: NavFilter::Home,
+            style_applied: true,
+            startup_done: true,
+            search_query: String::new(),
+            search_submitted: String::new(),
+            search_last_change: None,
+            search_loading: false,
+            search_results: Vec::new(),
+            search_error: None,
+            search_gen: 0,
+            show_profile_menu: false,
+            show_settings_modal: false,
+            show_detail_modal: false,
+            show_versions_modal: false,
+            versions_modal_title: String::new(),
+            versions_modal_year: String::new(),
+            versions_filter: String::new(),
+            default_audio_lang: "IT".into(),
+            default_sub_lang: "IT".into(),
+            selected_instance_idx: 0,
+            base_url: String::new(),
+            uuid: String::new(),
+            password: String::new(),
+            active_profile_id: None,
+            profile_picked: true,
+            auto_login_pending: false,
+            status_text: String::new(),
+            error_text: None,
+            is_loading: false,
+            pending_catalogs: 0,
+            available_update: None,
+            update_in_progress: false,
+            update_status: None,
+            last_update_check: Instant::now(),
+            libmpv_installing: false,
+            libmpv_status: None,
+            client: None,
+            mock_server: None,
+            profiles: Vec::new(),
+            profile_textures: HashMap::new(),
+            manifest: None,
+            resume_items: Vec::new(),
+            catalog_rows: HashMap::new(),
+            row_scroll_offsets: HashMap::new(),
+            items_by_id: HashMap::new(),
+            poster_textures: HashMap::new(),
+            posters_requested: HashSet::new(),
+            backdrop_textures: HashMap::new(),
+            backdrops_requested: HashSet::new(),
+            seasons: Vec::new(),
+            seasons_cache: HashMap::new(),
+            episodes_cache: HashMap::new(),
+            seasons_series_id: None,
+            selected_season_idx: 0,
+            selected_season_id: None,
+            episodes: Vec::new(),
+            episodes_loading: false,
+            episode_textures: HashMap::new(),
+            episode_thumbs_requested: HashSet::new(),
+            selected_episode_id: None,
+            selected_episode_label: None,
+            selected_item_id: None,
+            streams: Vec::new(),
+            streams_loading: false,
+            active_stream_idx: None,
+            player,
+            video_texture: None,
+            active_stream_url: None,
+            active_stream_title: None,
+            active_playback_item_id: None,
+            video_frames_received: 0,
+            player_error: None,
+            seek_drag_secs: None,
+            selected_audio: "IT".into(),
+            selected_sub: "IT".into(),
+            applied_default_tracks: false,
+            volume: 100.0,
+            muted: false,
+            is_fullscreen: false,
+            last_pointer_pos: None,
+            last_mouse_move: Instant::now(),
+            tx,
+            rx,
+            generation: 1,
+            smoke: None,
+        }
+    }
+
+    #[derive(Clone)]
+    struct PaintedText {
+        text: String,
+        rows: usize,
+        rect: Rect,
+    }
+
+    #[derive(Clone)]
+    struct PaintedRect {
+        rect: Rect,
+        fill: Color32,
+    }
+
+    fn collect_shape(
+        shape: &egui::epaint::Shape,
+        rects: &mut Vec<PaintedRect>,
+        texts: &mut Vec<PaintedText>,
+    ) {
+        match shape {
+            egui::epaint::Shape::Rect(r) => {
+                rects.push(PaintedRect {
+                    rect: r.rect,
+                    fill: r.fill,
+                });
+            }
+            egui::epaint::Shape::Text(t) => {
+                let rect = Rect::from_min_size(t.pos, t.galley.size());
+                texts.push(PaintedText {
+                    text: t.galley.job.text.clone(),
+                    rows: t.galley.rows.len(),
+                    rect,
+                });
+            }
+            egui::epaint::Shape::Vec(v) => {
+                for inner in v {
+                    collect_shape(inner, rects, texts);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_output(output: &egui::FullOutput) -> (Vec<PaintedRect>, Vec<PaintedText>) {
+        let mut rects = Vec::new();
+        let mut texts = Vec::new();
+        for cs in &output.shapes {
+            collect_shape(&cs.shape, &mut rects, &mut texts);
+        }
+        (rects, texts)
+    }
+
+    fn run_frame(
+        ctx: &egui::Context,
+        size: Vec2,
+        events: Vec<egui::Event>,
+        mut f: impl FnMut(&egui::Context),
+    ) -> egui::FullOutput {
+        let next_t = ctx.input(|i| i.time) + 0.05;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            time: Some(next_t),
+            predicted_dt: 1.0 / 60.0,
+            events,
+            ..Default::default()
+        };
+        ctx.run(input, |ctx| f(ctx))
+    }
+
+    fn run_settled_frame(
+        ctx: &egui::Context,
+        size: Vec2,
+        mut f: impl FnMut(&egui::Context),
+    ) -> egui::FullOutput {
+        for _ in 0..5 {
+            let _ = run_frame(ctx, size, vec![], &mut f);
+        }
+        run_frame(ctx, size, vec![], &mut f)
+    }
+
+    fn sample_stream(name: &str, title: &str) -> StreamVersion {
+        crate::aiostreams::parse_stream_metadata(name, title, "https://example.com/v.mkv")
+    }
+
+    #[test]
+    fn test_episode_row_vertical_spacing_no_overlap_and_long_title_bound() {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        app.items_by_id.insert(
+            "s1".into(),
+            CatalogItem {
+                id: "s1".into(),
+                media_type: "series".into(),
+                name: "Serie Test".into(),
+                poster: None,
+                backdrop: None,
+                poster_shape: None,
+                description: Some("Una serie di prova.".into()),
+                release_info: Some("2025".into()),
+                imdb_rating: Some("8.9".into()),
+                progress_percent: None,
+                genres: vec!["Drama".into()],
+                cast: vec!["Actor A".into()],
+                poster_rgba: None,
+            },
+        );
+        app.selected_item_id = Some("s1".into());
+        app.show_detail_modal = true;
+        app.seasons = vec![Season {
+            id: "sea1".into(),
+            number: 1,
+            name: "Stagione 1".into(),
+        }];
+        let long_desc = "Descrizione molto lunga ".repeat(10);
+        app.episodes = vec![
+            Episode {
+                id: "ep1".into(),
+                season_number: 1,
+                episode_number: 1,
+                name: "Titolo lunghissimo dell'episodio uno che non deve mai debordare oltre il bordo destro della card".into(),
+                description: Some(long_desc.clone()),
+                runtime_minutes: Some(58),
+                image_url: None,
+            },
+            Episode {
+                id: "ep2".into(),
+                season_number: 1,
+                episode_number: 2,
+                name: "Episodio due".into(),
+                description: Some(long_desc.clone()),
+                runtime_minutes: Some(52),
+                image_url: None,
+            },
+            Episode {
+                id: "ep3".into(),
+                season_number: 1,
+                episode_number: 3,
+                name: "Episodio tre".into(),
+                description: Some(long_desc),
+                runtime_minutes: Some(49),
+                image_url: None,
+            },
+        ];
+
+        let ctx = egui::Context::default();
+        let out = run_settled_frame(&ctx, Vec2::new(1240.0, 760.0), |ctx| {
+            app.render_detail_modal(ctx);
+        });
+        let (rects, texts) = collect_output(&out);
+
+        let modal_rect = rects
+            .iter()
+            .find(|r| r.fill == BG_SURFACE && r.rect.width() > 500.0)
+            .expect("modal surface rect")
+            .rect;
+
+        let mut ep_cards: Vec<Rect> = rects
+            .iter()
+            .filter(|r| r.fill == BG_CARD && r.rect.width() > 400.0 && r.rect.height() >= 80.0)
+            .map(|r| r.rect)
+            .collect();
+        ep_cards.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        assert_eq!(ep_cards.len(), 3, "expected 3 episode cards, got {}", ep_cards.len());
+
+        for (i, card) in ep_cards.iter().enumerate() {
+            assert!(
+                card.right() <= modal_rect.right() + 0.5,
+                "episode card {i} overflows modal right edge: {} > {}",
+                card.right(),
+                modal_rect.right()
+            );
+            if i > 0 {
+                let gap = card.top() - ep_cards[i - 1].bottom();
+                assert!(
+                    gap >= 12.0,
+                    "episode vertical gap too small between {}/{i}: {gap:.2}px",
+                    i - 1
+                );
+            }
+        }
+        let runtime_lbl = texts
+            .iter()
+            .find(|t| t.text.contains("58 min"))
+            .expect("runtime label must remain visible");
+        assert!(
+            runtime_lbl.rect.right() <= ep_cards[0].right() + 1.0,
+            "runtime label pushed outside ep card: {} > {}",
+            runtime_lbl.rect.right(),
+            ep_cards[0].right()
+        );
+        let ep1_title_lbl = texts
+            .iter()
+            .find(|t| t.text.contains("Titolo lunghissimo"))
+            .expect("episode 1 title label must render");
+        assert!(
+            ep1_title_lbl.rect.right() <= runtime_lbl.rect.left() + 0.5,
+            "wrapped episode title overlapped 58 min runtime: {} > {}",
+            ep1_title_lbl.rect.right(),
+            runtime_lbl.rect.left()
+        );
+    }
+
+    #[test]
+    fn test_film_modal_similar_aspect_visibility_and_deterministic_sort() {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        let mk_movie = |id: &str, name: &str, genres: Vec<&str>| CatalogItem {
+            id: id.into(),
+            media_type: "movie".into(),
+            name: name.into(),
+            poster: None,
+            backdrop: None,
+            poster_shape: None,
+            description: Some("Una sinossi di prova molto dettagliata. ".repeat(9)),
+            release_info: Some("2024".into()),
+            imdb_rating: Some("8.4".into()),
+            progress_percent: None,
+            genres: genres.into_iter().map(String::from).collect(),
+            cast: vec!["Actor One".into(), "Actor Two".into(), "Actor Three".into(), "Actor Four".into(), "Actor Five".into(), "Actor Six".into()],
+            poster_rgba: None,
+        };
+        let cur = mk_movie("m0", "Titolo Corrente Lunghissimo Che Non Deve Debordare Dalla Banner Area", vec!["Sci-Fi", "Action"]);
+        app.items_by_id.insert("m0".into(), cur.clone());
+        app.items_by_id.insert("m_a".into(), mk_movie("m_a", "Zebra Drama", vec!["Drama"]));
+        app.items_by_id.insert("m_b".into(), mk_movie("m_b", "Alpha Sci-Fi", vec!["Sci-Fi", "Action"]));
+        app.items_by_id.insert("m_c".into(), mk_movie("m_c", "Beta Action", vec!["Action"]));
+        app.items_by_id.insert("m_d".into(), mk_movie("m_d", "Gamma Sci-Fi", vec!["Sci-Fi"]));
+        app.items_by_id.insert("m_e".into(), mk_movie("m_e", "Delta Comedy", vec!["Comedy"]));
+
+        let sim = select_similar_movies(&cur, &app.items_by_id, 4);
+        assert_eq!(sim[0].id, "m_b", "shared 2 genres must rank first");
+        assert!(sim.iter().take(3).any(|m| m.id == "m_c"));
+        assert!(sim.iter().take(3).any(|m| m.id == "m_d"));
+
+        app.selected_item_id = Some("m0".into());
+        app.show_detail_modal = true;
+        let expected_aspect = POSTER_W / POSTER_H;
+
+        for (w, h, must_fit_height) in [
+            (1280.0, 720.0, true),
+            (1366.0, 768.0, true),
+            (1920.0, 1080.0, true),
+            (900.0, 560.0, false),
+        ] {
+            let ctx = egui::Context::default();
+            let out = run_settled_frame(&ctx, Vec2::new(w, h), |ctx| app.render_detail_modal(ctx));
+            let (rects, _) = collect_output(&out);
+
+            let modal = rects
+                .iter()
+                .find(|r| r.fill == BG_SURFACE && r.rect.width() > 300.0)
+                .expect("detail modal surface")
+                .rect;
+            let cards: Vec<Rect> = rects
+                .iter()
+                .filter(|r| {
+                    r.fill == BG_CARD && r.rect.width() >= 80.0 && r.rect.width() <= 185.0 && r.rect.height() >= 120.0
+                })
+                .map(|r| r.rect)
+                .collect();
+            assert_eq!(cards.len(), 4, "expected 4 similar movie cards at {w}x{h}, got {}", cards.len());
+            for c in &cards {
+                let aspect = c.width() / c.height();
+                assert!(
+                    (aspect - expected_aspect).abs() < 0.05,
+                    "similar poster aspect ratio wrong at {w}x{h}: {aspect:.3} vs {expected_aspect:.3}"
+                );
+                assert!(
+                    c.right() <= modal.right() + 0.5,
+                    "similar card overflows modal width at {w}x{h}"
+                );
+                if must_fit_height {
+                    assert!(
+                        c.bottom() + 22.0 <= modal.bottom() + 2.0,
+                        "similar card + title clipped vertically at {w}x{h}: bottom={} vs modal={}",
+                        c.bottom() + 22.0,
+                        modal.bottom()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_film_grid_symmetric_margins_no_dead_band() {
+        let items: Vec<CatalogItem> = (0..12)
+            .map(|i| CatalogItem {
+                id: format!("m{i}"),
+                media_type: "movie".into(),
+                name: format!("Un Titolo Di Film Abbastanza Lungo Numero {i}"),
+                poster: None,
+                backdrop: None,
+                poster_shape: None,
+                description: None,
+                release_info: None,
+                imdb_rating: None,
+                progress_percent: None,
+                genres: Vec::new(),
+                cast: Vec::new(),
+                poster_rgba: None,
+            })
+            .collect();
+        let textures = HashMap::new();
+
+        for w in [900.0, 1240.0, 1366.0, 1920.0] {
+            let ctx = egui::Context::default();
+            let out = run_frame(&ctx, Vec2::new(w, 800.0), vec![], |ctx| {
+                egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
+                    let _ = draw_poster_grid(ui, &items, &textures);
+                });
+            });
+            let (rects, _) = collect_output(&out);
+            let cards: Vec<Rect> = rects
+                .iter()
+                .filter(|r| r.fill == BG_CARD && r.rect.height() > 150.0)
+                .map(|r| r.rect)
+                .collect();
+            assert!(!cards.is_empty());
+            let first_top = cards.iter().map(|c| c.top()).fold(f32::INFINITY, f32::min);
+            let row0: Vec<Rect> = cards
+                .into_iter()
+                .filter(|c| (c.top() - first_top).abs() < 2.0)
+                .collect();
+            let min_left = row0.iter().map(|c| c.left()).fold(f32::INFINITY, f32::min);
+            let max_right = row0.iter().map(|c| c.right()).fold(0.0_f32, f32::max);
+            let right_margin = w - max_right;
+            assert!((min_left - 24.0).abs() <= 1.0, "left margin mismatch at {w}: {min_left}");
+            assert!(
+                right_margin >= 20.0 && right_margin <= 44.0,
+                "asymmetric right dead band at {w}: right_margin={right_margin:.1}px"
+            );
+        }
+    }
+
+    #[test]
+    fn test_version_badges_single_line_and_colors() {
+        let mut probed = sample_stream("AIO", "Movie.2024.4K.REMUX.HEVC");
+        probed.has_probed_media_streams = true;
+        probed.probed_audio_langs = vec!["IT".into(), "EN".into()];
+        probed.probed_sub_langs = vec![
+            "FR".into(), "ES".into(), "DE".into(), "PT".into(), "RU".into(),
+            "PL".into(), "NL".into(), "JA".into(), "IT".into(), "ZH".into(),
+        ];
+        probed.probed_audio_channels = Some(8);
+        probed.video_codec = Some(VideoCodec::Unknown("H265\nMAIN10".into()));
+        probed.audio_codec = Some(AudioCodec::Eac3);
+        probed.dynamic_range = DynamicRange::DolbyVision;
+        probed.dolby_atmos = true;
+
+        let inferred = sample_stream("AIO", "Movie.2024.ITA.ENG.5.1.DDP.Atmos.2160p.DV [18.4 GB]");
+
+        let probed_col = Color32::from_rgb(28, 128, 72);
+        let title_col = Color32::from_rgb(176, 126, 20);
+
+        for width in [200.0, 560.0] {
+            let ctx = egui::Context::default();
+            let out = run_frame(&ctx, Vec2::new(width, 400.0), vec![], |ctx| {
+                egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
+                    ui.set_max_width(width);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                        draw_aiostreams_badges(ui, &probed, "Movie.2024.4K.REMUX.HEVC");
+                    });
+                });
+            });
+            let (rects, texts) = collect_output(&out);
+            for t in &texts {
+                assert_eq!(t.rows, 1, "badge wrapped vertically at {width}px: {:?}", t.text);
+                assert!(t.rect.height() <= 24.0, "badge too tall: {} for {:?}", t.rect.height(), t.text);
+            }
+            assert!(texts.iter().any(|t| t.text == "SUB IT"), "preferred sub IT must be prioritized");
+            assert!(texts.iter().any(|t| t.text == "+6"), "expected +6 overflow sub badge");
+            assert!(rects.iter().any(|r| r.fill == probed_col), "expected green probed badges");
+            assert!(
+                !rects.iter().any(|r| r.fill == title_col),
+                "probed stream should not emit yellow title-inferred badges"
+            );
+            assert!(texts.iter().any(|t| t.text == "H265 MAIN10"), "newline must be sanitized to space");
+
+            let out_inf = run_frame(&ctx, Vec2::new(width, 400.0), vec![], |ctx| {
+                egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
+                    ui.set_max_width(width);
+                    ui.horizontal_wrapped(|ui| {
+                        draw_aiostreams_badges(
+                            ui,
+                            &inferred,
+                            "Movie.2024.ITA.ENG.5.1.DDP.Atmos.2160p.DV [18.4 GB]",
+                        );
+                    });
+                });
+            });
+            let (inf_rects, inf_texts) = collect_output(&out_inf);
+            for t in &inf_texts {
+                assert_eq!(t.rows, 1);
+            }
+            assert!(inf_rects.iter().any(|r| r.fill == title_col), "inferred stream must use yellow badges");
+            assert!(!inf_rects.iter().any(|r| r.fill == probed_col), "inferred stream must not use green");
+            assert!(
+                inf_texts.iter().any(|t| t.text == "5.1"),
+                "expected yellow 5.1 channel badge on dot-separated title: {:?}",
+                inf_texts.iter().map(|t| &t.text).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn test_version_badges_false_positives_and_probed_zero_subs() {
+        let render_texts = |s: &StreamVersion, raw: &str| -> Vec<String> {
+            let ctx = egui::Context::default();
+            let out = run_frame(&ctx, Vec2::new(800.0, 200.0), vec![], |ctx| {
+                egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
+                    ui.horizontal_wrapped(|ui| draw_aiostreams_badges(ui, s, raw));
+                });
+            });
+            collect_output(&out).1.into_iter().map(|t| t.text).collect()
+        };
+
+        let s_dot = sample_stream("AIO", "My.Movie.2024.2160p.HEVC.ITA.5.1.mkv");
+        let t_dot = render_texts(&s_dot, "My.Movie.2024.2160p.HEVC.ITA.5.1.mkv");
+        assert!(t_dot.iter().any(|t| t == "5.1"), "expected 5.1 on dot-separated mkv filename: {t_dot:?}");
+
+        let s_it = sample_stream("AIO", "It (2017) 1080p WEB-DL [15.1 GB]");
+        let t_it = render_texts(&s_it, "It (2017) 1080p WEB-DL [15.1 GB]");
+        assert!(!t_it.iter().any(|t| t == "IT"), "false positive IT on It (2017): {t_it:?}");
+        assert!(!t_it.iter().any(|t| t == "5.1"), "false positive 5.1 on [15.1 GB]: {t_it:?}");
+
+        let s_de = sample_stream("AIO", "La Casa de Papel 1080p [7.1 GB] [7.1GB] IMDb 7.1 7.1/10 [2.0 GB] [2.0MB]");
+        let t_de = render_texts(&s_de, "La Casa de Papel 1080p [7.1 GB] [7.1GB] IMDb 7.1 7.1/10 [2.0 GB] [2.0MB]");
+        assert!(!t_de.iter().any(|t| t == "DE"), "false positive DE on La Casa de Papel: {t_de:?}");
+        assert!(!t_de.iter().any(|t| t == "7.1"), "false positive 7.1 on [7.1 GB]/[7.1GB]/IMDb 7.1/7.1/10: {t_de:?}");
+        assert!(!t_de.iter().any(|t| t == "2.0"), "false positive 2.0 on [2.0 GB]/[2.0MB]: {t_de:?}");
+
+        let s_anime = sample_stream("AIO", "Anime.JAP.SUB.ITA.1080p");
+        let t_anime = render_texts(&s_anime, "Anime.JAP.SUB.ITA.1080p");
+        assert!(t_anime.iter().any(|t| t == "JA"), "missing audio JA: {t_anime:?}");
+        assert!(!t_anime.iter().any(|t| t == "IT"), "SUB.ITA must not emit audio IT: {t_anime:?}");
+        assert!(t_anime.iter().any(|t| t == "SUB IT"), "missing SUB IT: {t_anime:?}");
+
+        let mut s_probed_zero_sub = sample_stream("AIO", "Movie.2024.SUBS.1080p");
+        s_probed_zero_sub.has_probed_media_streams = true;
+        s_probed_zero_sub.probed_audio_langs = vec!["EN".into()];
+        let t_pz = render_texts(&s_probed_zero_sub, "Movie.2024.SUBS.1080p");
+        assert!(!t_pz.iter().any(|t| t.starts_with("SUB")), "must not emit yellow SUB when probed 0 subs: {t_pz:?}");
+
+        for (ch, lbl) in [(3, "2.1"), (4, "4.0"), (5, "5.0"), (7, "6.1")] {
+            let mut sc = sample_stream("AIO", "Movie");
+            sc.probed_audio_channels = Some(ch);
+            assert!(render_texts(&sc, "Movie").iter().any(|t| t == lbl));
+        }
+    }
+
+    #[test]
+    fn test_versions_modal_copia_click_wins_and_filter_matches_probed() {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log.clone(), status, nf)));
+
+        let mut s = sample_stream("Jellyfin", "Generic Filename");
+        s.has_probed_media_streams = true;
+        s.resolution = Some("2160p".into());
+        s.video_codec = Some(VideoCodec::Hevc);
+        s.audio_codec = Some(AudioCodec::TrueHd);
+        s.dynamic_range = DynamicRange::DolbyVision;
+        s.dolby_atmos = true;
+        s.probed_audio_langs = vec!["IT".into()];
+        s.probed_sub_langs = vec!["EN".into()];
+        s.probed_audio_channels = Some(8);
+        assert!(stream_matches_filter(&s, "4k"));
+        assert!(stream_matches_filter(&s, "it"));
+        assert!(stream_matches_filter(&s, "dv"));
+        assert!(stream_matches_filter(&s, "atmos"));
+        assert!(stream_matches_filter(&s, "7.1"));
+        assert!(stream_matches_filter(&s, "truehd"));
+        assert!(stream_matches_filter(&s, "hevc"));
+        assert!(!stream_matches_filter(&s, "dts"));
+
+        app.streams = vec![s];
+        app.show_versions_modal = true;
+        let ctx = egui::Context::default();
+        let out = run_settled_frame(&ctx, Vec2::new(1000.0, 700.0), |ctx| {
+            app.render_versions_modal(ctx);
+        });
+        let (_, texts) = collect_output(&out);
+        let copy_pos = texts
+            .iter()
+            .find(|t| t.text == "Copia")
+            .expect("Copia button text")
+            .rect
+            .center();
+
+        let _ = run_frame(
+            &ctx,
+            Vec2::new(1000.0, 700.0),
+            vec![
+                egui::Event::PointerMoved(copy_pos),
+                egui::Event::PointerButton {
+                    pos: copy_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            |ctx| app.render_versions_modal(ctx),
+        );
+        let _ = run_frame(
+            &ctx,
+            Vec2::new(1000.0, 700.0),
+            vec![egui::Event::PointerButton {
+                pos: copy_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            |ctx| app.render_versions_modal(ctx),
+        );
+
+        assert_eq!(app.status_text, "Link copiato");
+        assert_ne!(app.view, View::Player, "Copia click must NOT trigger playback");
+        assert!(log.call_order.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_settings_modal_allows_combobox_popup_above() {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        app.show_settings_modal = true;
+
+        let ctx = egui::Context::default();
+        let out = run_settled_frame(&ctx, Vec2::new(1000.0, 700.0), |ctx| {
+            app.render_settings_modal(ctx);
+        });
+        let (_, texts) = collect_output(&out);
+        let combo_pos = texts
+            .iter()
+            .find(|t| t.text == "IT")
+            .expect("audio ComboBox selected text IT")
+            .rect
+            .center();
+
+        // Click to open the audio ComboBox popup.
+        let _ = run_frame(
+            &ctx,
+            Vec2::new(1000.0, 700.0),
+            vec![
+                egui::Event::PointerMoved(combo_pos),
+                egui::Event::PointerButton {
+                    pos: combo_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            |ctx| app.render_settings_modal(ctx),
+        );
+        let _ = run_frame(
+            &ctx,
+            Vec2::new(1000.0, 700.0),
+            vec![egui::Event::PointerButton {
+                pos: combo_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            |ctx| app.render_settings_modal(ctx),
+        );
+        let out_open = run_settled_frame(&ctx, Vec2::new(1000.0, 700.0), |ctx| {
+            app.render_settings_modal(ctx);
+        });
+        assert!(ctx.memory(|m| m.any_popup_open()), "Settings ComboBox popup should open");
+        let (_, open_texts) = collect_output(&out_open);
+        let es_pos = open_texts
+            .iter()
+            .find(|t| t.text == "ES")
+            .expect("ES option should be rendered visibly in ComboBox popup")
+            .rect
+            .center();
+
+        // Click "ES" in the popup and confirm selection updates default_audio_lang.
+        let _ = run_frame(
+            &ctx,
+            Vec2::new(1000.0, 700.0),
+            vec![
+                egui::Event::PointerMoved(es_pos),
+                egui::Event::PointerButton {
+                    pos: es_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            |ctx| app.render_settings_modal(ctx),
+        );
+        let _ = run_frame(
+            &ctx,
+            Vec2::new(1000.0, 700.0),
+            vec![egui::Event::PointerButton {
+                pos: es_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            |ctx| app.render_settings_modal(ctx),
+        );
+        assert_eq!(app.default_audio_lang, "ES");
+    }
+
+    #[test]
+    fn test_find_matching_track_id_iso_normalization() {
+        let tracks = vec![
+            TrackOption { id: 1, label: "ENG · Subtitles · srt".into(), selected: false },
+            TrackOption { id: 2, label: "SPA · Español · aac".into(), selected: false },
+            TrackOption { id: 3, label: "GER · Deutsch · eac3".into(), selected: false },
+            TrackOption { id: 4, label: "JPN · Japanese · flac".into(), selected: false },
+            TrackOption { id: 5, label: "FRE · Français · aac".into(), selected: false },
+            TrackOption { id: 6, label: "ITA · Italiano · ac3".into(), selected: false },
+        ];
+        assert_eq!(find_matching_track_id(&tracks, "ES"), Some(2));
+        assert_eq!(find_matching_track_id(&tracks, "DE"), Some(3));
+        assert_eq!(find_matching_track_id(&tracks, "JA"), Some(4));
+        assert_eq!(find_matching_track_id(&tracks, "FR"), Some(5));
+        assert_eq!(find_matching_track_id(&tracks, "IT"), Some(6));
+        assert_eq!(find_matching_track_id(&tracks, "EN"), Some(1));
+
+        let no_it = vec![TrackOption {
+            id: 10,
+            label: "ENG · Subtitles · srt".into(),
+            selected: false,
+        }];
+        assert_eq!(find_matching_track_id(&no_it, "IT"), None);
+        let no_en = vec![TrackOption {
+            id: 11,
+            label: "FRE · French · ac3".into(),
+            selected: false,
+        }];
+        assert_eq!(find_matching_track_id(&no_en, "EN"), None);
+    }
+
+    #[test]
+    fn test_player_ui_safety_order_guard_and_shortcuts() {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus {
+            state: PlaybackState::Playing,
+            position_secs: f64::NAN,
+            duration_secs: 0.0,
+            tracks: MediaTrackInfo::default(),
+        }));
+        let nf = Arc::new(Mutex::new(Some(VideoFrame {
+            width: 10,
+            height: 10,
+            rgba: vec![255u8; 5], // malformed length must NOT panic!
+        })));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log.clone(), status.clone(), nf)));
+        app.view = View::Player;
+        app.volume = 0.0;
+        app.muted = true;
+        app.active_stream_title = Some("Un titolo lunghissimo nel player a 900px".into());
+
+        let ctx = egui::Context::default();
+        let st = app.poll_player(&ctx);
+        let order = log.call_order.lock().unwrap().clone();
+        assert_eq!(order, vec!["status", "poll_video_frame"], "status() must run BEFORE poll_video_frame()");
+        assert_eq!(app.video_frames_received, 0, "malformed RGBA frame must be dropped safely");
+
+        // Zero-duration drag_stopped must not issue seek.
+        app.seek_drag_secs = Some(5.0);
+        let _ = run_frame(&ctx, Vec2::new(900.0, 560.0), vec![], |ctx| {
+            app.render_player(ctx, &st);
+        });
+
+        // Keyboard shortcuts: M unmutes and restores non-zero volume; ArrowRight clamps finite pos; Space pauses.
+        let _ = run_frame(
+            &ctx,
+            Vec2::new(900.0, 560.0),
+            vec![
+                egui::Event::Key {
+                    key: egui::Key::M,
+                    physical_key: Some(egui::Key::M),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::Key {
+                    key: egui::Key::ArrowRight,
+                    physical_key: Some(egui::Key::ArrowRight),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::Key {
+                    key: egui::Key::Space,
+                    physical_key: Some(egui::Key::Space),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            |ctx| app.render_player(ctx, &st),
+        );
+        assert!(!app.muted);
+        assert!(app.volume >= 50.0, "unmute from 0 must restore non-zero volume");
+        assert_eq!(*log.seeks.lock().unwrap(), vec![10.0]);
+        assert_eq!(*log.pauses.lock().unwrap(), 1);
+
+        // Space from Ended seeks to 0.0 and plays.
+        log.seeks.lock().unwrap().clear();
+        let ended_st = PlayerStatus {
+            state: PlaybackState::Ended,
+            position_secs: 120.0,
+            duration_secs: 120.0,
+            tracks: MediaTrackInfo::default(),
+        };
+        let _ = run_frame(
+            &ctx,
+            Vec2::new(900.0, 560.0),
+            vec![egui::Event::Key {
+                key: egui::Key::Space,
+                physical_key: Some(egui::Key::Space),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            |ctx| app.render_player(ctx, &ended_st),
+        );
+        assert_eq!(*log.seeks.lock().unwrap(), vec![0.0]);
+        assert_eq!(*log.plays.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn test_player_hud_title_never_overlaps_audio_combo_at_900x560() {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus {
+            state: PlaybackState::Paused,
+            position_secs: 10.0,
+            duration_secs: 120.0,
+            tracks: MediaTrackInfo::default(),
+        }));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        app.view = View::Player;
+        app.streams = vec![sample_stream("AIO", "Stream")];
+
+        let ctx = egui::Context::default();
+        let st = PlayerStatus {
+            state: PlaybackState::Paused,
+            position_secs: 10.0,
+            duration_secs: 120.0,
+            tracks: MediaTrackInfo::default(),
+        };
+
+        // 1. Wide ASCII uppercase "W".repeat(50) at 900x560
+        app.active_stream_title = Some("W".repeat(50));
+        app.selected_audio = "ITA · Italiano".into();
+        let out_ascii = run_settled_frame(&ctx, Vec2::new(900.0, 560.0), |ctx| {
+            app.render_player(ctx, &st);
+        });
+        let (_, texts_ascii) = collect_output(&out_ascii);
+        let audio_lbl = texts_ascii
+            .iter()
+            .find(|t| t.text.starts_with("Audio:"))
+            .expect("Audio ComboBox label");
+        let title_lbl = texts_ascii
+            .iter()
+            .find(|t| t.text.starts_with("WWW"))
+            .expect("ASCII HUD title must render");
+        assert!(
+            title_lbl.rect.right() <= audio_lbl.rect.left() + 0.5,
+            "ASCII HUD title overlapped Audio ComboBox: title_right={} > audio_left={}",
+            title_lbl.rect.right(),
+            audio_lbl.rect.left()
+        );
+
+        // 2. Wide CJK title + CJK audio track label at 900x560
+        app.active_stream_title = Some("進撃の巨人 劇場版 完結編 4K HDR10+".into());
+        app.selected_audio = "日本語・ステレオ音声".into();
+        let out_cjk = run_settled_frame(&ctx, Vec2::new(900.0, 560.0), |ctx| {
+            app.render_player(ctx, &st);
+        });
+        let (_, texts_cjk) = collect_output(&out_cjk);
+        let audio_cjk = texts_cjk
+            .iter()
+            .find(|t| t.text.starts_with("Audio:"))
+            .expect("CJK Audio ComboBox label");
+        let title_cjk = texts_cjk
+            .iter()
+            .find(|t| t.text.contains("進撃"))
+            .expect("CJK HUD title must render");
+        assert!(
+            title_cjk.rect.right() <= audio_cjk.rect.left() + 0.5,
+            "CJK HUD title overlapped Audio ComboBox: title_right={} > audio_left={}",
+            title_cjk.rect.right(),
+            audio_cjk.rect.left()
+        );
+    }
+
+    #[test]
+    fn test_versions_modal_long_unknown_codec_keeps_copia_clickable_at_900x560() {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        let mut s = sample_stream("AIO", "Movie.2024.1080p");
+        s.video_codec = Some(VideoCodec::Unknown("X".repeat(120)));
+        app.streams = vec![s];
+        app.show_versions_modal = true;
+
+        let ctx = egui::Context::default();
+        let out = run_settled_frame(&ctx, Vec2::new(900.0, 560.0), |ctx| {
+            app.render_versions_modal(ctx);
+        });
+        let (rects, texts) = collect_output(&out);
+        let modal = rects
+            .iter()
+            .find(|r| r.fill == BG_SURFACE && r.rect.width() > 300.0)
+            .expect("versions modal surface")
+            .rect;
+        assert!(
+            modal.right() <= 900.0 + 1.0,
+            "versions modal pushed off-screen: right={}",
+            modal.right()
+        );
+        let copia = texts
+            .iter()
+            .find(|t| t.text == "Copia")
+            .expect("Copia button text");
+        assert!(
+            copia.rect.right() <= modal.right() && copia.rect.right() <= 900.0,
+            "Copia pushed off-screen: copia_right={} modal_right={}",
+            copia.rect.right(),
+            modal.right()
+        );
+        let copy_pos = copia.rect.center();
+        let _ = run_frame(
+            &ctx,
+            Vec2::new(900.0, 560.0),
+            vec![
+                egui::Event::PointerMoved(copy_pos),
+                egui::Event::PointerButton {
+                    pos: copy_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            |ctx| app.render_versions_modal(ctx),
+        );
+        let _ = run_frame(
+            &ctx,
+            Vec2::new(900.0, 560.0),
+            vec![egui::Event::PointerButton {
+                pos: copy_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            |ctx| app.render_versions_modal(ctx),
+        );
+        assert_eq!(app.status_text, "Link copiato");
+    }
+
+    #[test]
+    fn test_stale_selected_episode_id_cleared_on_movie_play_and_modal_close() {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        app.items_by_id.insert(
+            "m1".into(),
+            CatalogItem {
+                id: "m1".into(),
+                media_type: "movie".into(),
+                name: "Film Hero".into(),
+                poster: None,
+                backdrop: None,
+                poster_shape: None,
+                description: Some("Descrizione".into()),
+                release_info: Some("2024".into()),
+                imdb_rating: None,
+                progress_percent: None,
+                genres: Vec::new(),
+                cast: Vec::new(),
+                poster_rgba: None,
+            },
+        );
+        app.catalog_rows.insert(
+            "movies".into(),
+            vec![app.items_by_id.get("m1").unwrap().clone()],
+        );
+
+        // 1. Closing detail_modal clears selected_episode_id/label when versions_modal is closed.
+        app.selected_item_id = Some("m1".into());
+        app.selected_episode_id = Some("ep_stale".into());
+        app.selected_episode_label = Some("S01E01".into());
+        app.show_detail_modal = true;
+        app.show_versions_modal = false;
+        let ctx = egui::Context::default();
+        let _ = run_frame(
+            &ctx,
+            Vec2::new(1000.0, 700.0),
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: Some(egui::Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            |ctx| app.render_detail_modal(ctx),
+        );
+        assert!(!app.show_detail_modal);
+        assert!(app.selected_episode_id.is_none());
+        assert!(app.selected_episode_label.is_none());
+
+        // 2. Clicking Hero "Riproduci" in render_browse clears stale selected_episode_id.
+        app.manifest = Some(Manifest {
+            id: "m".into(),
+            name: "AIO".into(),
+            version: "1.0".into(),
+            description: None,
+            logo: None,
+            types: vec!["movie".into()],
+            catalogs: vec![crate::types::CatalogRef {
+                media_type: "movie".into(),
+                id: "movies".into(),
+                name: "Film".into(),
+            }],
+        });
+        app.view = View::Browse;
+        app.selected_episode_id = Some("ep_stale".into());
+        app.selected_episode_label = Some("S01E01".into());
+        let out = run_settled_frame(&ctx, Vec2::new(1000.0, 700.0), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.render_browse(ui, ctx);
+            });
+        });
+        let (_, texts) = collect_output(&out);
+        let play_pos = texts
+            .iter()
+            .find(|t| t.text == "Riproduci")
+            .expect("Hero Riproduci button")
+            .rect
+            .center();
+        let _ = run_frame(
+            &ctx,
+            Vec2::new(1000.0, 700.0),
+            vec![
+                egui::Event::PointerMoved(play_pos),
+                egui::Event::PointerButton {
+                    pos: play_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    app.render_browse(ui, ctx);
+                });
+            },
+        );
+        let _ = run_frame(
+            &ctx,
+            Vec2::new(1000.0, 700.0),
+            vec![egui::Event::PointerButton {
+                pos: play_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    app.render_browse(ui, ctx);
+                });
+            },
+        );
+        assert!(
+            app.selected_episode_id.is_none(),
+            "Hero play_item must clear stale selected_episode_id"
+        );
+        assert!(app.selected_episode_label.is_none());
+    }
+
+    #[test]
+    fn test_l1_episodes_loaded_season_guard_l2_video_error_banner_and_l5_logout_reset() {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        let ctx = egui::Context::default();
+
+        // L1: Stale EpisodesLoaded for season 1 caches under s1:sea1 without overwriting season 2.
+        app.seasons_series_id = Some("s1".into());
+        app.selected_season_id = Some("sea2".into());
+        app.episodes_loading = true;
+        app.episodes = vec![Episode {
+            id: "ep_s2".into(),
+            season_number: 2,
+            episode_number: 1,
+            name: "Season 2 Ep 1".into(),
+            description: None,
+            runtime_minutes: None,
+            image_url: None,
+        }];
+        let _ = app.tx.send(WorkerMsg::EpisodesLoaded {
+            gen: app.generation,
+            series_id: "s1".into(),
+            season_id: "sea1".into(),
+            res: Ok(vec![Episode {
+                id: "ep_s1".into(),
+                season_number: 1,
+                episode_number: 1,
+                name: "Season 1 Ep 1".into(),
+                description: None,
+                runtime_minutes: None,
+                image_url: None,
+            }]),
+        });
+        app.process_messages(&ctx);
+        assert_eq!(app.episodes[0].id, "ep_s2");
+        assert!(app.episodes_loading);
+        assert_eq!(app.episodes_cache["s1:sea1"][0].id, "ep_s1");
+
+        // L2: player_error renders visibly even when video_texture is Some.
+        app.view = View::Player;
+        app.video_texture = Some(texture_from_rgba(
+            &ctx,
+            "vid_test",
+            &ImageRgba {
+                width: 2,
+                height: 2,
+                pixels: vec![255; 16],
+            },
+        ));
+        app.player_error = Some("Errore seek post-frame".into());
+        let st = PlayerStatus {
+            state: PlaybackState::Playing,
+            position_secs: 5.0,
+            duration_secs: 60.0,
+            tracks: MediaTrackInfo::default(),
+        };
+        let out_err = run_settled_frame(&ctx, Vec2::new(900.0, 560.0), |ctx| {
+            app.render_player(ctx, &st);
+        });
+        let (_, err_texts) = collect_output(&out_err);
+        assert!(
+            err_texts.iter().any(|t| t.text.contains("Errore seek post-frame")),
+            "expected error banner even when video_texture is Some"
+        );
+
+        // L5: Logout bumps generation and resets is_loading / pending_catalogs.
+        app.view = View::Browse;
+        app.profile_picked = true;
+        app.show_profile_menu = true;
+        app.is_loading = true;
+        app.pending_catalogs = 4;
+        let gen_before = app.generation;
+        let out_menu = run_settled_frame(&ctx, Vec2::new(1000.0, 700.0), |ctx| {
+            app.render_top_bar(ctx);
+        });
+        let (_, menu_texts) = collect_output(&out_menu);
+        let esci_pos = menu_texts
+            .iter()
+            .find(|t| t.text == "Disconnetti / Cambia istanza")
+            .expect("Logout button in profile menu")
+            .rect
+            .center();
+        let _ = run_frame(
+            &ctx,
+            Vec2::new(1000.0, 700.0),
+            vec![
+                egui::Event::PointerMoved(esci_pos),
+                egui::Event::PointerButton {
+                    pos: esci_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            |ctx| app.render_top_bar(ctx),
+        );
+        let _ = run_frame(
+            &ctx,
+            Vec2::new(1000.0, 700.0),
+            vec![egui::Event::PointerButton {
+                pos: esci_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            |ctx| app.render_top_bar(ctx),
+        );
+        assert!(app.generation > gen_before);
+        assert!(!app.is_loading);
+        assert_eq!(app.pending_catalogs, 0);
+        assert_eq!(app.view, View::Login);
     }
 }

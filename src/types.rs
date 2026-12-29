@@ -116,7 +116,7 @@ pub enum DynamicRange {
     DolbyVision,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamVersion {
     pub name: String,
     pub title: String,
@@ -131,6 +131,8 @@ pub struct StreamVersion {
     pub probed_audio_langs: Vec<String>,
     pub probed_sub_langs: Vec<String>,
     pub probed_audio_channels: Option<u32>,
+    #[serde(default)]
+    pub has_probed_media_streams: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
