@@ -11,5 +11,3 @@
      or an earlier phase, or an id not in GENERATION_PLAN.md, routes now. -->
 
 - <note, correction, priority change, or question>
-- 2026-12-29 (developer, at phase 1.4): add %USERPROFILE%\.cargo\bin to the user Path so `cargo test` works in a new terminal.
-- 2026-12-29 (per 1.3, da T3): episodio, riaprendo l'elenco durante la riproduzione e cambiando versione, la posizione va alla serie invece che all'episodio (usare versions_item_id in open_and_play); "Aggiorna" nell'elenco carica la serie e rilegge la cache (src/ui.rs load_streams). Anche i 2 avvisi src/ui.rs:2020,:2129.
