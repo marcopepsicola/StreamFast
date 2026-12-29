@@ -89,6 +89,9 @@ jobs:
       - name: Run full test suite with real libmpv-2.dll (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          # The runner has no ffmpeg; without this the 6 tests that need it would fail. libmpv stays mandatory.
+          STREAMFAST_ALLOW_MISSING_FFMPEG: "1"
         run: |
           $ver = (Select-String -Path "Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
           $destDir = Join-Path $env:LOCALAPPDATA "StreamFast"

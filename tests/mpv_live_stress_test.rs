@@ -50,6 +50,32 @@ fn has_ffmpeg() -> bool {
         .unwrap_or(false)
 }
 
+fn require_libmpv() -> MpvPlayer {
+    MpvPlayer::try_new().unwrap_or_else(|| {
+        panic!(
+            "libmpv non trovata: questo test non può girare. \
+             Avvia una volta l'app StreamFast rilasciata (estrae libmpv in %LOCALAPPDATA%\\StreamFast\\) \
+             oppure copia libmpv-2.dll in quella cartella."
+        )
+    })
+}
+
+// Chiamata dopo require_libmpv(): libmpv resta obbligatoria anche quando
+// STREAMFAST_ALLOW_MISSING_FFMPEG=1 permette di saltare i test che usano ffmpeg.
+fn ffmpeg_available_or_allowed() -> bool {
+    if has_ffmpeg() {
+        return true;
+    }
+    if std::env::var("STREAMFAST_ALLOW_MISSING_FFMPEG").ok().as_deref() == Some("1") {
+        eprintln!("SKIP: ffmpeg manca, test saltato perche' la variabile STREAMFAST_ALLOW_MISSING_FFMPEG lo permette");
+        return false;
+    }
+    panic!(
+        "ffmpeg non trovato: questo test non può girare. \
+         Installa con: winget install Gyan.FFmpeg, poi apri un nuovo terminale."
+    );
+}
+
 fn run_ffmpeg(args: &[&str]) {
     let out = Command::new("ffmpeg")
         .args(["-y", "-hide_banner", "-loglevel", "error"])
@@ -99,10 +125,7 @@ fn assert_no_stuck_warning(player: &MpvPlayer) {
 
 #[test]
 fn test_mpv_pure_rust_mp4_rapid_stress_and_stale_open() {
-    let Some(mut player) = MpvPlayer::try_new() else {
-        eprintln!("SKIP: libmpv not available on this host");
-        return;
-    };
+    let mut player = require_libmpv();
     let srv = MockAioStreamsServer::start().expect("start mock server");
     let cfg = srv.default_config();
     let stream_url = format!("{}/media/sample.mp4", cfg.base_url);
@@ -178,10 +201,7 @@ fn test_mpv_pure_rust_mp4_rapid_stress_and_stale_open() {
 
 #[test]
 fn test_mpv_stale_event_after_error_and_rapid_open_switching() {
-    let Some(mut player) = MpvPlayer::try_new() else {
-        eprintln!("SKIP: libmpv not available on this host");
-        return;
-    };
+    let mut player = require_libmpv();
     let tmp = TempDir::new("stale_open");
     let valid_path = tmp.path().join("valid.mp4");
     let mp4_bytes = fixtures::generate_playable_h264_mp4(320, 180, 48, 24);
@@ -233,14 +253,10 @@ fn test_mpv_stale_event_after_error_and_rapid_open_switching() {
 
 #[test]
 fn test_mpv_ffmpeg_rgb_channel_order_and_non_black() {
-    if !has_ffmpeg() {
-        eprintln!("SKIP: ffmpeg not installed");
+    let mut player = require_libmpv();
+    if !ffmpeg_available_or_allowed() {
         return;
     }
-    let Some(mut player) = MpvPlayer::try_new() else {
-        eprintln!("SKIP: libmpv not available");
-        return;
-    };
     let tmp = TempDir::new("rgb_order");
     let out = tmp.path().join("red_blue.mp4");
     let out_s = out.to_string_lossy().to_string();
@@ -302,14 +318,10 @@ fn test_mpv_ffmpeg_rgb_channel_order_and_non_black() {
 
 #[test]
 fn test_mpv_ffmpeg_hevc_10bit_hdr10_mkv() {
-    if !has_ffmpeg() {
-        eprintln!("SKIP: ffmpeg not installed");
+    let mut player = require_libmpv();
+    if !ffmpeg_available_or_allowed() {
         return;
     }
-    let Some(mut player) = MpvPlayer::try_new() else {
-        eprintln!("SKIP: libmpv not available");
-        return;
-    };
     let tmp = TempDir::new("hevc_hdr10");
     let out = tmp.path().join("hdr10.mkv");
     let out_s = out.to_string_lossy().to_string();
@@ -357,14 +369,10 @@ fn test_mpv_ffmpeg_hevc_10bit_hdr10_mkv() {
 
 #[test]
 fn test_mpv_ffmpeg_multitrack_audio_and_sub_observation() {
-    if !has_ffmpeg() {
-        eprintln!("SKIP: ffmpeg not installed");
+    let mut player = require_libmpv();
+    if !ffmpeg_available_or_allowed() {
         return;
     }
-    let Some(mut player) = MpvPlayer::try_new() else {
-        eprintln!("SKIP: libmpv not available");
-        return;
-    };
     let tmp = TempDir::new("multitrack");
     let sub_it = tmp.path().join("it.srt");
     let sub_en = tmp.path().join("en.srt");
@@ -515,14 +523,10 @@ fn test_mpv_ffmpeg_multitrack_audio_and_sub_observation() {
 
 #[test]
 fn test_mpv_ffmpeg_rotated_90_mp4() {
-    if !has_ffmpeg() {
-        eprintln!("SKIP: ffmpeg not installed");
+    let mut player = require_libmpv();
+    if !ffmpeg_available_or_allowed() {
         return;
     }
-    let Some(mut player) = MpvPlayer::try_new() else {
-        eprintln!("SKIP: libmpv not available");
-        return;
-    };
     let tmp = TempDir::new("rot90");
     let out = tmp.path().join("rot90.mp4");
     let out_s = out.to_string_lossy().to_string();
@@ -556,14 +560,10 @@ fn test_mpv_ffmpeg_rotated_90_mp4() {
 
 #[test]
 fn test_mpv_ended_replay_and_edge_regressions() {
-    if !has_ffmpeg() {
-        eprintln!("SKIP: ffmpeg not installed");
+    let mut player = require_libmpv();
+    if !ffmpeg_available_or_allowed() {
         return;
     }
-    let Some(mut player) = MpvPlayer::try_new() else {
-        eprintln!("SKIP: libmpv not available");
-        return;
-    };
     let tmp = TempDir::new("regressions");
 
     // 1. Replay from PlaybackState::Ended transitions back to Playing and emits frames.
@@ -749,14 +749,10 @@ fn test_mpv_ended_replay_and_edge_regressions() {
 
 #[test]
 fn test_mpv_black_audio_no_false_cplayer_5s_abort() {
-    if !has_ffmpeg() {
-        eprintln!("SKIP: ffmpeg not installed");
+    let mut player = require_libmpv();
+    if !ffmpeg_available_or_allowed() {
         return;
     }
-    let Some(mut player) = MpvPlayer::try_new() else {
-        eprintln!("SKIP: libmpv not available");
-        return;
-    };
     let tmp = TempDir::new("black_audio");
     let mkv = tmp.path().join("black_audio_6s_1fps.mkv");
     let mkv_s = mkv.to_string_lossy().to_string();
