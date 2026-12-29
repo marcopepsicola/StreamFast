@@ -135,7 +135,7 @@ Nuovi, nomi proposti (l'expert può rifinirli, non cambiarne il ruolo):
   note: nessun codice da scrivere; un difetto trovato qui diventa un task nuovo per DeepSeek, non una correzione al volo.
   Build come in 1.4 (T2, T6): copiare la `libmpv-2-1.2.0.dll` della cartella dati locale in `assets/libmpv-2.dll`, poi `cargo build --release --target-dir target/trial` con `tools/run.sh`. L'exe dice ancora 1.2.0: solo il percorso lo distingue da quello installato. Se la StreamFast in uso blocca il file, usare un'altra cartella sotto `target/`, mai chiudere l'app dello sviluppatore.
   Nessun agente usa le cartelle vere dell'app né apre `config.json`. Nessuna ricerca copre questo task: la ricetta è nei riassunti citati.
-- T9 | next | title: Pulizia della fase: spostare ciò che serve ancora fuori da .run/2.1/ | coder: none | deps: T8 | done-when: ciò che serve ancora al progetto da .run/2.1/ è al suo posto nel repo e `assets/libmpv-2.dll` è stata tolta
+- T9 | done | title: Pulizia della fase: spostare ciò che serve ancora fuori da .run/2.1/ | coder: none | deps: T8 | done-when: ciò che serve ancora al progetto da .run/2.1/ è al suo posto nel repo e `assets/libmpv-2.dll` è stata tolta
   note: nessuna ricerca copre questo task. Non cancellare `target/trial/`: contiene l'exe da provare alla chiusura.
 
 ## Risks
@@ -157,4 +157,5 @@ Nuovi, nomi proposti (l'expert può rifinirli, non cambiarne il ruolo):
 - 2026-12-29 router: T6 next -> done
 - 2026-12-29 router: T7 next -> done
 - 2026-12-29 router: T8 next -> done
+- 2026-12-29 router: T9 next -> done
 
