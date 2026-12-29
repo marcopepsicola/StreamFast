@@ -89,7 +89,7 @@ Nuovi (nomi indicativi):
 - T2 | done | title: File della memoria: salvare le ultime versioni separate per profilo e titolo | coder: opencode-go/deepseek | deps: T1 | files: src/types.rs, src/cache.rs | verify: "$HOME/.cargo/bin/cargo.exe" test --lib cache | reads: R0-003 | done-when: i test provano che due profili ricordano versioni diverse per lo stesso titolo, che un file mancante o rovinato dà una memoria vuota senza errori e che la cancellazione funziona
   note: segue il modello `_in(dir)` già presente nello stesso file: adatta a DeepSeek.
   Il vecchio formato non è mai stato scritto da nessuna versione: niente conversione. I test usano solo `temp_dir`, mai `cache_dir()`.
-- T3 | next | title: Salvataggio: ricordare la versione ogni volta che parte la riproduzione | coder: opencode-go/deepseek | deps: T2 | files: src/ui.rs | verify: "$HOME/.cargo/bin/cargo.exe" test --lib | reads: R0-003 | done-when: i test provano che avviare una versione la ricorda sotto il profilo attivo e il titolo giusto, che senza identificativi non si ricorda nulla e che nel JSON salvato non compaiono URL né `api_key`
+- T3 | done | title: Salvataggio: ricordare la versione ogni volta che parte la riproduzione | coder: opencode-go/deepseek | deps: T2 | files: src/ui.rs | verify: "$HOME/.cargo/bin/cargo.exe" test --lib | reads: R0-003 | done-when: i test provano che avviare una versione la ricorda sotto il profilo attivo e il titolo giusto, che senza identificativi non si ricorda nulla e che nel JSON salvato non compaiono URL né `api_key`
   note: punti di modifica già elencati in Interfaces; la scelta della chiave è decisa qui sopra: adatta a DeepSeek.
   Caricare la memoria all'avvio e scriverla solo in `AppMode::Normal`. Salvare dopo `player.open` riuscito. I due "Disconnetti" svuotano memoria e file.
   `versions_item_id` cambia sempre insieme a `self.streams`. Oggi, con la finestra aperta, `:1455` accetta l'elenco di qualunque titolo: se apro A e subito dopo B, le versioni di A possono comparire sotto B e verrebbero ricordate per B. A finestra aperta si accetta solo l'elenco del titolo mostrato. Un test per questo caso e uno per l'episodio scelto dopo aver chiuso e riaperto l'elenco.
@@ -116,3 +116,4 @@ Nuovi (nomi indicativi):
 ## Changes
 - 2026-12-29 router: T1 next -> done
 - 2026-12-29 router: T2 next -> done
+- 2026-12-29 router: T3 next -> done
