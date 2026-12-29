@@ -24,6 +24,7 @@ pub struct AioStreamsClient {
     agent: Agent,
     is_jellyfin: bool,
     jf_session: Arc<Mutex<Option<JellyfinSession>>>,
+    profile_tokens: Arc<Mutex<std::collections::HashMap<String, JellyfinSession>>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -245,6 +246,24 @@ struct JfMediaSource {
     size: Option<u64>,
     #[serde(default, rename = "MediaStreams")]
     media_streams: Vec<JfMediaStream>,
+    #[serde(default, rename = "aiostreams")]
+    aiostreams: Option<JfAioMeta>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct JfAioMeta {
+    #[serde(default)]
+    resolution: Option<String>,
+    #[serde(default)]
+    encode: Option<String>,
+    #[serde(default, rename = "visualTags")]
+    visual_tags: Vec<String>,
+    #[serde(default, rename = "audioTags")]
+    audio_tags: Vec<String>,
+    #[serde(default, rename = "audioChannels")]
+    audio_channels: Vec<String>,
+    #[serde(default)]
+    languages: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -303,6 +322,7 @@ impl AioStreamsClient {
             agent,
             is_jellyfin,
             jf_session: Arc::new(Mutex::new(None)),
+            profile_tokens: Arc::new(Mutex::new(std::collections::HashMap::new())),
         }
     }
 
@@ -344,7 +364,7 @@ impl AioStreamsClient {
         if !self.is_jellyfin || !position_secs.is_finite() || position_secs < 1.0 {
             return;
         }
-        let Ok(sess) = self.jf_ensure_session() else {
+        let Ok(sess) = self.jf_session_for_profile(self.config.active_profile_id.as_deref()) else {
             return;
         };
         let url = format!("{}/Sessions/Playing/Stopped", self.config.base_url);
@@ -369,7 +389,7 @@ impl AioStreamsClient {
         if !self.is_jellyfin {
             return Ok(Vec::new());
         }
-        let sess = self.jf_ensure_session()?;
+        let sess = self.jf_session_for_profile(profile_id)?;
         let uid = profile_id
             .filter(|s| !s.is_empty())
             .unwrap_or(&sess.user_id);
@@ -835,6 +855,56 @@ impl AioStreamsClient {
         Ok(sess)
     }
 
+    fn jf_session_for_profile(&self, profile_id: Option<&str>) -> Result<JellyfinSession, String> {
+        let base = self.jf_ensure_session()?;
+        let Some(target) = profile_id.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(base);
+        };
+        if target.eq_ignore_ascii_case(&base.user_id) {
+            return Ok(base);
+        }
+        let cache_key = target.to_ascii_lowercase();
+        if let Some(cached) = self.profile_tokens.lock().unwrap().get(&cache_key).cloned() {
+            return Ok(cached);
+        }
+        let url = format!("{}/AIOStreams/Token", self.config.base_url);
+        let payload = serde_json::json!({
+            "UserId": target,
+            "Pw": "",
+        });
+        let Ok(body) = serde_json::to_vec(&payload) else {
+            return Ok(base);
+        };
+        let resp = self
+            .agent
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .header("Authorization", JF_AUTH_HEADER)
+            .header("X-Emby-Authorization", JF_AUTH_HEADER)
+            .header("X-Emby-Token", &base.access_token)
+            .send(&body[..]);
+        let Ok(resp) = resp else {
+            return Ok(base);
+        };
+        let Ok(bytes) = resp.into_body().read_to_vec() else {
+            return Ok(base);
+        };
+        let Ok(auth) = serde_json::from_slice::<JfAuthResponse>(&bytes) else {
+            return Ok(base);
+        };
+        let switched = JellyfinSession {
+            access_token: auth.access_token,
+            user_id: auth.user.id,
+            user_name: auth.user.name,
+            avatar_tag: auth.user.primary_image_tag,
+        };
+        self.profile_tokens
+            .lock()
+            .unwrap()
+            .insert(cache_key, switched.clone());
+        Ok(switched)
+    }
+
     fn jf_get_bytes(&self, url: &str, token: Option<&str>) -> Result<Vec<u8>, HttpError> {
         let mut req = self
             .agent
@@ -1099,6 +1169,75 @@ impl AioStreamsClient {
             };
             let title = ms.name.unwrap_or_else(|| "Stream".to_string());
             let mut parsed = parse_stream_metadata(&title, &title, &raw_url);
+            if let Some(ref aio) = ms.aiostreams {
+                if let Some(res) = aio.resolution.as_deref().filter(|s| !s.is_empty()) {
+                    parsed.resolution = Some(res.to_string());
+                }
+                if let Some(enc) = aio.encode.as_deref().map(|s| s.to_ascii_lowercase()) {
+                    parsed.video_codec = match enc.as_str() {
+                        "hevc" | "h265" | "x265" => Some(VideoCodec::Hevc),
+                        "h264" | "avc" | "x264" => Some(VideoCodec::H264),
+                        "av1" => Some(VideoCodec::Av1),
+                        "vp9" => Some(VideoCodec::Vp9),
+                        other if !other.is_empty() => Some(VideoCodec::Unknown(other.to_string())),
+                        _ => parsed.video_codec,
+                    };
+                }
+                for vt in &aio.visual_tags {
+                    let u = vt.to_ascii_uppercase();
+                    if u.contains("DV") || u.contains("DOVI") || u.contains("DOLBY VISION") {
+                        parsed.dynamic_range = DynamicRange::DolbyVision;
+                        break;
+                    } else if u.contains("HDR10+") || u.contains("HDR10PLUS") {
+                        parsed.dynamic_range = DynamicRange::Hdr10Plus;
+                    } else if u.contains("HDR") && parsed.dynamic_range == DynamicRange::Sdr {
+                        parsed.dynamic_range = DynamicRange::Hdr10;
+                    } else if u.contains("HLG") && parsed.dynamic_range == DynamicRange::Sdr {
+                        parsed.dynamic_range = DynamicRange::Hlg;
+                    }
+                }
+                for at in &aio.audio_tags {
+                    let u = at.to_ascii_uppercase();
+                    if u.contains("ATMOS") {
+                        parsed.dolby_atmos = true;
+                    }
+                    if parsed.audio_codec.is_none() {
+                        parsed.audio_codec = if u.contains("TRUEHD") {
+                            Some(AudioCodec::TrueHd)
+                        } else if u.contains("DD+") || u.contains("EAC3") || u.contains("E-AC-3") {
+                            Some(AudioCodec::Eac3)
+                        } else if u.contains("DD") || u.contains("AC3") || u.contains("AC-3") {
+                            Some(AudioCodec::Ac3)
+                        } else if u.contains("DTS") {
+                            Some(AudioCodec::Dts)
+                        } else if u.contains("FLAC") {
+                            Some(AudioCodec::Flac)
+                        } else if u.contains("OPUS") {
+                            Some(AudioCodec::Opus)
+                        } else if u.contains("AAC") {
+                            Some(AudioCodec::Aac)
+                        } else {
+                            None
+                        };
+                    }
+                }
+                if parsed.probed_audio_channels.is_none() {
+                    for ch in &aio.audio_channels {
+                        if let Some(n) = channels_from_layout(ch) {
+                            parsed.probed_audio_channels = Some(n);
+                            break;
+                        }
+                    }
+                }
+                if parsed.probed_audio_langs.is_empty() && !aio.languages.is_empty() {
+                    for lang in &aio.languages {
+                        let code = normalize_lang_code(lang);
+                        if !code.is_empty() && !parsed.probed_audio_langs.contains(&code) {
+                            parsed.probed_audio_langs.push(code);
+                        }
+                    }
+                }
+            }
             let mut saw_probed_video = false;
             let mut saw_probed_audio = false;
             let mut saw_probed_subtitle = false;
