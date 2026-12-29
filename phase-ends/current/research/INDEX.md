@@ -1,8 +1,2 @@
-<!-- Research index for one phase. One line per report, written by tools/research_add.py; the cumulative copy is phase-ends/RESEARCH_INDEX.md, prefixed with the phase. Grep before commissioning a report. -->
-<!-- R<N>-<nnn> | <task or plan> | <title> | <tags> | <agent> | <date> | <n> lines -->
-R0-001 | What is OpenCode Go today; can headless Claude Code use it via ANTHROPIC_BASE_URL | OpenCode Go: Anthropic Messages endpoint, models, terms | opencode, opencode-go, claude-code, anthropic-messages, pricing | retriever-web | 2026-12-29 | 40 lines
-R0-002 | Establish what "green" means for the local and CI test runs, to ground a generation plan's first phase (trustworthy local check before features change). | What a green test run proves in StreamFast, and what it leaves uncovered | testing, ci, libmpv, updater, config, smoke-test, windows, macos, linux | retriever-code | 2026-12-29 | 103 lines
-R0-003 | Confirm whether the last-version resume and TMDB pieces have callers; state what wiring each would touch; recommend phase scope. | Unwired v1.1.7 pieces: last-used version resume and TMDB credentials | resume, last-version, tmdb, aiostreams, playback, dead-code | retriever-code | 2026-12-29 | 53 lines
-R0-004 | unfinished/dead code, silent failures, ui.rs layout (read-only, src/ only) | StreamFast src: unfinished code, silent failures, src/ui.rs layout | research, src, ui, silent-failure, dead-code | retriever-code | 2026-12-29 | 59 lines
-R1.1-005 | phase 1.1 plan, Interfaces and Risks | Local test gate: the 8 libmpv tests, their guards, what this PC and CI really have | testing, libmpv, ffmpeg, ci, skip, mpv_live_stress_test, windows | pa-planner | 2026-12-29 | 39 lines
-R1.1-006 | HOW_WE_WORK.md TODO lines and README.md correction (phase 1.1 plan) | Project card facts: run modes, README errors, paths, pins, conventions | run-modes, readme, paths, pins, conventions, tests, libmpv | retriever-code | 2026-12-29 | 72 lines
+# Research reports -- this phase
+# id | task | title | tags | agent | date | lines
