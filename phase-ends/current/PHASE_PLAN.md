@@ -103,7 +103,7 @@ libmpv e avvio su Windows:
   Se dopo T2 sono state fatte correzioni, prima del tag aggiornare le note e verificare che l'ultima build provata venga dallo stesso codice (`git diff` vuoto su `src/`, `build.rs`, `Cargo.*` fra i due commit).
   Dati privati: uno script sotto `.run/1.4/` legge `config.json` e cerca indirizzo dell'istanza, uuid e password nei commit di `origin/main..HEAD`, messaggi compresi. Stampa solo quante volte compaiono, mai i valori. Se il numero non è zero: `blocked`, senza riga di push.
   Tag annotato, solo locale. Il push lo fa lo sviluppatore dopo la chiusura della fase.
-- T4 | queued | title: Pulizia della fase: spostare ciò che serve ancora fuori da .run/1.4/ | coder: none | deps: T3 | done-when: ciò che serve ancora al progetto da .run/1.4/ è al suo posto nel repo, `assets/libmpv-2.dll` è stata tolta e il tag `v1.2.0` è ancora sul commit di T3
+- T4 | next   | title: Pulizia della fase: spostare ciò che serve ancora fuori da .run/1.4/ | coder: none | deps: T3 | done-when: ciò che serve ancora al progetto da .run/1.4/ è al suo posto nel repo, `assets/libmpv-2.dll` è stata tolta e il tag `v1.2.0` è ancora sul commit di T3
   Nessuna ricerca copre questo task: è il controllo di chiusura. Non cancellare `target/`: contiene l'exe provato.
 
 ## Risks
