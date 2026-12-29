@@ -76,7 +76,7 @@ Nuovi (nomi indicativi), tutti in `src/ui.rs`:
 
 ## Tasks
 
-- T1 | next | title: Impostazioni oneste: nascondere le etichette, applicare il volume salvato, correggere versione e avvisi | coder: opencode-go/deepseek | files: src/ui.rs, src/config.rs, src/aiostreams.rs | verify: "$HOME/.cargo/bin/cargo.exe" test --lib | reads: R1.3-001, R0-003 | done-when: "Etichette sui poster" non compare più, l'app parte con il volume salvato, `JF_AUTH_HEADER` porta la versione di `Cargo.toml`, `cargo check` non dà avvisi e un test prova che un `config.json` con `poster_labels_enabled` e `tmdb_api_key` si carica e si risalva con gli stessi valori
+- T1 | done | title: Impostazioni oneste: nascondere le etichette, applicare il volume salvato, correggere versione e avvisi | coder: opencode-go/deepseek | files: src/ui.rs, src/config.rs, src/aiostreams.rs | verify: "$HOME/.cargo/bin/cargo.exe" test --lib | reads: R1.3-001, R0-003 | done-when: "Etichette sui poster" non compare più, l'app parte con il volume salvato, `JF_AUTH_HEADER` porta la versione di `Cargo.toml`, `cargo check` non dà avvisi e un test prova che un `config.json` con `poster_labels_enabled` e `tmdb_api_key` si carica e si risalva con gli stessi valori
   note: quattro modifiche di poche righe, già individuate: adatta a DeepSeek.
   Casella: commento `// DISABLED:` come da regola H3; campo e salvataggio restano. Volume: `:514` usa `default_volume`. Versione: `concat!` con `env!("CARGO_PKG_VERSION")`, il tipo resta `&'static str`. Avvisi: `1.0_f32`.
   L'expert controlla nel codice che ogni altra opzione abbia davvero un effetto e lo scrive nel riassunto, una riga per opzione.
@@ -110,3 +110,4 @@ Nuovi (nomi indicativi), tutti in `src/ui.rs`:
 - Le righe di `src/ui.rs` si spostano dopo ogni task: cercare per nome di funzione, non per numero.
 
 ## Changes
+- 2026-12-29 router: T1 next -> done
