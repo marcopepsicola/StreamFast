@@ -68,7 +68,7 @@ const CATALOGS: &[CatalogSpec] = &[
     CatalogSpec { media_type: "movie", id: "mock_search_only", name: "Solo Ricerca", kind: CatalogKind::SearchOnly },
     CatalogSpec { media_type: "movie", id: "mock_avventura", name: "Avventure Epiche", kind: CatalogKind::Plain },
     CatalogSpec { media_type: "series", id: "mock_polizieschi", name: "Polizieschi Classici", kind: CatalogKind::Plain },
-    CatalogSpec { media_type: "series", id: "mock_famiglia", name: "Film per la Famiglia", kind: CatalogKind::Plain },
+    CatalogSpec { media_type: "series", id: "mock_famiglia", name: "Serie per la Famiglia", kind: CatalogKind::Plain },
     CatalogSpec { media_type: "movie", id: "mock_drammatici", name: "Drammi Intensi", kind: CatalogKind::Plain },
     CatalogSpec { media_type: "series", id: "mock_storici", name: "Grandi Eventi Storici", kind: CatalogKind::Plain },
     CatalogSpec { media_type: "movie", id: "mock_musical", name: "Musical Indimenticabili", kind: CatalogKind::Plain },

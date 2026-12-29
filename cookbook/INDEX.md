@@ -10,3 +10,4 @@ C0007 | Test the browse page, its catalogs and loading errors | test,ui,catalogs
 C0008 | Test a title action, its refusal and the notice over every window | test,ui,actions,errors,egui | 2026-12-29 | 1.3/T6 | -
 C0009 | Test that the watch position survives closing the video or the app | test,ui,resume,seek,libmpv | 2026-12-29 | 1.4/T5 | -
 C0010 | Test which catalogs the client keeps from a server list | test,http,catalogs,jellyfin,stremio,cache | 2026-12-29 | 2.1/T1 | -
+C0011 | Measure simultaneous catalog requests, a slow and a failing catalog | test,http,catalogs,concurrency,errors | 2026-12-29 | 2.1/T2 | -
