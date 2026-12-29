@@ -32,3 +32,7 @@ M9 | The real gate, not the proxy | method, gates | active | seed-2.0
 M10 | Determinism and pinning at every boundary | determinism, pinning | active | seed-2.0
 M11 | Provenance on every imported datum | provenance | active | seed-2.0
 M12 | Preserve the raw record | archive, raw-record | active | seed-2.0
+
+L1 | Settled player, UI and release fixes are not undone | player,libmpv,ui,release | active | Gen 1 (docs/PRE_PA3_STATE.md)
+
+L2 | The instance's secrets stay out of logs, errors, cache, tests and commits | privacy,secrets,test,errors | active | Gen 1 (GENERATION_PLAN.md, phases 1.2-1.3)
