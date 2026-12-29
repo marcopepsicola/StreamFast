@@ -94,6 +94,7 @@ mod tests {
             active_profile_id: Some("prof1".into()),
             default_audio_lang: Some("IT".into()),
             default_sub_lang: Some("Nessuno".into()),
+            auto_play_first_stream: false,
         };
         save_config_at(&path, &cfg).unwrap();
         assert_eq!(load_config_at(&path), Some(cfg.clone()));

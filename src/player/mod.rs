@@ -35,6 +35,14 @@ pub trait MediaPlayer: Send {
     fn set_sub_track(&mut self, _id: i64) {}
     fn set_volume(&mut self, _volume_0_to_100: f64) {}
     fn set_muted(&mut self, _muted: bool) {}
+    fn request_gl(&mut self) {}
+    fn gl_paint_callback(
+        &mut self,
+        _rect: eframe::egui::Rect,
+    ) -> Option<eframe::egui::PaintCallback> {
+        None
+    }
+    fn destroy_gl(&mut self, _gl: &eframe::glow::Context) {}
 }
 
 pub fn create_player() -> Box<dyn MediaPlayer> {

@@ -63,8 +63,14 @@ const PUBLIC_INSTANCES: &[(&str, &str)] = &[
     ),
 ];
 
-const AUDIO_LANG_OPTIONS: &[&str] = &["Default", "IT", "EN", "ES", "FR", "DE", "JA"];
-const SUB_LANG_OPTIONS: &[&str] = &["Nessuno", "IT", "EN", "ES", "FR", "DE", "JA"];
+const AUDIO_LANG_OPTIONS: &[&str] = &[
+    "Default", "IT", "EN", "ES", "FR", "DE", "PT", "JA", "KO", "ZH", "RU", "NL", "PL", "SV", "DA",
+    "FI", "NO", "TR", "AR", "HI", "EL", "HE", "UK", "CS", "RO", "HU",
+];
+const SUB_LANG_OPTIONS: &[&str] = &[
+    "Nessuno", "IT", "EN", "ES", "FR", "DE", "PT", "JA", "KO", "ZH", "RU", "NL", "PL", "SV", "DA",
+    "FI", "NO", "TR", "AR", "HI", "EL", "HE", "UK", "CS", "RO", "HU",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppMode {
@@ -187,6 +193,7 @@ pub struct StreamFastApp {
     // User preferences (persisted in config.json)
     default_audio_lang: String,
     default_sub_lang: String,
+    auto_play_first_stream: bool,
 
     // Auth / instance state
     selected_instance_idx: usize,
@@ -240,6 +247,9 @@ pub struct StreamFastApp {
     selected_item_id: Option<String>,
     streams: Vec<StreamVersion>,
     streams_loading: bool,
+    streams_cache: HashMap<String, Vec<StreamVersion>>,
+    streams_fetching_id: Option<String>,
+    pending_auto_play_item_id: Option<String>,
     active_stream_idx: Option<usize>,
 
     player: Box<dyn MediaPlayer>,
@@ -294,6 +304,7 @@ impl StreamFastApp {
         let mut auto_login_pending = false;
         let mut default_audio_lang = "IT".to_string();
         let mut default_sub_lang = "Nessuno".to_string();
+        let mut auto_play_first_stream = false;
 
         let (base_url, uuid, password, active_profile_id) = if let Some(ref srv) = mock_server {
             let cfg = srv.default_config();
@@ -312,6 +323,7 @@ impl StreamFastApp {
                 if let Some(s) = saved.default_sub_lang {
                     default_sub_lang = s;
                 }
+                auto_play_first_stream = saved.auto_play_first_stream;
                 auto_login_pending = true;
                 (saved.base_url, saved.uuid, saved.password, saved.active_profile_id)
             } else {
@@ -376,6 +388,7 @@ impl StreamFastApp {
             versions_filter: String::new(),
             default_audio_lang: default_audio_lang.clone(),
             default_sub_lang: default_sub_lang.clone(),
+            auto_play_first_stream,
             selected_instance_idx,
             base_url,
             uuid,
@@ -425,6 +438,9 @@ impl StreamFastApp {
             selected_item_id: None,
             streams: Vec::new(),
             streams_loading: false,
+            streams_cache: HashMap::new(),
+            streams_fetching_id: None,
+            pending_auto_play_item_id: None,
             active_stream_idx: None,
             player: create_player(),
             video_texture: None,
@@ -499,6 +515,7 @@ impl StreamFastApp {
             active_profile_id: self.active_profile_id.clone(),
             default_audio_lang: Some(self.default_audio_lang.clone()),
             default_sub_lang: Some(self.default_sub_lang.clone()),
+            auto_play_first_stream: self.auto_play_first_stream,
         }
     }
 
@@ -748,6 +765,7 @@ impl StreamFastApp {
         self.selected_item_id = Some(item_id.clone());
         self.show_detail_modal = true;
         self.show_versions_modal = false;
+        self.pending_auto_play_item_id = None;
         self.streams.clear();
         self.active_stream_idx = None;
         self.clear_series_state();
@@ -756,6 +774,9 @@ impl StreamFastApp {
             self.load_backdrop(&item, ctx);
             if is_series(&item.media_type) {
                 self.load_seasons(&item.id, ctx);
+            } else {
+                // Prefetch streams silently so clicking "Riproduci" is instant.
+                self.prefetch_streams(&item.media_type, &item.id, ctx);
             }
         }
     }
@@ -784,12 +805,25 @@ impl StreamFastApp {
 
         thread::spawn(move || {
             let res = client.fetch_seasons(&series_id);
+            let first_season = res.as_ref().ok().and_then(|s| s.first().cloned());
             let _ = tx.send(WorkerMsg::SeasonsLoaded {
                 gen,
-                series_id,
+                series_id: series_id.clone(),
                 res,
             });
             ctx.request_repaint();
+            // Fetch season 1 episodes immediately in the same thread (no UI round-trip).
+            if let Some(season) = first_season {
+                let season_id = season.id.clone();
+                let ep_res = client.fetch_episodes(&series_id, &season);
+                let _ = tx.send(WorkerMsg::EpisodesLoaded {
+                    gen,
+                    series_id,
+                    season_id,
+                    res: ep_res,
+                });
+                ctx.request_repaint();
+            }
         });
     }
 
@@ -916,6 +950,34 @@ impl StreamFastApp {
         });
     }
 
+    fn prefetch_streams(&mut self, media_type: &str, item_id: &str, ctx: &egui::Context) {
+        if self.streams_cache.contains_key(item_id)
+            || self.streams_fetching_id.as_deref() == Some(item_id)
+        {
+            return;
+        }
+        let Some(ref client) = self.client else {
+            return;
+        };
+        self.streams_fetching_id = Some(item_id.to_string());
+        let gen = self.generation;
+        let client = Arc::clone(client);
+        let media_type = media_type.to_string();
+        let item_id = item_id.to_string();
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+
+        thread::spawn(move || {
+            let res = client.fetch_streams(&media_type, &item_id);
+            let _ = tx.send(WorkerMsg::StreamsLoaded {
+                gen,
+                item_id,
+                res,
+            });
+            ctx.request_repaint();
+        });
+    }
+
     fn load_streams(
         &mut self,
         media_type: &str,
@@ -924,16 +986,43 @@ impl StreamFastApp {
         year: &str,
         ctx: &egui::Context,
     ) {
+        self.versions_modal_title = label.to_string();
+        self.versions_modal_year = year.to_string();
+        self.versions_filter.clear();
+
+        if let Some(cached) = self.streams_cache.get(item_id).cloned() {
+            self.streams_loading = false;
+            self.status_text = format!("{} versioni", cached.len());
+            if self.auto_play_first_stream {
+                if let Some(first) = cached.first().cloned() {
+                    self.streams = cached;
+                    self.open_and_play(&first, Some(0));
+                    return;
+                }
+            }
+            self.streams = cached;
+            self.show_versions_modal = true;
+            return;
+        }
+
         let Some(ref client) = self.client else {
             return;
         };
         self.streams.clear();
         self.streams_loading = true;
-        self.show_versions_modal = true;
-        self.versions_modal_title = label.to_string();
-        self.versions_modal_year = year.to_string();
-        self.versions_filter.clear();
+        if self.auto_play_first_stream {
+            self.pending_auto_play_item_id = Some(item_id.to_string());
+            self.show_versions_modal = false;
+        } else {
+            self.pending_auto_play_item_id = None;
+            self.show_versions_modal = true;
+        }
         self.status_text = format!("Caricamento versioni: {label}...");
+
+        if self.streams_fetching_id.as_deref() == Some(item_id) {
+            return;
+        }
+        self.streams_fetching_id = Some(item_id.to_string());
 
         let gen = self.generation;
         let client = Arc::clone(client);
@@ -1197,7 +1286,14 @@ impl StreamFastApp {
                             self.seasons = seasons;
                             self.selected_season_idx = 0;
                             if let Some(first) = self.seasons.first().cloned() {
-                                self.load_episodes(&series_id, first, ctx);
+                                // Season 1 episodes are already being fetched in the same worker thread.
+                                self.selected_season_id = Some(first.id.clone());
+                                let cache_key = format!("{series_id}:{}", first.id);
+                                if let Some(cached) = self.episodes_cache.get(&cache_key).cloned() {
+                                    self.load_episode_thumbs(&cached, ctx);
+                                    self.episodes = cached;
+                                    self.episodes_loading = false;
+                                }
                             } else {
                                 self.episodes_loading = false;
                             }
@@ -1243,15 +1339,43 @@ impl StreamFastApp {
                     self.episode_textures.insert(episode_id, tex);
                 }
                 WorkerMsg::StreamsLoaded { gen, item_id, res } if gen == self.generation => {
-                    self.streams_loading = false;
+                    if self.streams_fetching_id.as_deref() == Some(&item_id) {
+                        self.streams_fetching_id = None;
+                    }
+                    let is_auto_play = self.pending_auto_play_item_id.as_deref() == Some(&item_id);
+                    let is_selected = self.selected_item_id.as_deref() == Some(&item_id)
+                        || self.selected_episode_id.as_deref() == Some(&item_id)
+                        || self.show_versions_modal;
+                    if is_selected || is_auto_play {
+                        self.streams_loading = false;
+                    }
                     match res {
                         Ok(streams) => {
-                            self.status_text = format!("{} versioni", streams.len());
-                            self.streams = streams;
+                            self.streams_cache.insert(item_id.clone(), streams.clone());
+                            if is_auto_play {
+                                self.pending_auto_play_item_id = None;
+                                self.status_text = format!("{} versioni", streams.len());
+                                if let Some(first) = streams.first().cloned() {
+                                    self.streams = streams;
+                                    self.open_and_play(&first, Some(0));
+                                } else {
+                                    self.streams = streams;
+                                    self.show_versions_modal = true;
+                                }
+                            } else if is_selected {
+                                self.status_text = format!("{} versioni", streams.len());
+                                self.streams = streams;
+                            }
                         }
                         Err(e) => {
-                            self.error_text = Some(format!("Errore versioni ({item_id}): {e}"));
-                            self.fail_smoke(format!("Streams error: {e}"), ctx);
+                            if is_auto_play {
+                                self.pending_auto_play_item_id = None;
+                                self.show_versions_modal = true;
+                            }
+                            if is_selected || is_auto_play {
+                                self.error_text = Some(format!("Errore versioni ({item_id}): {e}"));
+                                self.fail_smoke(format!("Streams error: {e}"), ctx);
+                            }
                         }
                     }
                 }
@@ -1861,6 +1985,20 @@ impl StreamFastApp {
                                     }
                                 }
                             });
+
+                        ui.add_space(16.0);
+                        if ui
+                            .checkbox(
+                                &mut self.auto_play_first_stream,
+                                RichText::new("Riproduci direttamente il primo flusso")
+                                    .size(13.0)
+                                    .color(Color32::WHITE),
+                            )
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .changed()
+                        {
+                            changed = true;
+                        }
 
                         ui.add_space(20.0);
                         let backend_name = self.player.capabilities().backend_name;
@@ -2617,7 +2755,11 @@ impl StreamFastApp {
         let modal_h = (screen.height() - 40.0)
             .clamp(300.0, 820.0)
             .min((screen.height() - 16.0).max(200.0));
-        let bd_h = if series_mode { 220.0_f32 } else { 180.0_f32 };
+        let bd_h = if series_mode {
+            240.0_f32
+        } else {
+            (modal_h * 0.42).clamp(210.0, 320.0)
+        };
 
         egui::Area::new(egui::Id::new("detail_modal_box"))
             .order(egui::Order::Foreground)
@@ -2650,7 +2792,8 @@ impl StreamFastApp {
                                     .get(&item.id)
                                     .or_else(|| self.poster_textures.get(&item.id))
                                 {
-                                    let uv = cover_uv(tex.size_vec2(), top_rect.size());
+                                    // Bias vertical crop upward (0.20) so actors' faces are never clipped.
+                                    let uv = cover_uv_biased(tex.size_vec2(), top_rect.size(), 0.20);
                                     p.image(tex.id(), top_rect, uv, Color32::WHITE);
                                 }
                                 paint_vertical_gradient(
@@ -2720,23 +2863,25 @@ impl StreamFastApp {
                                         );
                                         ui.add_space(8.0);
                                         if !series_mode {
-                                            let btn = egui::Button::new(
-                                                RichText::new("Riproduci")
-                                                    .size(14.5)
-                                                    .strong()
-                                                    .color(Color32::BLACK),
-                                            )
-                                            .fill(Color32::WHITE)
-                                            .stroke(Stroke::NONE)
-                                            .rounding(Rounding::ZERO)
-                                            .min_size(Vec2::new(140.0, 36.0));
-                                            if ui
-                                                .add(btn)
-                                                .on_hover_cursor(CursorIcon::PointingHand)
-                                                .clicked()
-                                            {
-                                                fetch_movie_versions = true;
-                                            }
+                                            ui.horizontal(|ui| {
+                                                let btn = egui::Button::new(
+                                                    RichText::new("Riproduci")
+                                                        .size(14.5)
+                                                        .strong()
+                                                        .color(Color32::BLACK),
+                                                )
+                                                .fill(Color32::WHITE)
+                                                .stroke(Stroke::NONE)
+                                                .rounding(Rounding::ZERO)
+                                                .min_size(Vec2::new(144.0, 38.0));
+                                                if ui
+                                                    .add(btn)
+                                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                                    .clicked()
+                                                {
+                                                    fetch_movie_versions = true;
+                                                }
+                                            });
                                         }
                                     });
                                 });
@@ -2946,7 +3091,7 @@ impl StreamFastApp {
                                                                 ui.set_max_width(text_w);
                                                                 let runtime_text = ep
                                                                     .runtime_minutes
-                                                                    .map(|m| format!("{m} min"));
+                                                                    .map(format_duration_minutes);
                                                                 let runtime_w = runtime_text
                                                                     .as_deref()
                                                                     .map(|rt| {
@@ -3081,12 +3226,13 @@ impl StreamFastApp {
                                                 );
                                                 ui.add_space(10.0);
                                                 let avail_w = ui.available_width();
-                                                let gap = 12.0_f32;
+                                                let gap = 14.0_f32;
                                                 let aspect = POSTER_W / POSTER_H;
-                                                let raw_w = ((avail_w - gap * 3.0) / 4.0)
+                                                let max_w = ((avail_w - gap * 3.0) / 4.0)
                                                     .floor()
-                                                    .clamp(96.0, 178.0);
-                                                let sim_h = (raw_w / aspect).round().min(196.0);
+                                                    .clamp(96.0, 210.0);
+                                                let max_h = (modal_h * 0.30).clamp(150.0, 240.0);
+                                                let sim_h = (max_w / aspect).round().min(max_h);
                                                 let sim_w = (sim_h * aspect).round();
                                                 ui.horizontal(|ui| {
                                                     ui.spacing_mut().item_spacing.x = gap;
@@ -3594,8 +3740,14 @@ impl StreamFastApp {
                     _ => None,
                 });
 
+                let gl_cb = self.player.gl_paint_callback(outer);
+                let has_gl = gl_cb.is_some();
+                if let Some(cb) = gl_cb {
+                    ui.painter().add(cb);
+                }
+
                 // Video frame filling the entire window
-                if let Some(ref tex) = self.video_texture {
+                if let (false, Some(ref tex)) = (has_gl, &self.video_texture) {
                     let tex_size = tex.size_vec2();
                     let aspect = if tex_size.y > 0.0 {
                         tex_size.x / tex_size.y
@@ -3640,7 +3792,7 @@ impl StreamFastApp {
                                 );
                             });
                     }
-                } else {
+                } else if !has_gl || err_msg.is_some() || status.state == PlaybackState::Loading {
                     let msg_rect = Rect::from_center_size(
                         outer.center(),
                         Vec2::new((outer.width() - 80.0).clamp(280.0, 660.0), 170.0),
@@ -3829,11 +3981,16 @@ impl StreamFastApp {
                     7.0,
                     ACCENT_RED,
                 );
-                let remaining = (dur - pos).max(0.0);
+                let remaining_label = if dur.is_finite() && dur > 0.0 {
+                    let remaining = (dur - pos).max(0.0);
+                    format!("-{}", format_time(remaining))
+                } else {
+                    "--:--".to_string()
+                };
                 ui.painter().text(
                     Pos2::new(outer.right() - 24.0, bar_rect.center().y),
                     egui::Align2::RIGHT_CENTER,
-                    format_time(remaining),
+                    remaining_label,
                     FontId::monospace(13.0),
                     Color32::WHITE,
                 );
@@ -4156,6 +4313,7 @@ impl eframe::App for StreamFastApp {
 
         if !self.startup_done {
             self.startup_done = true;
+            self.player.request_gl();
             // Immediately upload any disk-cached profile avatars on frame 0
             for p in &self.profiles {
                 if let Some(ref img) = p.avatar_rgba {
@@ -4206,6 +4364,12 @@ impl eframe::App for StreamFastApp {
         self.render_detail_modal(ctx);
         self.render_versions_modal(ctx);
         self.render_settings_modal(ctx);
+    }
+
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        if let Some(gl) = gl {
+            self.player.destroy_gl(gl);
+        }
     }
 }
 
@@ -4877,8 +5041,10 @@ fn draw_aiostreams_badges_with_pref(
         if !lbl.is_empty() {
             badge(ui, lbl, probed_col);
         }
-    } else if let Some(lbl) = detect_audio_channels_from_title(raw) {
-        badge(ui, lbl, title_col);
+    } else if !stream.has_probed_media_streams {
+        if let Some(lbl) = detect_audio_channels_from_title(raw) {
+            badge(ui, lbl, title_col);
+        }
     }
 
     // Video codec
@@ -4891,7 +5057,7 @@ fn draw_aiostreams_badges_with_pref(
         badge(ui, sz, Color32::from_gray(54));
     }
     if stream.is_cached {
-        badge(ui, "In libreria", Color32::from_rgb(24, 96, 114));
+        badge(ui, "Cache", Color32::from_rgb(24, 96, 114));
     }
 }
 
@@ -4930,6 +5096,10 @@ fn find_word_pos(haystack_upper: &str, token: &str) -> Option<usize> {
 }
 
 fn cover_uv(tex_size: Vec2, rect_size: Vec2) -> Rect {
+    cover_uv_biased(tex_size, rect_size, 0.5)
+}
+
+fn cover_uv_biased(tex_size: Vec2, rect_size: Vec2, v_bias: f32) -> Rect {
     if tex_size.x <= 0.0 || tex_size.y <= 0.0 || rect_size.x <= 0.0 || rect_size.y <= 0.0 {
         return Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     }
@@ -4941,8 +5111,9 @@ fn cover_uv(tex_size: Vec2, rect_size: Vec2) -> Rect {
         Rect::from_min_max(Pos2::new(pad, 0.0), Pos2::new(1.0 - pad, 1.0))
     } else {
         let frac = tex_aspect / rect_aspect;
-        let pad = (1.0 - frac) * 0.5;
-        Rect::from_min_max(Pos2::new(0.0, pad), Pos2::new(1.0, 1.0 - pad))
+        let excess = 1.0 - frac;
+        let top = excess * v_bias.clamp(0.0, 1.0);
+        Rect::from_min_max(Pos2::new(0.0, top), Pos2::new(1.0, top + frac))
     }
 }
 
@@ -5118,8 +5289,32 @@ fn truncate_text(s: &str, max_chars: usize) -> String {
 }
 
 fn format_time(secs: f64) -> String {
+    if !secs.is_finite() {
+        return "00:00".to_string();
+    }
     let total = secs.max(0.0) as u64;
-    format!("{:02}:{:02}", total / 60, total % 60)
+    let hours = total / 3600;
+    let mins = (total % 3600) / 60;
+    let s = total % 60;
+    if hours > 0 {
+        format!("{hours}:{mins:02}:{s:02}")
+    } else {
+        format!("{mins:02}:{s:02}")
+    }
+}
+
+fn format_duration_minutes(mins: u32) -> String {
+    if mins >= 60 {
+        let h = mins / 60;
+        let m = mins % 60;
+        if m == 0 {
+            format!("{h}h")
+        } else {
+            format!("{h}h {m}m")
+        }
+    } else {
+        format!("{mins} min")
+    }
 }
 
 fn draw_icon_back(painter: &egui::Painter, c: Pos2, color: Color32) {
@@ -5338,6 +5533,7 @@ mod tests {
             versions_filter: String::new(),
             default_audio_lang: "IT".into(),
             default_sub_lang: "IT".into(),
+            auto_play_first_stream: false,
             selected_instance_idx: 0,
             base_url: String::new(),
             uuid: String::new(),
@@ -5383,6 +5579,9 @@ mod tests {
             selected_item_id: None,
             streams: Vec::new(),
             streams_loading: false,
+            streams_cache: HashMap::new(),
+            streams_fetching_id: None,
+            pending_auto_play_item_id: None,
             active_stream_idx: None,
             player,
             video_texture: None,
@@ -5666,7 +5865,7 @@ mod tests {
             let cards: Vec<Rect> = rects
                 .iter()
                 .filter(|r| {
-                    r.fill == BG_CARD && r.rect.width() >= 80.0 && r.rect.width() <= 185.0 && r.rect.height() >= 120.0
+                    r.fill == BG_CARD && r.rect.width() >= 80.0 && r.rect.width() <= 210.0 && r.rect.height() >= 120.0
                 })
                 .map(|r| r.rect)
                 .collect();
@@ -5853,6 +6052,15 @@ mod tests {
         s_probed_zero_sub.probed_audio_langs = vec!["EN".into()];
         let t_pz = render_texts(&s_probed_zero_sub, "Movie.2024.SUBS.1080p");
         assert!(!t_pz.iter().any(|t| t.starts_with("SUB")), "must not emit yellow SUB when probed 0 subs: {t_pz:?}");
+
+        let mut s_probed_no_ch = sample_stream("AIO", "Movie.2024.5.1.1080p");
+        s_probed_no_ch.has_probed_media_streams = true;
+        s_probed_no_ch.probed_audio_langs = vec!["IT".into()];
+        let t_no_ch = render_texts(&s_probed_no_ch, "Movie.2024.5.1.1080p");
+        assert!(
+            !t_no_ch.iter().any(|t| t == "5.1"),
+            "must not emit yellow channels from title when probed metadata exists: {t_no_ch:?}"
+        );
 
         for (ch, lbl) in [(3, "2.1"), (4, "4.0"), (5, "5.0"), (7, "6.1")] {
             let mut sc = sample_stream("AIO", "Movie");

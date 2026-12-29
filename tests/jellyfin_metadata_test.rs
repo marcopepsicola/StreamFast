@@ -58,6 +58,7 @@ impl MockJellyfinServer {
             active_profile_id: None,
             default_audio_lang: Some("IT".into()),
             default_sub_lang: Some("IT".into()),
+            auto_play_first_stream: false,
         })
     }
 }
@@ -247,7 +248,7 @@ fn handle_jf_conn(stream: &mut TcpStream, stopped_reports: &Arc<Mutex<Vec<String
                 },
                 {
                     "Id":"ms_sdr_no_sub",
-                    "Name":"Movie.2024.DV.SUBS.1080p",
+                    "Name":"Movie.2024.DV.SUBS.Atmos [9.9 GB].1080p",
                     "Container":"mkv",
                     "Size":3221225472,
                     "MediaStreams":[
@@ -332,10 +333,12 @@ fn test_jellyfin_full_flow_and_mediastreams_fidelity() {
     assert!(s0.probed_sub_langs.contains(&"IT".to_string()));
     assert_eq!(s0.size_label.as_deref(), Some("20.0 GB"));
 
-    // 2. Probed SDR overrides title "DV", and 0 sub tracks with has_probed_media_streams=true.
+    // 2. Probed metadata overrides title "DV"/"Atmos"/"[9.9 GB]", and 0 sub tracks.
     let s1 = &streams[1];
     assert!(s1.has_probed_media_streams);
     assert_eq!(s1.dynamic_range, DynamicRange::Sdr);
+    assert!(!s1.dolby_atmos, "probed non-Atmos audio must clear title-inferred Atmos");
+    assert_eq!(s1.size_label.as_deref(), Some("3.0 GB"));
     assert!(s1.probed_sub_langs.is_empty());
     assert_eq!(s1.audio_codec, Some(AudioCodec::Eac3));
     assert_eq!(s1.probed_audio_channels, Some(6));
@@ -387,6 +390,7 @@ fn test_stremio_behavior_hints_and_description() {
         active_profile_id: None,
         default_audio_lang: None,
         default_sub_lang: None,
+        auto_play_first_stream: false,
     });
     let streams = client.fetch_streams("movie", "tt123").expect("stremio streams");
     handle.join().unwrap();
@@ -515,6 +519,7 @@ fn test_m2_cover_art_only_m3_ddp_boundaries_and_m4_audio_codec_channel_pairing()
         active_profile_id: None,
         default_audio_lang: None,
         default_sub_lang: None,
+        auto_play_first_stream: false,
     });
     let streams = client.fetch_streams("movie", "m_edge").expect("PlaybackInfo");
     stop.store(true, Ordering::Relaxed);

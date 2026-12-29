@@ -111,6 +111,7 @@ impl MockAioStreamsServer {
             active_profile_id: Some("profile-1".to_string()),
             default_audio_lang: None,
             default_sub_lang: None,
+            auto_play_first_stream: false,
         }
     }
 }

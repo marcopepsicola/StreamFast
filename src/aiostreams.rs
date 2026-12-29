@@ -215,6 +215,10 @@ struct JfItem {
     index_number: Option<u32>,
     #[serde(default, rename = "ParentIndexNumber")]
     parent_index_number: Option<u32>,
+    #[serde(default, rename = "SeriesId")]
+    series_id: Option<String>,
+    #[serde(default, rename = "SeriesName")]
+    series_name: Option<String>,
     #[serde(default, rename = "RunTimeTicks")]
     run_time_ticks: Option<u64>,
 }
@@ -379,18 +383,44 @@ impl AioStreamsClient {
             .map_err(HttpError::into_string)?;
         let env: JfItemsEnvelope = serde_json::from_slice(&body)
             .map_err(|e| format!("failed to parse Resume items: {e}"))?;
-        Ok(env
-            .items
-            .into_iter()
-            .map(|it| {
-                let mut item = self.jf_map_item(it, &sess.access_token, "movie");
-                // Higher-quality landscape image for Continue Watching cards
-                if let Some(ref mut p) = item.poster {
-                    *p = p.replace("maxWidth=300&quality=78", "maxWidth=560&quality=85");
+        let mut seen_series = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for it in env.items {
+            if it.item_type.as_deref() == Some("Episode") {
+                let series_key = it
+                    .series_id
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| it.series_name.as_deref().filter(|s| !s.is_empty()))
+                    .map(|s| s.to_ascii_lowercase());
+                if let Some(key) = series_key {
+                    if !seen_series.insert(key) {
+                        continue;
+                    }
                 }
-                item
-            })
-            .collect())
+            }
+            let ep_label = if it.item_type.as_deref() == Some("Episode") {
+                let s_name = it.series_name.as_deref().filter(|s| !s.is_empty());
+                match (s_name, it.parent_index_number, it.index_number) {
+                    (Some(sn), Some(s), Some(e)) => Some(format!("{sn} · S{s}E{e}")),
+                    (Some(sn), _, Some(e)) => Some(format!("{sn} · E{e}")),
+                    (Some(sn), _, _) => Some(format!("{sn} · {}", it.name)),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let mut item = self.jf_map_item(it, &sess.access_token, "movie");
+            if let Some(lbl) = ep_label {
+                item.name = lbl;
+            }
+            // Higher-quality landscape image for Continue Watching cards
+            if let Some(ref mut p) = item.poster {
+                *p = p.replace("maxWidth=300&quality=78", "maxWidth=560&quality=85");
+            }
+            out.push(item);
+        }
+        Ok(out)
     }
 
     pub fn search(&self, query: &str, catalogs: &[CatalogRef]) -> Result<Vec<CatalogItem>, String> {
@@ -1097,8 +1127,8 @@ impl AioStreamsClient {
                         saw_probed_video = true;
                         let w = s.width.unwrap_or(0);
                         let h = s.height.unwrap_or(0);
-                        if w > 0 || h > 0 {
-                            parsed.resolution = Some(if w >= 3400 || h >= 1800 {
+                        parsed.resolution = if w > 0 || h > 0 {
+                            Some(if w >= 3400 || h >= 1800 {
                                 "2160p".to_string()
                             } else if w >= 1700 || h >= 900 {
                                 "1080p".to_string()
@@ -1108,17 +1138,21 @@ impl AioStreamsClient {
                                 format!("{h}p")
                             } else {
                                 format!("{w}w")
-                            });
-                        }
-                        if !codec_lower.is_empty() {
-                            parsed.video_codec = match codec_lower.as_str() {
-                                "hevc" | "h265" | "hvc1" | "hev1" => Some(VideoCodec::Hevc),
-                                "h264" | "avc" | "avc1" => Some(VideoCodec::H264),
-                                "av1" | "av01" => Some(VideoCodec::Av1),
-                                "vp9" | "vp09" => Some(VideoCodec::Vp9),
-                                other => Some(VideoCodec::Unknown(other.to_string())),
-                            };
-                        }
+                            })
+                        } else {
+                            None
+                        };
+                        parsed.video_codec = if !codec_lower.is_empty() {
+                            Some(match codec_lower.as_str() {
+                                "hevc" | "h265" | "hvc1" | "hev1" => VideoCodec::Hevc,
+                                "h264" | "avc" | "avc1" => VideoCodec::H264,
+                                "av1" | "av01" => VideoCodec::Av1,
+                                "vp9" | "vp09" => VideoCodec::Vp9,
+                                other => VideoCodec::Unknown(other.to_string()),
+                            })
+                        } else {
+                            None
+                        };
                         let raw_vr = format!(
                             "{} {}",
                             s.video_range_type.as_deref().unwrap_or(""),
@@ -1126,19 +1160,25 @@ impl AioStreamsClient {
                         )
                         .to_ascii_uppercase();
                         let vr_clean = raw_vr.replace("DOVIINVALID", "");
-                        if vr_clean.contains("DOVI") || vr_clean.contains("DOLBY") {
-                            parsed.dynamic_range = DynamicRange::DolbyVision;
+                        parsed.dynamic_range = if vr_clean.contains("DOVI")
+                            || vr_clean.contains("DOLBY")
+                        {
+                            DynamicRange::DolbyVision
                         } else if vr_clean.contains("HDR10PLUS") || vr_clean.contains("HDR10+") {
-                            parsed.dynamic_range = DynamicRange::Hdr10Plus;
+                            DynamicRange::Hdr10Plus
                         } else if vr_clean.contains("HDR") {
-                            parsed.dynamic_range = DynamicRange::Hdr10;
+                            DynamicRange::Hdr10
                         } else if vr_clean.contains("HLG") {
-                            parsed.dynamic_range = DynamicRange::Hlg;
-                        } else if vr_clean.contains("SDR") || raw_vr.contains("DOVIINVALID") {
-                            parsed.dynamic_range = DynamicRange::Sdr;
-                        }
+                            DynamicRange::Hlg
+                        } else {
+                            DynamicRange::Sdr
+                        };
                     }
                     Some("audio") => {
+                        if !saw_probed_audio {
+                            // Probed audio tracks are authoritative: drop title-inferred Atmos.
+                            parsed.dolby_atmos = false;
+                        }
                         saw_probed_audio = true;
                         let lang_code = s
                             .language
@@ -1231,10 +1271,9 @@ impl AioStreamsClient {
                     parsed.probed_audio_channels = Some(ch);
                 }
             }
-            if parsed.size_label.is_none() {
-                if let Some(sz) = ms.size.filter(|&b| b > 0) {
-                    parsed.size_label = Some(format_byte_size(sz));
-                }
+            if let Some(sz) = ms.size.filter(|&b| b > 0) {
+                // Real MediaSource size overrides any size token inferred from the title.
+                parsed.size_label = Some(format_byte_size(sz));
             }
             out.push(parsed);
         }

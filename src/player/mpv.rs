@@ -36,6 +36,12 @@ const MPV_END_FILE_REASON_REDIRECT: c_int = 5;
 
 const MPV_RENDER_PARAM_INVALID: c_int = 0;
 const MPV_RENDER_PARAM_API_TYPE: c_int = 1;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+const MPV_RENDER_PARAM_OPENGL_INIT_PARAMS: c_int = 2;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+const MPV_RENDER_PARAM_OPENGL_FBO: c_int = 3;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+const MPV_RENDER_PARAM_FLIP_Y: c_int = 4;
 const MPV_RENDER_PARAM_NEXT_FRAME_INFO: c_int = 11;
 const MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME: c_int = 12;
 const MPV_RENDER_PARAM_SKIP_RENDERING: c_int = 13;
@@ -82,6 +88,22 @@ struct MpvRenderParam {
 struct MpvRenderFrameInfo {
     flags: u64,
     target_time: i64,
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[repr(C)]
+struct MpvOpenglInitParams {
+    get_proc_address: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void,
+    get_proc_address_ctx: *mut c_void,
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[repr(C)]
+struct MpvOpenglFbo {
+    fbo: c_int,
+    w: c_int,
+    h: c_int,
+    internal_format: c_int,
 }
 
 #[repr(C)]
@@ -393,10 +415,445 @@ impl MpvApi {
     }
 }
 
+#[cfg(target_os = "windows")]
+unsafe extern "C" fn gl_get_proc_address(_ctx: *mut c_void, name: *const c_char) -> *mut c_void {
+    if name.is_null() {
+        return null_mut();
+    }
+    #[link(name = "opengl32")]
+    extern "system" {
+        fn wglGetProcAddress(name: *const c_char) -> *mut c_void;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LoadLibraryA(name: *const c_char) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, proc_name: *const c_char) -> *mut c_void;
+    }
+    let p = wglGetProcAddress(name);
+    let addr = p as usize;
+    if addr != 0 && addr != 1 && addr != 2 && addr != 3 && addr != usize::MAX {
+        return p;
+    }
+    static OPENGL32: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let module = *OPENGL32
+        .get_or_init(|| LoadLibraryA(b"opengl32.dll\0".as_ptr().cast()) as usize)
+        as *mut c_void;
+    if module.is_null() {
+        null_mut()
+    } else {
+        GetProcAddress(module, name)
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct LinuxGlLoader {
+    _egl_lib: Option<dynlib::Lib>,
+    egl_get_current_context: Option<unsafe extern "C" fn() -> *mut c_void>,
+    egl_get_proc_address: Option<unsafe extern "C" fn(*const c_char) -> *mut c_void>,
+    _gl_lib: Option<dynlib::Lib>,
+    glx_get_proc_address_arb: Option<unsafe extern "C" fn(*const c_char) -> *mut c_void>,
+}
+
+#[cfg(target_os = "linux")]
+unsafe impl Sync for LinuxGlLoader {}
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" fn gl_get_proc_address(_ctx: *mut c_void, name: *const c_char) -> *mut c_void {
+    if name.is_null() {
+        return null_mut();
+    }
+    static LINUX_GL: std::sync::OnceLock<LinuxGlLoader> = std::sync::OnceLock::new();
+    let loader = LINUX_GL.get_or_init(|| {
+        let egl_lib = dynlib::Lib::open("libEGL.so.1");
+        let egl_get_current_context = egl_lib
+            .as_ref()
+            .and_then(|l| l.sym("eglGetCurrentContext"));
+        let egl_get_proc_address = egl_lib
+            .as_ref()
+            .and_then(|l| l.sym("eglGetProcAddress"));
+        let gl_lib = dynlib::Lib::open("libGL.so.1");
+        let glx_get_proc_address_arb = gl_lib
+            .as_ref()
+            .and_then(|l| l.sym("glXGetProcAddressARB"));
+        LinuxGlLoader {
+            _egl_lib: egl_lib,
+            egl_get_current_context,
+            egl_get_proc_address,
+            _gl_lib: gl_lib,
+            glx_get_proc_address_arb,
+        }
+    });
+    let is_egl = loader
+        .egl_get_current_context
+        .is_some_and(|f| !f().is_null());
+    if is_egl {
+        loader
+            .egl_get_proc_address
+            .map_or(null_mut(), |f| f(name))
+    } else {
+        loader
+            .glx_get_proc_address_arb
+            .map_or(null_mut(), |f| f(name))
+    }
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+struct GlShared {
+    handle: *mut c_void,
+    render_context_create: FnMpvRenderContextCreate,
+    render_context_render: FnMpvRenderContextRender,
+    render_context_update: FnMpvRenderContextUpdate,
+    render_context_get_info: Option<FnMpvRenderContextGetInfo>,
+    render_context_free: FnMpvRenderContextFree,
+    gl_ctx: *mut c_void,
+    fbo: Option<eframe::glow::NativeFramebuffer>,
+    fbo_tex: Option<eframe::glow::NativeTexture>,
+    fbo_size: (i32, i32),
+    want_gl: bool,
+    gl_failed: bool,
+    can_render: bool,
+    rendered_frames: u64,
+    last_render_err: Option<c_int>,
+    disposed: bool,
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+unsafe impl Send for GlShared {}
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+impl GlShared {
+    fn destroy_fbo(&mut self, gl: &eframe::glow::Context) {
+        use eframe::glow::HasContext;
+        unsafe {
+            if let Some(fbo) = self.fbo.take() {
+                gl.delete_framebuffer(fbo);
+            }
+            if let Some(tex) = self.fbo_tex.take() {
+                gl.delete_texture(tex);
+            }
+        }
+        self.fbo_size = (0, 0);
+    }
+
+    fn ensure_fbo(
+        &mut self,
+        gl: &eframe::glow::Context,
+        w: i32,
+        h: i32,
+    ) -> Option<(eframe::glow::NativeFramebuffer, bool)> {
+        use eframe::glow::{self, HasContext};
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        if self.fbo_size == (w, h) {
+            if let Some(fbo) = self.fbo {
+                return Some((fbo, false));
+            }
+        }
+        self.destroy_fbo(gl);
+        unsafe {
+            let tex = gl.create_texture().ok()?;
+            gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA8 as i32,
+                w,
+                h,
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                None,
+            );
+            gl.bind_texture(glow::TEXTURE_2D, None);
+
+            let fbo = match gl.create_framebuffer() {
+                Ok(f) => f,
+                Err(_) => {
+                    gl.delete_texture(tex);
+                    return None;
+                }
+            };
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+            gl.framebuffer_texture_2d(
+                glow::FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::TEXTURE_2D,
+                Some(tex),
+                0,
+            );
+            if gl.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE {
+                gl.delete_framebuffer(fbo);
+                gl.delete_texture(tex);
+                return None;
+            }
+            self.fbo = Some(fbo);
+            self.fbo_tex = Some(tex);
+            self.fbo_size = (w, h);
+            Some((fbo, true))
+        }
+    }
+
+    fn paint(&mut self, info: eframe::egui::PaintCallbackInfo, gl: &eframe::glow::Context) {
+        use eframe::glow::{self, HasContext};
+        if self.disposed || !self.want_gl || self.gl_failed {
+            return;
+        }
+        let (prev_draw, prev_read, was_scissor, prev_scissor) = unsafe {
+            let draw = gl.get_parameter_i32(glow::DRAW_FRAMEBUFFER_BINDING);
+            let read = gl.get_parameter_i32(glow::READ_FRAMEBUFFER_BINDING);
+            let scissor = gl.is_enabled(glow::SCISSOR_TEST);
+            let mut box_ = [0i32; 4];
+            gl.get_parameter_i32_slice(glow::SCISSOR_BOX, &mut box_);
+            (
+                std::num::NonZeroU32::new(draw as u32).map(glow::NativeFramebuffer),
+                std::num::NonZeroU32::new(read as u32).map(glow::NativeFramebuffer),
+                scissor,
+                box_,
+            )
+        };
+        let restore_fbo = || unsafe {
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, prev_draw);
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, prev_read);
+            gl.scissor(
+                prev_scissor[0],
+                prev_scissor[1],
+                prev_scissor[2],
+                prev_scissor[3],
+            );
+            if was_scissor {
+                gl.enable(glow::SCISSOR_TEST);
+            }
+        };
+
+        if self.gl_ctx.is_null() {
+            if self.handle.is_null() {
+                return;
+            }
+            unsafe {
+                gl.disable(glow::SCISSOR_TEST);
+                gl.disable(glow::BLEND);
+            }
+            let api_type = b"opengl\0";
+            let mut init_params = MpvOpenglInitParams {
+                get_proc_address: gl_get_proc_address,
+                get_proc_address_ctx: null_mut(),
+            };
+            let mut params = [
+                MpvRenderParam {
+                    param_type: MPV_RENDER_PARAM_API_TYPE,
+                    data: api_type.as_ptr() as *mut c_void,
+                },
+                MpvRenderParam {
+                    param_type: MPV_RENDER_PARAM_OPENGL_INIT_PARAMS,
+                    data: (&mut init_params as *mut MpvOpenglInitParams).cast(),
+                },
+                MpvRenderParam {
+                    param_type: MPV_RENDER_PARAM_INVALID,
+                    data: null_mut(),
+                },
+            ];
+            let mut rctx: *mut c_void = null_mut();
+            let rc =
+                unsafe { (self.render_context_create)(&mut rctx, self.handle, params.as_mut_ptr()) };
+            restore_fbo();
+            if rc < 0 || rctx.is_null() {
+                self.gl_failed = true;
+                self.want_gl = false;
+                self.last_render_err = Some(rc);
+                return;
+            }
+            self.gl_ctx = rctx;
+        }
+
+        let flags = unsafe { (self.render_context_update)(self.gl_ctx) };
+        let has_update = (flags & MPV_RENDER_UPDATE_FRAME) != 0;
+
+        let skip_pending = |ctx: *mut c_void, render_fn: FnMpvRenderContextRender| {
+            let mut skip: c_int = 1;
+            let mut no_block: c_int = 0;
+            let mut params = [
+                MpvRenderParam {
+                    param_type: MPV_RENDER_PARAM_SKIP_RENDERING,
+                    data: (&mut skip as *mut c_int).cast(),
+                },
+                MpvRenderParam {
+                    param_type: MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+                    data: (&mut no_block as *mut c_int).cast(),
+                },
+                MpvRenderParam {
+                    param_type: MPV_RENDER_PARAM_INVALID,
+                    data: null_mut(),
+                },
+            ];
+            unsafe {
+                let _ = render_fn(ctx, params.as_mut_ptr());
+            }
+        };
+
+        if !self.can_render {
+            if has_update {
+                skip_pending(self.gl_ctx, self.render_context_render);
+                restore_fbo();
+            }
+            return;
+        }
+
+        let vp = info.viewport_in_pixels();
+        let w = vp.width_px;
+        let h = vp.height_px;
+        if w <= 0 || h <= 0 {
+            if has_update {
+                skip_pending(self.gl_ctx, self.render_context_render);
+                restore_fbo();
+            }
+            return;
+        }
+
+        unsafe {
+            gl.disable(glow::SCISSOR_TEST);
+            gl.disable(glow::BLEND);
+        }
+
+        let Some((fbo, resized)) = self.ensure_fbo(gl, w, h) else {
+            if has_update {
+                skip_pending(self.gl_ctx, self.render_context_render);
+            }
+            restore_fbo();
+            return;
+        };
+
+        let mut next_frame_present = true;
+        if has_update {
+            if let Some(get_info) = self.render_context_get_info {
+                let mut frame_info = MpvRenderFrameInfo {
+                    flags: 0,
+                    target_time: 0,
+                };
+                let param = MpvRenderParam {
+                    param_type: MPV_RENDER_PARAM_NEXT_FRAME_INFO,
+                    data: (&mut frame_info as *mut MpvRenderFrameInfo).cast(),
+                };
+                let rc = unsafe { get_info(self.gl_ctx, param) };
+                if rc >= 0 && (frame_info.flags & MPV_RENDER_FRAME_INFO_PRESENT) == 0 {
+                    next_frame_present = false;
+                }
+            }
+        }
+
+        if has_update && !next_frame_present {
+            skip_pending(self.gl_ctx, self.render_context_render);
+            if resized && self.rendered_frames > 0 {
+                unsafe {
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+                    gl.clear_color(0.0, 0.0, 0.0, 1.0);
+                    gl.clear(glow::COLOR_BUFFER_BIT);
+                }
+            }
+        } else if (has_update && next_frame_present) || resized || self.rendered_frames == 0 {
+            unsafe {
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+                gl.viewport(0, 0, w, h);
+            }
+            let mut gl_fbo = MpvOpenglFbo {
+                fbo: fbo.0.get() as c_int,
+                w,
+                h,
+                internal_format: 0,
+            };
+            let mut flip_y: c_int = 1;
+            let mut no_block: c_int = 0;
+            let mut params = [
+                MpvRenderParam {
+                    param_type: MPV_RENDER_PARAM_OPENGL_FBO,
+                    data: (&mut gl_fbo as *mut MpvOpenglFbo).cast(),
+                },
+                MpvRenderParam {
+                    param_type: MPV_RENDER_PARAM_FLIP_Y,
+                    data: (&mut flip_y as *mut c_int).cast(),
+                },
+                MpvRenderParam {
+                    param_type: MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+                    data: (&mut no_block as *mut c_int).cast(),
+                },
+                MpvRenderParam {
+                    param_type: MPV_RENDER_PARAM_INVALID,
+                    data: null_mut(),
+                },
+            ];
+            let rc = unsafe { (self.render_context_render)(self.gl_ctx, params.as_mut_ptr()) };
+            if self.rendered_frames % 15 == 0 {
+                let mut px = [0u8; 4];
+                let mut px2 = [0u8; 4];
+                let mut px3 = [0u8; 4];
+                unsafe {
+                    gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(fbo));
+                    gl.read_pixels(0, 0, 1, 1, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(&mut px));
+                    gl.read_pixels(w / 2, h / 2, 1, 1, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(&mut px2));
+                    gl.read_pixels(w / 4, h / 2, 1, 1, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(&mut px3));
+                    eprintln!("DBG render rc={rc} fbo={:?} size=({w},{h}) err={:?} px={:?} mid={:?} q={:?}", fbo.0, gl.get_error(), px, px2, px3);
+                }
+            }
+            if rc < 0 {
+                self.last_render_err = Some(rc);
+            } else {
+                self.rendered_frames += 1;
+            }
+        }
+
+        if self.rendered_frames > 0 {
+            unsafe {
+                gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(fbo));
+                gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, prev_draw);
+                gl.scissor(
+                    prev_scissor[0],
+                    prev_scissor[1],
+                    prev_scissor[2],
+                    prev_scissor[3],
+                );
+                if was_scissor {
+                    gl.enable(glow::SCISSOR_TEST);
+                }
+                gl.blit_framebuffer(
+                    0,
+                    0,
+                    w,
+                    h,
+                    vp.left_px,
+                    vp.from_bottom_px,
+                    vp.left_px + w,
+                    vp.from_bottom_px + h,
+                    glow::COLOR_BUFFER_BIT,
+                    glow::NEAREST,
+                );
+                if self.rendered_frames % 15 == 0 {
+                    let mut dpx = [0u8; 4];
+                    gl.bind_framebuffer(glow::READ_FRAMEBUFFER, prev_draw);
+                    gl.read_pixels(vp.left_px + 100, vp.from_bottom_px + 100, 1, 1, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(&mut dpx));
+                    eprintln!("DBG blit prev_draw={:?} was_scissor={was_scissor} prev_scissor={prev_scissor:?} vp=({},{},{},{}) err={:?} dpx={:?}", prev_draw.map(|f| format!("{f:?}")), vp.left_px, vp.top_px, vp.width_px, vp.height_px, gl.get_error(), dpx);
+                }
+            }
+        }
+        restore_fbo();
+    }
+}
+
 pub struct MpvPlayer {
     api: MpvApi,
     handle: *mut c_void,
     render_ctx: *mut c_void,
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    gl_shared: Arc<std::sync::Mutex<GlShared>>,
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    gl_hwdec_applied: bool,
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    sw_fallback_attempted: bool,
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    pending_open_url: Option<String>,
     caps: CodecCapabilities,
     state: PlaybackState,
     tracks: MediaTrackInfo,
@@ -500,10 +957,37 @@ impl MpvPlayer {
         if handle.is_null() {
             return None;
         }
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        let gl_shared = Arc::new(std::sync::Mutex::new(GlShared {
+            handle,
+            render_context_create: api.render_context_create,
+            render_context_render: api.render_context_render,
+            render_context_update: api.render_context_update,
+            render_context_get_info: api.render_context_get_info,
+            render_context_free: api.render_context_free,
+            gl_ctx: null_mut(),
+            fbo: None,
+            fbo_tex: None,
+            fbo_size: (0, 0),
+            want_gl: false,
+            gl_failed: false,
+            can_render: false,
+            rendered_frames: 0,
+            last_render_err: None,
+            disposed: false,
+        }));
         let mut p = Self {
             api,
             handle,
             render_ctx: null_mut(),
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            gl_shared,
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            gl_hwdec_applied: false,
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            sw_fallback_attempted: false,
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            pending_open_url: None,
             caps: CodecCapabilities {
                 backend_name: "libmpv",
                 h264: true,
@@ -565,6 +1049,13 @@ impl MpvPlayer {
         // Ignore external user mpv.conf files (a user's vo=gpu or hwdec=d3d11va breaks embedded SW rendering).
         p.set_option("config", "no");
         p.set_option("vo", "libmpv");
+        if let Ok(opts) = std::env::var("STREAMFAST_MPV_TEST_OPTS") {
+            for kv in opts.split(',') {
+                if let Some((k, v)) = kv.split_once('=') {
+                    p.set_option(k, v);
+                }
+            }
+        }
         // Use multi-threaded CPU decoding (`hwdec=no`) with MPV_RENDER_API_TYPE_SW.
         // Hardware copy-back (`d3d11va-copy` / `auto-copy`) on Windows frequently fails
         // swscale/zimg format negotiation on 10-bit HEVC/HDR/DV or crashes inside DX11 interop
@@ -637,6 +1128,13 @@ impl MpvPlayer {
         p.observe_prop(OBS_COLORMATRIX, "video-params/colormatrix", MPV_FORMAT_STRING);
         p.observe_prop(OBS_TRACK_LIST, "track-list", MPV_FORMAT_NODE);
 
+        if !p.create_sw_render_context() {
+            return None;
+        }
+        Some(p)
+    }
+
+    fn create_sw_render_context(&mut self) -> bool {
         let api_type = b"sw\0";
         let mut params = [
             MpvRenderParam {
@@ -649,13 +1147,84 @@ impl MpvPlayer {
             },
         ];
         let mut rctx: *mut c_void = null_mut();
-        if unsafe { (p.api.render_context_create)(&mut rctx, p.handle, params.as_mut_ptr()) } < 0
+        if unsafe { (self.api.render_context_create)(&mut rctx, self.handle, params.as_mut_ptr()) }
+            < 0
             || rctx.is_null()
         {
-            return None;
+            return false;
         }
-        p.render_ctx = rctx;
-        Some(p)
+        self.render_ctx = rctx;
+        true
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    fn sync_gl_state(&mut self) -> bool {
+        let confirmed_no_video = self.obs_has_video_track == Some(false)
+            || (self.file_loaded && self.tracks.video_codec.is_none());
+        let has_confirmed_video =
+            self.tracks.video_codec.is_some() || self.obs_has_video_track == Some(true);
+        let can_render = self.obs_vo_configured
+            && !self.awaiting_new_file
+            && !confirmed_no_video
+            && has_confirmed_video;
+
+        let (want_gl, gl_active, gl_failed, gl_frames, gl_err) = {
+            let mut s = self.gl_shared.lock().unwrap_or_else(|e| e.into_inner());
+            s.can_render = can_render;
+            (
+                s.want_gl,
+                !s.gl_ctx.is_null(),
+                s.gl_failed,
+                s.rendered_frames,
+                s.last_render_err,
+            )
+        };
+
+        if gl_active && !self.gl_hwdec_applied {
+            self.gl_hwdec_applied = true;
+            self.set_prop_str_async("hwdec", "auto-safe");
+        }
+        if gl_failed && self.render_ctx.is_null() && !self.sw_fallback_attempted {
+            self.sw_fallback_attempted = true;
+            self.gl_hwdec_applied = false;
+            self.set_prop_str_async("hwdec", "no");
+            let _ = self.create_sw_render_context();
+        }
+        if gl_active || (gl_failed && self.sw_fallback_attempted) {
+            if let Some(url) = self.pending_open_url.take() {
+                let _ = self.dispatch_loadfile(&url);
+            }
+        }
+        if want_gl || gl_active {
+            self.rendered_frames = gl_frames;
+            self.last_render_err = gl_err;
+            return true;
+        }
+        false
+    }
+
+    fn dispatch_loadfile(&mut self, url_or_path: &str) -> Result<(), String> {
+        self.load_seq = self.load_seq.wrapping_add(1);
+        let reply_id = CMD_LOADFILE_BASE + self.load_seq;
+        self.set_flag_async("pause", false);
+        // Non-blocking async load so UI never freezes or crashes on slow streams.
+        let res = self.command_async_with_id(reply_id, &["loadfile", url_or_path, "replace"]);
+        if res.is_ok() {
+            self.latest_load_reply_id = Some(reply_id);
+            self.latest_load_cmd_replied = false;
+            self.awaiting_new_file = true;
+            self.active_playlist_entry_id = None;
+        } else {
+            let _ = self.command_async(&["stop"]);
+            self.latest_load_reply_id = None;
+            self.latest_load_cmd_replied = false;
+            self.awaiting_new_file = false;
+            self.active_playlist_entry_id = None;
+            self.state = PlaybackState::Error(
+                res.as_ref().err().cloned().unwrap_or_default(),
+            );
+        }
+        res
     }
 
     pub fn loaded_library_path(&self) -> &str {
@@ -853,6 +1422,13 @@ impl MpvPlayer {
         self.empty_first_frames = 0;
         self.first_black_candidate_since = None;
         self.last_render_err = None;
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        {
+            let mut s = self.gl_shared.lock().unwrap_or_else(|e| e.into_inner());
+            s.can_render = false;
+            s.rendered_frames = 0;
+            s.last_render_err = None;
+        }
         self.playing_since = None;
         self.log_ring.clear();
         self.has_video_error_log = false;
@@ -1357,6 +1933,24 @@ fn parse_track_list_node(node: &MpvNode) -> (Vec<TrackOption>, Vec<TrackOption>,
 
 impl Drop for MpvPlayer {
     fn drop(&mut self) {
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        {
+            let gl_ctx = {
+                let mut s = self.gl_shared.lock().unwrap_or_else(|e| e.into_inner());
+                s.disposed = true;
+                s.want_gl = false;
+                s.handle = null_mut();
+                s.fbo = None;
+                s.fbo_tex = None;
+                s.fbo_size = (0, 0);
+                std::mem::replace(&mut s.gl_ctx, null_mut())
+            };
+            if !gl_ctx.is_null() {
+                unsafe {
+                    (self.api.render_context_free)(gl_ctx);
+                }
+            }
+        }
         if !self.render_ctx.is_null() {
             unsafe {
                 (self.api.render_context_free)(self.render_ctx);
@@ -1386,27 +1980,23 @@ impl MediaPlayer for MpvPlayer {
         self.reset_observed_state();
         self.current_url = url_or_path.to_string();
         self.state = PlaybackState::Loading;
-        self.load_seq = self.load_seq.wrapping_add(1);
-        let reply_id = CMD_LOADFILE_BASE + self.load_seq;
-        self.set_flag_async("pause", false);
-        // Non-blocking async load so UI never freezes or crashes on slow streams.
-        let res = self.command_async_with_id(reply_id, &["loadfile", url_or_path, "replace"]);
-        if res.is_ok() {
-            self.latest_load_reply_id = Some(reply_id);
-            self.latest_load_cmd_replied = false;
-            self.awaiting_new_file = true;
-            self.active_playlist_entry_id = None;
-        } else {
-            let _ = self.command_async(&["stop"]);
-            self.latest_load_reply_id = None;
-            self.latest_load_cmd_replied = false;
-            self.awaiting_new_file = false;
-            self.active_playlist_entry_id = None;
-            self.state = PlaybackState::Error(
-                res.as_ref().err().cloned().unwrap_or_default(),
-            );
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        {
+            let waiting_for_gl = {
+                let s = self.gl_shared.lock().unwrap_or_else(|e| e.into_inner());
+                s.want_gl && s.gl_ctx.is_null() && !s.gl_failed && !s.disposed
+            };
+            if waiting_for_gl {
+                self.pending_open_url = Some(url_or_path.to_string());
+                self.latest_load_reply_id = None;
+                self.latest_load_cmd_replied = false;
+                self.awaiting_new_file = false;
+                self.active_playlist_entry_id = None;
+                return Ok(());
+            }
+            self.pending_open_url = None;
         }
-        res
+        self.dispatch_loadfile(url_or_path)
     }
 
     fn play(&mut self) -> Result<(), String> {
@@ -1447,6 +2037,10 @@ impl MediaPlayer for MpvPlayer {
     }
 
     fn stop(&mut self) {
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        {
+            self.pending_open_url = None;
+        }
         let _ = self.command_async(&["stop"]);
         self.state = PlaybackState::Idle;
         self.reset_observed_state();
@@ -1459,6 +2053,8 @@ impl MediaPlayer for MpvPlayer {
 
     fn status(&mut self) -> PlayerStatus {
         self.drain_events();
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        let _ = self.sync_gl_state();
         if self.state == PlaybackState::Ended && !self.obs_eof && !self.obs_paused {
             self.state = PlaybackState::Playing;
             if self.playing_since.is_none() {
@@ -1520,6 +2116,10 @@ impl MediaPlayer for MpvPlayer {
     }
 
     fn poll_video_frame(&mut self) -> Option<VideoFrame> {
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        if self.sync_gl_state() {
+            return None;
+        }
         if self.render_ctx.is_null() {
             return None;
         }
@@ -1715,6 +2315,66 @@ impl MediaPlayer for MpvPlayer {
 
     fn set_muted(&mut self, muted: bool) {
         self.set_flag_async("mute", muted);
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    fn request_gl(&mut self) {
+        if self.state != PlaybackState::Idle {
+            return;
+        }
+        {
+            let mut s = self.gl_shared.lock().unwrap_or_else(|e| e.into_inner());
+            if s.disposed || s.want_gl || !s.gl_ctx.is_null() || s.gl_failed {
+                return;
+            }
+            s.want_gl = true;
+        }
+        if !self.render_ctx.is_null() {
+            unsafe {
+                (self.api.render_context_free)(self.render_ctx);
+            }
+            self.render_ctx = null_mut();
+        }
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    fn gl_paint_callback(
+        &mut self,
+        rect: eframe::egui::Rect,
+    ) -> Option<eframe::egui::PaintCallback> {
+        if !rect.is_positive() {
+            return None;
+        }
+        let active = {
+            let s = self.gl_shared.lock().unwrap_or_else(|e| e.into_inner());
+            !s.disposed && (s.want_gl || !s.gl_ctx.is_null()) && !s.gl_failed
+        };
+        if !active {
+            return None;
+        }
+        let shared = Arc::clone(&self.gl_shared);
+        Some(eframe::egui::PaintCallback {
+            rect,
+            callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |info, painter| {
+                let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+                s.paint(info, painter.gl());
+            })),
+        })
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    fn destroy_gl(&mut self, gl: &eframe::glow::Context) {
+        let mut s = self.gl_shared.lock().unwrap_or_else(|e| e.into_inner());
+        s.disposed = true;
+        s.want_gl = false;
+        s.handle = null_mut();
+        if !s.gl_ctx.is_null() {
+            unsafe {
+                (s.render_context_free)(s.gl_ctx);
+            }
+            s.gl_ctx = null_mut();
+        }
+        s.destroy_fbo(gl);
     }
 }
 

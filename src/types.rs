@@ -10,6 +10,8 @@ pub struct AioConfig {
     pub default_audio_lang: Option<String>,
     #[serde(default)]
     pub default_sub_lang: Option<String>,
+    #[serde(default)]
+    pub auto_play_first_stream: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
