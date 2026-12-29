@@ -70,6 +70,10 @@ Long gates go through `tools/run.sh` with a raised timeout, never a poll loop.
 - Pins: <!-- TODO PINS_SUMMARY: no source found --> — detail in `docs/ops/INDEX.md`
 - Harness gotchas that bite here: <!-- TODO HARNESS_GOTCHAS: no source found -->
 
+## External coders <!-- roles: claude expert planner -->
+Always opencode-go/deepseek writes plan tasks' code (`coder:` never in-house); never fall back to the Claude coder.
+On failure: find the cause, fix the brief, retry DeepSeek (2 retries); still failing: `blocked`, ask the developer.
+
 ## Docs map <!-- roles: expert coder planner review auditor curator -->
 - `docs/ops/INDEX.md` — setup, env, pins, per-topic ops notes
 - `cookbook/INDEX.md` — techniques, grep by tag
