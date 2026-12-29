@@ -25,3 +25,12 @@
 1.4 | T6 | review | Riprova sull'istanza vera: ricostruire l'exe 1.2.0 e far ripetere allo sviluppatore le prove fallite (accesso e progresso) | - | phase-1.4/tasks/T6.md | phase-1.4/logs/T6.md | -
 1.4 | T3 | done | Release pronta: creare il tag v1.2.0 e preparare la riga di push | - | phase-1.4/tasks/T3.md | phase-1.4/logs/T3.md | R1.4-001
 1.4 | T4 | done | Pulizia della fase: spostare ciò che serve ancora fuori da .run/1.4/ | - | phase-1.4/tasks/T4.md | phase-1.4/logs/T4.md | -
+2.1 | T1 | done | Cataloghi giusti: riconoscere Live TV, cataloghi misti e quelli che si aprono solo con un genere | - | phase-2.1/tasks/T1.md | phase-2.1/logs/T1.md | R2.1-008,R2.1-009,R0-001
+2.1 | T2 | done | Server finto: 36 cataloghi di tipo diverso, con uno lento e uno che fallisce a richiesta | - | phase-2.1/tasks/T2.md | phase-2.1/logs/T2.md | R2.1-008
+2.1 | T3 | done | Home completa: caricare ogni riga quando sta per comparire, al massimo quattro alla volta | - | phase-2.1/tasks/T3.md | phase-2.1/logs/T3.md | R2.1-007,R0-004
+2.1 | T4 | done | Poster leggeri: scaricare e disegnare solo quelli in vista e liberare la memoria degli altri | - | phase-2.1/tasks/T4.md | phase-2.1/logs/T4.md | R2.1-007
+2.1 | T5 | done | Pagine Film e Serie: far arrivare i titoli di tutti i cataloghi mentre si scorre | - | phase-2.1/tasks/T5.md | phase-2.1/logs/T5.md | R2.1-007
+2.1 | T6 | done | Ricerca completa: interrogare tutti i cataloghi che la accettano, quattro alla volta | - | phase-2.1/tasks/T6.md | phase-2.1/logs/T6.md | R2.1-008
+2.1 | T7 | done | Due ritocchi: tenere i titoli simili nel riquadro e centrare "Filtra versioni..." | - | phase-2.1/tasks/T7.md | phase-2.1/logs/T7.md | -
+2.1 | T8 | done | Prova completa: verificare la Home con 36 cataloghi e costruire l'app da provare | - | phase-2.1/tasks/T8.md | phase-2.1/logs/T8.md | -
+2.1 | T9 | done | Pulizia della fase: spostare ciò che serve ancora fuori da .run/2.1/ | - | phase-2.1/tasks/T9.md | phase-2.1/logs/T9.md | -
