@@ -346,8 +346,10 @@ fn test_mpv_ffmpeg_hevc_10bit_hdr10_mkv() {
     ]);
 
     player.open(&out_s).expect("open 10-bit HEVC HDR10 MKV");
+    assert!(!player.frame_shown(), "frame_shown must be false right after open");
     let frame = wait_for_non_black_frame(&mut player, Duration::from_secs(8))
         .expect("expected non-black frame from 10-bit HEVC HDR10 MKV");
+    assert!(player.frame_shown(), "frame_shown must be true after the first frame");
     assert!(frame.width >= 320 && frame.height >= 180);
     // Give observed gamma/codec properties a couple ticks to arrive.
     let mut saw_hdr10 = false;

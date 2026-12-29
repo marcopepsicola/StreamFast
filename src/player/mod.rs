@@ -43,6 +43,10 @@ pub trait MediaPlayer: Send {
         None
     }
     fn destroy_gl(&mut self, _gl: &eframe::glow::Context) {}
+    /// True once the open file has put a frame on screen, for players that draw by themselves.
+    fn frame_shown(&self) -> bool {
+        false
+    }
 }
 
 pub fn create_player() -> Box<dyn MediaPlayer> {

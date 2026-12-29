@@ -2385,6 +2385,10 @@ impl MediaPlayer for MpvPlayer {
         }
         s.destroy_fbo(gl);
     }
+
+    fn frame_shown(&self) -> bool {
+        self.rendered_frames > 0
+    }
 }
 
 /// Fast non-destructive header probe for `inspect_media` (HTTP or local file).

@@ -10,3 +10,4 @@ pub mod ui;
 pub mod page_titles;
 pub mod load_queue;
 pub mod posters;
+pub mod start_screen;

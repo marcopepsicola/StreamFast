@@ -20,21 +20,22 @@ use crate::mock_server::MockAioStreamsServer;
 use crate::page_titles::PageTitles;
 use crate::player::{create_player, MediaPlayer};
 use crate::posters::PosterShelf;
+use crate::start_screen::StartScreen;
 use crate::types::{
     AioConfig, AudioCodec, CatalogItem, DynamicRange, Episode, ImageRgba, LastVersion, Manifest,
     PlaybackState, PlayerStatus, Profile, Season, StreamVersion, VideoCodec,
 };
 use crate::updater::{self, UpdateInfo};
 
-const BG_DARK: Color32 = Color32::from_rgb(10, 12, 16);
+pub(crate) const BG_DARK: Color32 = Color32::from_rgb(10, 12, 16);
 const BG_HERO: Color32 = Color32::from_rgb(16, 18, 25);
 const BG_SURFACE: Color32 = Color32::from_rgb(16, 19, 26);
 const BG_CARD: Color32 = Color32::from_rgb(28, 33, 44);
 const BG_CARD_HOVER: Color32 = Color32::from_rgb(40, 47, 62);
 const BORDER_SUBTLE: Color32 = Color32::from_rgb(56, 65, 82);
 const ACCENT_RED: Color32 = Color32::from_rgb(229, 9, 20);
-const TEXT_PRIMARY: Color32 = Color32::from_rgb(244, 245, 248);
-const TEXT_MUTED: Color32 = Color32::from_rgb(156, 163, 176);
+pub(crate) const TEXT_PRIMARY: Color32 = Color32::from_rgb(244, 245, 248);
+pub(crate) const TEXT_MUTED: Color32 = Color32::from_rgb(156, 163, 176);
 const PLACEHOLDER_COLOR: Color32 = Color32::from_rgb(102, 110, 124);
 
 const POSTER_W: f32 = 212.0;
@@ -51,7 +52,7 @@ const HERO_H: f32 = 460.0;
 const ROUND_SM: Rounding = Rounding::same(6.0);
 const ROUND_MD: Rounding = Rounding::same(10.0);
 const ROUND_LG: Rounding = Rounding::same(12.0);
-const SCRIM_COLOR: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 128);
+pub(crate) const SCRIM_COLOR: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 128);
 const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(90);
 const NOTICE_DURATION: Duration = Duration::from_secs(6);
 
@@ -308,9 +309,9 @@ pub struct StreamFastApp {
     last_versions: cache::LastVersions,
     streams_fetching_id: Option<String>,
     pending_auto_play_item_id: Option<String>,
-    // Title clicked in "Continua a guardare" whose list is still loading;
-    // it starts on arrival only if the versions window is still open on it.
-    resume_start_item_id: Option<String>,
+    // Title clicked in "Continua a guardare": shows the start screen while the list
+    // loads and until the first video frame (or until it is cancelled).
+    start_screen: Option<StartScreen>,
     active_stream_idx: Option<usize>,
 
     player: Box<dyn MediaPlayer>,
@@ -570,7 +571,7 @@ impl StreamFastApp {
             },
             streams_fetching_id: None,
             pending_auto_play_item_id: None,
-            resume_start_item_id: None,
+            start_screen: None,
             active_stream_idx: None,
             player: create_player(),
             video_texture: None,
@@ -798,6 +799,10 @@ impl StreamFastApp {
         self.streams_error = None;
         self.show_detail_modal = false;
         self.show_versions_modal = false;
+        self.start_screen = None;
+        self.streams_fetching_id = None;
+        self.streams_loading = false;
+        self.pending_auto_play_item_id = None;
 
         let active_pid = cfg.active_profile_id.clone();
         let client = Arc::new(AioStreamsClient::new(cfg));
@@ -1270,7 +1275,7 @@ impl StreamFastApp {
         ctx: &egui::Context,
     ) {
         self.streams_error = None;
-        self.resume_start_item_id = None;
+        self.start_screen = None;
         self.versions_modal_title = label.to_string();
         self.versions_modal_year = year.to_string();
         self.versions_media_type = media_type.to_string();
@@ -1290,6 +1295,11 @@ impl StreamFastApp {
                 self.streams = cached;
                 self.versions_item_id = Some(item_id.to_string());
                 self.open_and_play(&chosen, Some(idx));
+                if from_resume {
+                    let mut ss = StartScreen::new(item_id.to_string(), label.to_string());
+                    ss.mark_opened(self.pending_start_secs);
+                    self.start_screen = Some(ss);
+                }
                 return;
             }
             self.streams = cached;
@@ -1299,15 +1309,24 @@ impl StreamFastApp {
         }
 
         let Some(ref client) = self.client else {
+            if from_resume {
+                self.streams.clear();
+                self.versions_item_id = Some(item_id.to_string());
+                self.streams_loading = false;
+                self.streams_error = Some(
+                    "Impossibile caricare le versioni. Non sei connesso al server.".to_string(),
+                );
+                self.show_versions_modal = true;
+            }
             return;
         };
         self.streams.clear();
         self.versions_item_id = Some(item_id.to_string());
         self.streams_loading = true;
         if from_resume {
-            self.resume_start_item_id = Some(item_id.to_string());
             self.pending_auto_play_item_id = None;
-            self.show_versions_modal = true;
+            self.show_versions_modal = false;
+            self.start_screen = Some(StartScreen::new(item_id.to_string(), label.to_string()));
         } else if self.auto_play_first_stream {
             self.pending_auto_play_item_id = Some(item_id.to_string());
             self.show_versions_modal = false;
@@ -1545,10 +1564,12 @@ impl StreamFastApp {
                         for id in first_ids {
                             self.catalog_queue.request(id);
                         }
-                        if self.mode == AppMode::SmokeTest || self.profile_picked {
-                            self.view = View::Browse;
-                        } else if !self.profiles.is_empty() {
-                            self.view = View::Profiles;
+                        if self.view != View::Player {
+                            if self.mode == AppMode::SmokeTest || self.profile_picked {
+                                self.view = View::Browse;
+                            } else if !self.profiles.is_empty() {
+                                self.view = View::Profiles;
+                            }
                         }
                         self.start_catalogs(ctx);
                     }
@@ -1747,14 +1768,12 @@ impl StreamFastApp {
                     if self.streams_fetching_id.as_deref() == Some(&item_id) {
                         self.streams_fetching_id = None;
                     }
-                    let was_resume_start =
-                        self.resume_start_item_id.as_deref() == Some(&item_id);
-                    if was_resume_start {
-                        self.resume_start_item_id = None;
-                    }
-                    let is_resume_start = was_resume_start
-                        && self.show_versions_modal
-                        && self.versions_item_id.as_deref() == Some(&item_id);
+                    let is_resume_start = self
+                        .start_screen
+                        .as_ref()
+                        .is_some_and(|s| !s.opened && s.item_id == item_id)
+                        && self.versions_item_id.as_deref() == Some(&item_id)
+                        && self.view == View::Browse;
                     let is_auto_play = self.pending_auto_play_item_id.as_deref() == Some(&item_id);
                     let is_selected = if self.show_versions_modal {
                         self.versions_item_id.as_deref() == Some(&item_id)
@@ -1784,9 +1803,14 @@ impl StreamFastApp {
                                     self.streams = streams;
                                     self.versions_item_id = Some(item_id.clone());
                                     self.open_and_play(&chosen, Some(idx));
+                                    let start_secs = self.pending_start_secs;
+                                    if let Some(ss) = self.start_screen.as_mut() {
+                                        ss.mark_opened(start_secs);
+                                    }
                                 } else {
                                     self.streams = streams;
                                     self.versions_item_id = Some(item_id.clone());
+                                    self.start_screen = None;
                                     self.show_versions_modal = true;
                                 }
                             } else if is_auto_play {
@@ -1820,6 +1844,10 @@ impl StreamFastApp {
                             }
                         }
                         Err(e) => {
+                            if is_resume_start {
+                                self.start_screen = None;
+                                self.show_versions_modal = true;
+                            }
                             if is_auto_play {
                                 self.pending_auto_play_item_id = None;
                                 self.versions_item_id = Some(item_id.clone());
@@ -4559,7 +4587,6 @@ impl StreamFastApp {
     fn render_versions_modal(&mut self, ctx: &egui::Context) {
         if !self.show_versions_modal {
             self.versions_scroll_pending = true;
-            self.resume_start_item_id = None;
             return;
         }
         let last_idx: Option<usize> = match self.versions_item_id.as_deref() {
@@ -5593,21 +5620,25 @@ impl StreamFastApp {
         }
 
         if exit_player {
-            self.close_playback_and_report(status, true, Some(ctx));
-            if self.is_fullscreen {
-                self.is_fullscreen = false;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
-            }
-            self.player.stop();
-            self.video_texture = None;
-            self.seek_drag_secs = None;
-            self.active_stream_url = None;
-            self.active_stream_title = None;
-            self.video_frames_received = 0;
-            self.player_error = None;
-            self.show_versions_modal = false;
-            self.view = View::Browse;
+            self.leave_player(status, ctx);
         }
+    }
+
+    fn leave_player(&mut self, status: &PlayerStatus, ctx: &egui::Context) {
+        self.close_playback_and_report(status, true, Some(ctx));
+        if self.is_fullscreen {
+            self.is_fullscreen = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        }
+        self.player.stop();
+        self.video_texture = None;
+        self.seek_drag_secs = None;
+        self.active_stream_url = None;
+        self.active_stream_title = None;
+        self.video_frames_received = 0;
+        self.player_error = None;
+        self.show_versions_modal = false;
+        self.view = View::Browse;
     }
 
     fn close_playback_and_report(
@@ -5791,6 +5822,135 @@ impl StreamFastApp {
             }
         }
     }
+
+    fn start_screen_picture(&mut self, item_id: &str) -> Option<TextureHandle> {
+        if let Some(item) = self.items_by_id.get(item_id) {
+            let poster = item.poster.clone();
+            self.posters.want(item_id, poster.as_deref(), true);
+        }
+        self.backdrop_textures
+            .get(item_id)
+            .or_else(|| self.posters.get(item_id))
+            .cloned()
+    }
+
+    fn draw_frame(&mut self, ctx: &egui::Context) {
+        self.process_messages(ctx);
+        let status = self.poll_player(ctx);
+        if self.mode == AppMode::SmokeTest {
+            self.step_smoke(&status, ctx);
+        }
+
+        if let Some(ss) = self.start_screen.as_ref() {
+            let stale = if ss.opened {
+                self.view != View::Player
+            } else {
+                self.view != View::Browse
+            };
+            if stale {
+                self.start_screen = None;
+            }
+        }
+        if self.start_screen.is_some() {
+            let frame_shown = self.video_frames_received > 0 || self.player.frame_shown();
+            let has_error = self.player_error.is_some();
+            if let Some(ss) = self.start_screen.as_mut() {
+                if ss.is_over(&status, has_error, frame_shown) {
+                    self.start_screen = None;
+                }
+            }
+        }
+
+        let had_start_screen = self.start_screen.is_some();
+        if had_start_screen {
+            let (item_id, title, opened) = {
+                let ss = self.start_screen.as_ref().unwrap();
+                (ss.item_id.clone(), ss.title.clone(), ss.opened)
+            };
+            let picture = self.start_screen_picture(&item_id);
+            let mut annulla_clicked = false;
+            {
+                let player = &mut self.player;
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::none().fill(Color32::BLACK))
+                    .show(ctx, |ui| {
+                        let outer = ui.max_rect();
+                        if opened {
+                            if let Some(cb) = player.gl_paint_callback(outer) {
+                                ui.painter().add(cb);
+                            }
+                        }
+                        annulla_clicked =
+                            crate::start_screen::draw(ui, &title, picture.as_ref());
+                    });
+            }
+            let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+            if annulla_clicked || esc {
+                if opened {
+                    let start_secs = self
+                        .start_screen
+                        .as_ref()
+                        .and_then(|s| s.start_secs)
+                        .unwrap_or(0.0);
+                    self.pending_start_secs = Some(start_secs);
+                    self.start_screen = None;
+                    self.leave_player(&status, ctx);
+                } else {
+                    self.start_screen = None;
+                    self.show_versions_modal = false;
+                }
+            }
+        } else {
+            if self.view == View::Player {
+                self.render_player(ctx, &status);
+            } else {
+                self.render_top_bar(ctx);
+                let current_view = self.view.clone();
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::none().fill(BG_DARK))
+                    .show(ctx, |ui| match current_view {
+                        View::Login => self.render_login(ui, ctx),
+                        View::Profiles => self.render_profiles(ui, ctx),
+                        View::Browse => self.render_browse(ui, ctx),
+                        View::Player => {}
+                    });
+            }
+
+            self.render_catalog_modal(ctx);
+            self.render_detail_modal(ctx);
+            self.render_versions_modal(ctx);
+            self.render_settings_modal(ctx);
+
+            // A resume-card click can create the start screen during this frame:
+            // paint it now on a foreground layer (an Area is invisible on its first frame).
+            if let Some((item_id, title, opened)) = self.start_screen.as_ref().map(|ss| {
+                (ss.item_id.clone(), ss.title.clone(), ss.opened)
+            }) {
+                let picture = self.start_screen_picture(&item_id);
+                let screen = ctx.screen_rect();
+                let layer = egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::new("start_screen_layer"),
+                );
+                let mut ui = egui::Ui::new(
+                    ctx.clone(),
+                    layer,
+                    egui::Id::new("start_screen_ui"),
+                    egui::UiBuilder::new().max_rect(screen),
+                );
+                if opened {
+                    if let Some(cb) = self.player.gl_paint_callback(screen) {
+                        ui.painter().add(cb);
+                    }
+                }
+                let _ = crate::start_screen::draw(&mut ui, &title, picture.as_ref());
+            }
+        }
+
+        self.render_notice(ctx);
+        self.run_pending_item_action(ctx);
+        self.load_wanted_posters(ctx);
+    }
 }
 
 impl eframe::App for StreamFastApp {
@@ -5830,34 +5990,7 @@ impl eframe::App for StreamFastApp {
             }
         }
 
-        self.process_messages(ctx);
-        let status = self.poll_player(ctx);
-        if self.mode == AppMode::SmokeTest {
-            self.step_smoke(&status, ctx);
-        }
-
-        if self.view == View::Player {
-            self.render_player(ctx, &status);
-        } else {
-            self.render_top_bar(ctx);
-            let current_view = self.view.clone();
-            egui::CentralPanel::default()
-                .frame(egui::Frame::none().fill(BG_DARK))
-                .show(ctx, |ui| match current_view {
-                    View::Login => self.render_login(ui, ctx),
-                    View::Profiles => self.render_profiles(ui, ctx),
-                    View::Browse => self.render_browse(ui, ctx),
-                    View::Player => {}
-                });
-        }
-
-        self.render_catalog_modal(ctx);
-        self.render_detail_modal(ctx);
-        self.render_versions_modal(ctx);
-        self.render_settings_modal(ctx);
-        self.render_notice(ctx);
-        self.run_pending_item_action(ctx);
-        self.load_wanted_posters(ctx);
+        self.draw_frame(ctx);
     }
 
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
@@ -6926,7 +7059,7 @@ fn find_word_pos(haystack_upper: &str, token: &str) -> Option<usize> {
     None
 }
 
-fn cover_uv(tex_size: Vec2, rect_size: Vec2) -> Rect {
+pub(crate) fn cover_uv(tex_size: Vec2, rect_size: Vec2) -> Rect {
     cover_uv_biased(tex_size, rect_size, 0.5)
 }
 
@@ -7248,6 +7381,8 @@ mod tests {
         sub_picks: Arc<Mutex<Vec<i64>>>,
         plays: Arc<Mutex<usize>>,
         pauses: Arc<Mutex<usize>>,
+        frame_shown: Arc<Mutex<bool>>,
+        gl_paint_calls: Arc<Mutex<usize>>,
     }
 
     struct MockPlayer {
@@ -7342,6 +7477,13 @@ mod tests {
         }
         fn set_muted(&mut self, m: bool) {
             self.log.mutes.lock().unwrap().push(m);
+        }
+        fn gl_paint_callback(&mut self, _rect: egui::Rect) -> Option<egui::PaintCallback> {
+            *self.log.gl_paint_calls.lock().unwrap() += 1;
+            None
+        }
+        fn frame_shown(&self) -> bool {
+            *self.log.frame_shown.lock().unwrap()
         }
     }
 
@@ -7443,7 +7585,7 @@ mod tests {
             last_versions: cache::LastVersions::new(),
             streams_fetching_id: None,
             pending_auto_play_item_id: None,
-            resume_start_item_id: None,
+            start_screen: None,
             active_stream_idx: None,
             player,
             video_texture: None,
@@ -9920,15 +10062,10 @@ mod tests {
         }
     }
 
-    fn make_resume_card_app(auto_play: bool) -> (StreamFastApp, MockLog) {
-        let log = MockLog::default();
-        let status = Arc::new(Mutex::new(PlayerStatus::default()));
-        let nf = Arc::new(Mutex::new(None));
-        let mut app = make_test_app(Box::new(MockPlayer::new(log.clone(), status, nf)));
+    fn add_resume_card_fixture(app: &mut StreamFastApp) {
         app.active_profile_id = Some("p1".into());
         app.nav = NavFilter::Home;
         app.view = View::Browse;
-        app.auto_play_first_stream = auto_play;
         let hero = make_resume_card_item("m1", "movie", "Film Hero");
         let resume = make_resume_card_item("m2", "movie", "Film Ripresa");
         app.items_by_id.insert("m1".into(), hero.clone());
@@ -9949,6 +10086,31 @@ mod tests {
             }],
             search_catalogs: Vec::new(),
         });
+    }
+
+    fn make_resume_card_app_full(
+        auto_play: bool,
+    ) -> (
+        StreamFastApp,
+        MockLog,
+        Arc<Mutex<PlayerStatus>>,
+        Arc<Mutex<Option<VideoFrame>>>,
+    ) {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(
+            log.clone(),
+            Arc::clone(&status),
+            Arc::clone(&nf),
+        )));
+        add_resume_card_fixture(&mut app);
+        app.auto_play_first_stream = auto_play;
+        (app, log, status, nf)
+    }
+
+    fn make_resume_card_app(auto_play: bool) -> (StreamFastApp, MockLog) {
+        let (app, log, _, _) = make_resume_card_app_full(auto_play);
         (app, log)
     }
 
@@ -9956,8 +10118,17 @@ mod tests {
         ctx: &egui::Context,
         size: Vec2,
         wanted: &str,
-        mut frame: impl FnMut(&egui::Context),
+        frame: impl FnMut(&egui::Context),
     ) {
+        let _ = click_text_release(ctx, size, wanted, frame);
+    }
+
+    fn click_text_release(
+        ctx: &egui::Context,
+        size: Vec2,
+        wanted: &str,
+        mut frame: impl FnMut(&egui::Context),
+    ) -> egui::FullOutput {
         let out = run_settled_frame(ctx, size, &mut frame);
         let (_, texts) = collect_output(&out);
         let pos = texts
@@ -9978,7 +10149,7 @@ mod tests {
             }],
             &mut frame,
         );
-        let _ = run_frame(
+        run_frame(
             ctx,
             size,
             vec![egui::Event::PointerButton {
@@ -9988,7 +10159,7 @@ mod tests {
                 modifiers: egui::Modifiers::NONE,
             }],
             &mut frame,
-        );
+        )
     }
 
     fn click_browse_text(
@@ -10022,6 +10193,135 @@ mod tests {
 
     fn mock_player_opened(log: &MockLog) -> bool {
         log.call_order.lock().unwrap().iter().any(|c| *c == "open")
+    }
+
+    fn key_event(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn is_waiting_for(app: &StreamFastApp, item_id: &str) -> bool {
+        app.start_screen
+            .as_ref()
+            .is_some_and(|s| !s.opened && s.item_id == item_id)
+    }
+
+    fn is_opened_for(app: &StreamFastApp, item_id: &str) -> bool {
+        app.start_screen
+            .as_ref()
+            .is_some_and(|s| s.opened && s.item_id == item_id)
+    }
+
+    fn remembered_v2() -> LastVersion {
+        LastVersion {
+            version_id: Some("v2".into()),
+            release: Some("r2".into()),
+        }
+    }
+
+    fn start_screen_app_cached(
+        auto_play: bool,
+        last: Option<LastVersion>,
+    ) -> (
+        StreamFastApp,
+        MockLog,
+        Arc<Mutex<PlayerStatus>>,
+        Arc<Mutex<Option<VideoFrame>>>,
+    ) {
+        let (mut app, log, status, nf) = make_resume_card_app_full(auto_play);
+        if let Some(last) = last {
+            app.last_versions
+                .entry("p1".into())
+                .or_default()
+                .insert("m2".into(), last);
+        }
+        app.streams_cache.insert("m2".into(), make_versions(3));
+        (app, log, status, nf)
+    }
+
+    fn start_screen_app_arrival(
+        auto_play: bool,
+        last: Option<LastVersion>,
+    ) -> (
+        StreamFastApp,
+        MockLog,
+        Arc<Mutex<PlayerStatus>>,
+        Arc<Mutex<Option<VideoFrame>>>,
+    ) {
+        let (mut app, log, status, nf) = make_resume_card_app_full(auto_play);
+        if let Some(last) = last {
+            app.last_versions
+                .entry("p1".into())
+                .or_default()
+                .insert("m2".into(), last);
+        }
+        app.client = Some(Arc::new(AioStreamsClient::new(app.current_config())));
+        app.streams_fetching_id = Some("m2".into());
+        (app, log, status, nf)
+    }
+
+    fn painted_texts(out: &egui::FullOutput) -> Vec<String> {
+        let (_, texts) = collect_output(out);
+        texts.into_iter().map(|t| t.text).collect()
+    }
+
+    fn assert_start_screen_painted(out: &egui::FullOutput, title: &str) {
+        let texts = painted_texts(out);
+        assert!(
+            texts.iter().any(|t| t == "Annulla"),
+            "missing Annulla: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == title),
+            "missing title {title:?}: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "Avvio del video..."),
+            "missing start label: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t == "Aggiorna"),
+            "versions window was painted: {texts:?}"
+        );
+    }
+
+    fn painted_texture_ids(out: &egui::FullOutput) -> Vec<egui::TextureId> {
+        fn walk(shape: &egui::epaint::Shape, out: &mut Vec<egui::TextureId>) {
+            match shape {
+                egui::epaint::Shape::Mesh(m) => out.push(m.texture_id),
+                egui::epaint::Shape::Vec(v) => {
+                    for inner in v {
+                        walk(inner, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut ids = Vec::new();
+        for cs in &out.shapes {
+            walk(&cs.shape, &mut ids);
+        }
+        ids
+    }
+
+    fn player_key_state(
+        app: &StreamFastApp,
+        log: &MockLog,
+    ) -> (usize, usize, Vec<f64>, Vec<bool>, Vec<f64>, bool, bool) {
+        (
+            *log.plays.lock().unwrap(),
+            *log.pauses.lock().unwrap(),
+            log.seeks.lock().unwrap().clone(),
+            log.mutes.lock().unwrap().clone(),
+            log.volumes.lock().unwrap().clone(),
+            app.muted,
+            app.is_fullscreen,
+        )
     }
 
     fn open_resume_card(
@@ -10064,8 +10364,9 @@ mod tests {
         for auto_play in [false, true] {
             let (mut app, log, ctx) = open_resume_card(path, auto_play, Some(remembered.clone()));
             if matches!(path, ListArrivalPath::Arrival) {
-                assert!(app.show_versions_modal);
+                assert!(!app.show_versions_modal);
                 assert!(app.streams_loading);
+                assert!(is_waiting_for(&app, "m2"));
                 deliver_streams(&mut app, &ctx, "m2", Ok(make_versions(3)));
             }
             assert_eq!(app.active_stream_idx, Some(1), "auto_play={auto_play}");
@@ -10078,8 +10379,9 @@ mod tests {
         for auto_play in [false, true] {
             let (mut app, log, ctx) = open_resume_card(path, auto_play, Some(gone.clone()));
             if matches!(path, ListArrivalPath::Arrival) {
-                assert!(app.show_versions_modal);
+                assert!(!app.show_versions_modal);
                 assert!(app.streams_loading);
+                assert!(is_waiting_for(&app, "m2"));
                 deliver_streams(&mut app, &ctx, "m2", Ok(make_versions(3)));
             }
             assert!(app.active_stream_idx.is_none(), "auto_play={auto_play}");
@@ -10093,8 +10395,9 @@ mod tests {
         // Never chosen, auto-play off: nothing starts, window opens on the list.
         let (mut app, log, ctx) = open_resume_card(path, false, None);
         if matches!(path, ListArrivalPath::Arrival) {
-            assert!(app.show_versions_modal);
+            assert!(!app.show_versions_modal);
             assert!(app.streams_loading);
+            assert!(is_waiting_for(&app, "m2"));
             deliver_streams(&mut app, &ctx, "m2", Ok(make_versions(3)));
         }
         assert!(app.active_stream_idx.is_none());
@@ -10106,8 +10409,9 @@ mod tests {
         // Never chosen, auto-play on: the first version starts.
         let (mut app, log, ctx) = open_resume_card(path, true, None);
         if matches!(path, ListArrivalPath::Arrival) {
-            assert!(app.show_versions_modal);
+            assert!(!app.show_versions_modal);
             assert!(app.streams_loading);
+            assert!(is_waiting_for(&app, "m2"));
             deliver_streams(&mut app, &ctx, "m2", Ok(make_versions(3)));
         }
         assert_eq!(app.active_stream_idx, Some(0));
@@ -10170,34 +10474,53 @@ mod tests {
             version_id: Some("v2".into()),
             release: Some("r2".into()),
         };
-        for auto_play in [false, true] {
-            let (mut app, log, ctx) =
-                open_resume_card(ListArrivalPath::Arrival, auto_play, Some(remembered.clone()));
-            assert!(app.show_versions_modal);
-            assert!(app.streams_loading);
-            assert_eq!(app.resume_start_item_id.as_deref(), Some("m2"));
+        for cancel_with_esc in [false, true] {
+            for auto_play in [false, true] {
+                let (mut app, log, _status, _nf) = make_resume_card_app_full(auto_play);
+                app.last_versions
+                    .entry("p1".into())
+                    .or_default()
+                    .insert("m2".into(), remembered.clone());
+                app.client = Some(Arc::new(AioStreamsClient::new(app.current_config())));
+                app.streams_fetching_id = Some("m2".into());
+                let ctx = egui::Context::default();
+                click_text(&ctx, size, "Film Ripresa", |ctx| app.draw_frame(ctx));
+                assert!(!app.show_versions_modal);
+                assert!(app.streams_loading);
+                assert!(is_waiting_for(&app, "m2"));
+                assert_eq!(app.view, View::Browse);
+                assert_eq!(app.nav, NavFilter::Home);
 
-            let _ = run_frame(
-                &ctx,
-                size,
-                vec![egui::Event::Key {
-                    key: egui::Key::Escape,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: egui::Modifiers::NONE,
-                }],
-                |ctx| app.render_versions_modal(ctx),
-            );
-            assert!(!app.show_versions_modal);
-            let _ = run_frame(&ctx, size, vec![], |ctx| app.render_versions_modal(ctx));
-            assert!(app.resume_start_item_id.is_none());
+                if cancel_with_esc {
+                    let _ = run_frame(&ctx, size, vec![key_event(egui::Key::Escape)], |ctx| {
+                        app.draw_frame(ctx)
+                    });
+                } else {
+                    click_text(&ctx, size, "Annulla", |ctx| app.draw_frame(ctx));
+                }
+                assert!(
+                    app.start_screen.is_none(),
+                    "auto_play={auto_play} esc={cancel_with_esc}"
+                );
+                assert!(!app.show_versions_modal);
+                assert_eq!(app.view, View::Browse);
+                assert_eq!(app.nav, NavFilter::Home);
 
-            deliver_streams(&mut app, &ctx, "m2", Ok(make_versions(3)));
-            assert!(app.active_stream_idx.is_none(), "auto_play={auto_play}");
-            assert!(!mock_player_opened(&log), "auto_play={auto_play}");
-            assert!(!app.show_versions_modal);
-            assert_eq!(app.streams_cache.get("m2").map(|v| v.len()), Some(3));
+                // The reply still fills the cache but starts and opens nothing.
+                deliver_streams(&mut app, &ctx, "m2", Ok(make_versions(3)));
+                assert!(app.start_screen.is_none());
+                assert!(app.active_stream_idx.is_none(), "auto_play={auto_play}");
+                assert!(!mock_player_opened(&log), "auto_play={auto_play}");
+                assert!(!app.show_versions_modal);
+                assert_eq!(app.streams_cache.get("m2").map(|v| v.len()), Some(3));
+
+                // A second click starts the remembered video.
+                click_text(&ctx, size, "Film Ripresa", |ctx| app.draw_frame(ctx));
+                assert_eq!(app.active_stream_idx, Some(1), "auto_play={auto_play}");
+                assert!(mock_player_opened(&log), "auto_play={auto_play}");
+                assert!(is_opened_for(&app, "m2"));
+                assert_eq!(app.versions_item_id.as_deref(), Some("m2"));
+            }
         }
     }
 
@@ -10209,8 +10532,9 @@ mod tests {
         };
         let (mut app, log, ctx) =
             open_resume_card(ListArrivalPath::Arrival, false, Some(remembered));
-        assert!(app.show_versions_modal);
+        assert!(!app.show_versions_modal);
         assert!(app.streams_loading);
+        assert!(is_waiting_for(&app, "m2"));
         app.streams_cache.insert("m1".into(), make_versions(3));
         app.load_streams("movie", "m1", "Film Hero", "2024", &ctx);
         assert_eq!(app.versions_item_id.as_deref(), Some("m1"));
@@ -10227,16 +10551,506 @@ mod tests {
     #[test]
     fn test_resume_list_error_clears_pending_start_and_keeps_window_open() {
         let (mut app, log, ctx) = open_resume_card(ListArrivalPath::Arrival, false, None);
-        assert!(app.show_versions_modal);
+        assert!(!app.show_versions_modal);
         assert!(app.streams_loading);
-        assert_eq!(app.resume_start_item_id.as_deref(), Some("m2"));
+        assert!(is_waiting_for(&app, "m2"));
 
         deliver_streams(&mut app, &ctx, "m2", Err("boom".into()));
         assert!(app.active_stream_idx.is_none());
         assert!(!mock_player_opened(&log));
-        assert!(app.resume_start_item_id.is_none());
+        assert!(app.start_screen.is_none());
         assert!(app.show_versions_modal);
         assert!(!app.streams_loading);
+    }
+
+    #[test]
+    fn test_start_screen_while_list_loads_and_until_first_frame() {
+        let size = Vec2::new(1000.0, 1400.0);
+        let ctx = egui::Context::default();
+        let (mut app, log, _status, nf) =
+            start_screen_app_arrival(false, Some(remembered_v2()));
+        let release = click_text_release(&ctx, size, "Film Ripresa", |ctx| app.draw_frame(ctx));
+        assert_start_screen_painted(&release, "Film Ripresa");
+        assert!(!app.show_versions_modal);
+        assert!(is_waiting_for(&app, "m2"));
+        for _ in 0..3 {
+            let out = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
+            assert_start_screen_painted(&out, "Film Ripresa");
+            assert!(!app.show_versions_modal);
+        }
+        assert!(!mock_player_opened(&log));
+
+        // The list arrives: the remembered version opens, the start screen stays
+        // while the player reports Playing with no frame.
+        deliver_streams(&mut app, &ctx, "m2", Ok(make_versions(3)));
+        assert!(mock_player_opened(&log));
+        assert_eq!(app.active_stream_idx, Some(1));
+        assert_eq!(app.view, View::Player);
+        let out = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
+        assert_start_screen_painted(&out, "Film Ripresa");
+        assert!(is_opened_for(&app, "m2"));
+        assert_eq!(app.player.status().state, PlaybackState::Playing);
+
+        // The first video frame ends it.
+        *nf.lock().unwrap() = Some(VideoFrame {
+            width: 2,
+            height: 2,
+            rgba: vec![255u8; 16],
+        });
+        let _ = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
+        assert!(app.start_screen.is_none());
+    }
+
+    #[test]
+    fn test_start_screen_ends_when_player_reports_frame_shown() {
+        let size = Vec2::new(1000.0, 1400.0);
+        let ctx = egui::Context::default();
+        let (mut app, log, _status, _nf) =
+            start_screen_app_arrival(false, Some(remembered_v2()));
+        click_text(&ctx, size, "Film Ripresa", |ctx| app.draw_frame(ctx));
+        deliver_streams(&mut app, &ctx, "m2", Ok(make_versions(3)));
+        let out = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
+        assert_start_screen_painted(&out, "Film Ripresa");
+        assert!(is_opened_for(&app, "m2"));
+        *log.frame_shown.lock().unwrap() = true;
+        let _ = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
+        assert!(app.start_screen.is_none());
+    }
+
+    #[test]
+    fn test_start_screen_from_cached_list_from_the_click_frame() {
+        let size = Vec2::new(1000.0, 1400.0);
+        let ctx = egui::Context::default();
+        let (mut app, log, _status, _nf) =
+            start_screen_app_cached(false, Some(remembered_v2()));
+        let release = click_text_release(&ctx, size, "Film Ripresa", |ctx| app.draw_frame(ctx));
+        assert_start_screen_painted(&release, "Film Ripresa");
+        assert!(!app.show_versions_modal);
+        assert!(is_opened_for(&app, "m2"));
+        assert_eq!(app.view, View::Player);
+        assert!(mock_player_opened(&log));
+        assert_eq!(app.active_stream_idx, Some(1));
+        for _ in 0..3 {
+            let out = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
+            assert_start_screen_painted(&out, "Film Ripresa");
+            assert!(!app.show_versions_modal);
+            assert!(is_opened_for(&app, "m2"));
+        }
+    }
+
+    #[test]
+    fn test_cancel_after_open_keeps_resume_point() {
+        let size = Vec2::new(1000.0, 1400.0);
+        for cancel_with_esc in [false, true] {
+            let ctx = egui::Context::default();
+            let (mut app, log, status, _nf) =
+                start_screen_app_cached(false, Some(remembered_v2()));
+            app.resume_positions.insert("m2".into(), 1200.0);
+            status.lock().unwrap().duration_secs = 3600.0;
+            click_text(&ctx, size, "Film Ripresa", |ctx| app.draw_frame(ctx));
+            assert!(is_opened_for(&app, "m2"));
+            assert_eq!(app.pending_start_secs, Some(1200.0));
+
+            // The resume seek is sent and pending_start_secs cleared.
+            let _ = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
+            assert_eq!(*log.seeks.lock().unwrap(), vec![1200.0]);
+            assert!(app.pending_start_secs.is_none());
+            assert!(is_opened_for(&app, "m2"));
+
+            // The player still reports the old position.
+            status.lock().unwrap().position_secs = 5.0;
+            let _ = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
+            assert!(is_opened_for(&app, "m2"));
+
+            if cancel_with_esc {
+                let _ = run_frame(&ctx, size, vec![key_event(egui::Key::Escape)], |ctx| {
+                    app.draw_frame(ctx)
+                });
+            } else {
+                click_text(&ctx, size, "Annulla", |ctx| app.draw_frame(ctx));
+            }
+            assert!(app.start_screen.is_none(), "esc={cancel_with_esc}");
+            assert_eq!(app.view, View::Browse);
+            assert!(
+                log.call_order.lock().unwrap().iter().any(|c| *c == "stop"),
+                "player was not stopped"
+            );
+            assert_eq!(app.resume_positions.get("m2"), Some(&1200.0));
+        }
+    }
+
+    #[test]
+    fn test_start_screen_gone_on_no_startable_version() {
+        let size = Vec2::new(1000.0, 1400.0);
+        let ctx = egui::Context::default();
+        let gone = LastVersion {
+            version_id: Some("missing".into()),
+            release: Some("missing".into()),
+        };
+
+        // Remembered version gone, arriving list.
+        {
+            let (mut app, log, _status, _nf) =
+                start_screen_app_arrival(false, Some(gone.clone()));
+            click_text(&ctx, size, "Film Ripresa", |ctx| app.draw_frame(ctx));
+            assert!(is_waiting_for(&app, "m2"));
+            deliver_streams(&mut app, &ctx, "m2", Ok(make_versions(3)));
+            assert!(app.start_screen.is_none());
+            assert!(app.show_versions_modal);
+            assert!(app.active_stream_idx.is_none());
+            assert!(!mock_player_opened(&log));
+            assert_eq!(app.view, View::Browse);
+            assert_eq!(app.nav, NavFilter::Home);
+            let out = run_settled_frame(&ctx, size, |ctx| app.draw_frame(ctx));
+            assert!(painted_texts(&out).iter().any(|t| t == "Aggiorna"));
+        }
+
+        // Remembered version gone, cached list.
+        {
+            let (mut app, log, _status, _nf) =
+                start_screen_app_cached(false, Some(gone));
+            click_text(&ctx, size, "Film Ripresa", |ctx| app.draw_frame(ctx));
+            assert!(app.start_screen.is_none());
+            assert!(app.show_versions_modal);
+            assert!(app.active_stream_idx.is_none());
+            assert!(!mock_player_opened(&log));
+            assert_eq!(app.view, View::Browse);
+            let out = run_settled_frame(&ctx, size, |ctx| app.draw_frame(ctx));
+            assert!(painted_texts(&out).iter().any(|t| t == "Aggiorna"));
+        }
+
+        // Empty list.
+        {
+            let (mut app, log, _status, _nf) = start_screen_app_arrival(false, None);
+            click_text(&ctx, size, "Film Ripresa", |ctx| app.draw_frame(ctx));
+            assert!(is_waiting_for(&app, "m2"));
+            deliver_streams(&mut app, &ctx, "m2", Ok(Vec::new()));
+            assert!(app.start_screen.is_none());
+            assert!(app.show_versions_modal);
+            assert!(app.streams.is_empty());
+            assert!(app.active_stream_idx.is_none());
+            assert!(!mock_player_opened(&log));
+            let out = run_settled_frame(&ctx, size, |ctx| app.draw_frame(ctx));
+            assert!(painted_texts(&out)
+                .iter()
+                .any(|t| t == "Nessuna versione trovata."));
+        }
+
+        // List error.
+        {
+            let (mut app, log, _status, _nf) = start_screen_app_arrival(false, None);
+            click_text(&ctx, size, "Film Ripresa", |ctx| app.draw_frame(ctx));
+            assert!(is_waiting_for(&app, "m2"));
+            deliver_streams(&mut app, &ctx, "m2", Err("boom".into()));
+            assert!(app.start_screen.is_none());
+            assert!(app.show_versions_modal);
+            assert!(app.active_stream_idx.is_none());
+            assert!(!mock_player_opened(&log));
+            let out = run_settled_frame(&ctx, size, |ctx| app.draw_frame(ctx));
+            let texts = painted_texts(&out);
+            assert!(
+                texts
+                    .iter()
+                    .any(|t| t == "Impossibile caricare le versioni. boom"),
+                "error not painted: {texts:?}"
+            );
+            assert!(texts.iter().any(|t| t == "Aggiorna"));
+        }
+    }
+
+    #[test]
+    fn test_resume_card_without_client_opens_window_with_error() {
+        let size = Vec2::new(1000.0, 1400.0);
+        let ctx = egui::Context::default();
+        let (mut app, log, _status, _nf) = make_resume_card_app_full(false);
+        click_text(&ctx, size, "Film Ripresa", |ctx| app.draw_frame(ctx));
+        assert!(app.start_screen.is_none());
+        assert!(app.show_versions_modal);
+        assert!(!app.streams_loading);
+        assert_eq!(
+            app.streams_error.as_deref(),
+            Some("Impossibile caricare le versioni. Non sei connesso al server.")
+        );
+        assert!(!mock_player_opened(&log));
+        let out = run_settled_frame(&ctx, size, |ctx| app.draw_frame(ctx));
+        let texts = painted_texts(&out);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "Impossibile caricare le versioni. Non sei connesso al server."),
+            "error not painted: {texts:?}"
+        );
+        assert!(texts.iter().any(|t| t == "Aggiorna"));
+    }
+
+    #[test]
+    fn test_reconnect_while_list_loads_clears_start_screen_and_stale_fetch() {
+        let size = Vec2::new(1000.0, 1400.0);
+        let ctx = egui::Context::default();
+        let (mut app, log, _status, _nf) =
+            start_screen_app_arrival(false, Some(remembered_v2()));
+        click_text(&ctx, size, "Film Ripresa", |ctx| app.draw_frame(ctx));
+        assert!(is_waiting_for(&app, "m2"));
+        assert_eq!(app.streams_fetching_id.as_deref(), Some("m2"));
+        let old_gen = app.generation;
+        app.base_url = "http://127.0.0.1:1".into();
+        app.connect(&ctx);
+        assert!(app.start_screen.is_none());
+        assert!(app.streams_fetching_id.is_none());
+
+        app.tx
+            .send(WorkerMsg::StreamsLoaded {
+                gen: old_gen,
+                item_id: "m2".into(),
+                res: Ok(make_versions(3)),
+            })
+            .unwrap();
+        app.process_messages(&ctx);
+        assert!(app.start_screen.is_none());
+        assert!(app.active_stream_idx.is_none());
+        assert!(!mock_player_opened(&log));
+        assert!(!app.show_versions_modal);
+    }
+
+    #[test]
+    fn test_login_error_drops_start_screen_and_late_manifest_keeps_player_view() {
+        let size = Vec2::new(1000.0, 1400.0);
+        let ctx = egui::Context::default();
+
+        // Login error while the list loads: the start screen goes and the late list starts nothing.
+        {
+            let (mut app, log, _status, _nf) =
+                start_screen_app_arrival(false, Some(remembered_v2()));
+            click_text(&ctx, size, "Film Ripresa", |ctx| app.draw_frame(ctx));
+            assert!(is_waiting_for(&app, "m2"));
+            app.tx
+                .send(WorkerMsg::ManifestLoaded {
+                    gen: app.generation,
+                    res: Err("bad credentials".into()),
+                })
+                .unwrap();
+            let _ = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
+            assert!(app.start_screen.is_none());
+
+            deliver_streams(&mut app, &ctx, "m2", Ok(make_versions(3)));
+            assert!(app.start_screen.is_none());
+            assert!(app.active_stream_idx.is_none());
+            assert!(!mock_player_opened(&log));
+            let _ = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
+            assert!(app.start_screen.is_none());
+        }
+
+        // Late ManifestLoaded Ok while the video is open keeps the Player view.
+        {
+            let (mut app, _log, _status, nf) =
+                start_screen_app_cached(false, Some(remembered_v2()));
+            click_text(&ctx, size, "Film Ripresa", |ctx| app.draw_frame(ctx));
+            assert_eq!(app.view, View::Player);
+            *nf.lock().unwrap() = Some(VideoFrame {
+                width: 2,
+                height: 2,
+                rgba: vec![255u8; 16],
+            });
+            let _ = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
+            assert!(app.start_screen.is_none());
+            assert_eq!(app.view, View::Player);
+
+            let manifest = app.manifest.clone().unwrap();
+            app.tx
+                .send(WorkerMsg::ManifestLoaded {
+                    gen: app.generation,
+                    res: Ok(manifest),
+                })
+                .unwrap();
+            app.process_messages(&ctx);
+            assert_eq!(app.view, View::Player);
+        }
+    }
+
+    #[test]
+    fn test_start_screen_blocks_player_shortcuts_in_both_phases() {
+        let size = Vec2::new(1000.0, 1400.0);
+        let ctx = egui::Context::default();
+        let (mut app, log, _status, _nf) =
+            start_screen_app_arrival(false, Some(remembered_v2()));
+        click_text(&ctx, size, "Film Ripresa", |ctx| app.draw_frame(ctx));
+        assert!(is_waiting_for(&app, "m2"));
+        let keys = vec![
+            key_event(egui::Key::Space),
+            key_event(egui::Key::ArrowLeft),
+            key_event(egui::Key::ArrowRight),
+            key_event(egui::Key::F),
+            key_event(egui::Key::M),
+        ];
+        let before = player_key_state(&app, &log);
+        let _ = run_frame(&ctx, size, keys.clone(), |ctx| app.draw_frame(ctx));
+        let after = player_key_state(&app, &log);
+        assert_eq!(before, after);
+        assert!(!app.is_fullscreen);
+        assert!(is_waiting_for(&app, "m2"));
+
+        deliver_streams(&mut app, &ctx, "m2", Ok(make_versions(3)));
+        assert!(is_opened_for(&app, "m2"));
+        let _ = run_frame(&ctx, size, keys.clone(), |ctx| app.draw_frame(ctx));
+        assert!(is_opened_for(&app, "m2"));
+        let before = player_key_state(&app, &log);
+        let _ = run_frame(&ctx, size, keys, |ctx| app.draw_frame(ctx));
+        let after = player_key_state(&app, &log);
+        assert_eq!(before, after);
+        assert!(!app.is_fullscreen);
+        assert!(is_opened_for(&app, "m2"));
+    }
+
+    #[test]
+    fn test_start_screen_asks_gl_callback_every_frame_after_open() {
+        let size = Vec2::new(1000.0, 1400.0);
+        let ctx = egui::Context::default();
+        let (mut app, log, _status, _nf) =
+            start_screen_app_cached(false, Some(remembered_v2()));
+        assert_eq!(*log.gl_paint_calls.lock().unwrap(), 0);
+        let release = click_text_release(&ctx, size, "Film Ripresa", |ctx| app.draw_frame(ctx));
+        assert_start_screen_painted(&release, "Film Ripresa");
+        assert!(is_opened_for(&app, "m2"));
+        assert_eq!(*log.gl_paint_calls.lock().unwrap(), 1);
+        for frame in 1..=3 {
+            let _ = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
+            assert_eq!(
+                *log.gl_paint_calls.lock().unwrap(),
+                1 + frame,
+                "frame {frame}"
+            );
+            assert!(is_opened_for(&app, "m2"));
+        }
+    }
+
+    #[test]
+    fn test_start_screen_gone_when_player_open_fails() {
+        let size = Vec2::new(1000.0, 1400.0);
+        let ctx = egui::Context::default();
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut mp = MockPlayer::new(log.clone(), status, nf);
+        mp.fail_open = true;
+        let mut app = make_test_app(Box::new(mp));
+        add_resume_card_fixture(&mut app);
+        app.last_versions
+            .entry("p1".into())
+            .or_default()
+            .insert("m2".into(), remembered_v2());
+        app.streams_cache.insert("m2".into(), make_versions(3));
+        click_text(&ctx, size, "Film Ripresa", |ctx| app.draw_frame(ctx));
+        let out = run_settled_frame(&ctx, size, |ctx| app.draw_frame(ctx));
+        assert!(app.start_screen.is_none());
+        assert_eq!(app.view, View::Player);
+        let texts = painted_texts(&out);
+        assert!(texts.iter().any(|t| t == "open failed"), "texts: {texts:?}");
+        assert!(
+            texts.iter().any(|t| t == "Scegli un'altra versione"),
+            "texts: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn test_start_screen_picture_prefers_backdrop_then_poster() {
+        let size = Vec2::new(1000.0, 1400.0);
+        let ctx = egui::Context::default();
+        let img = || ColorImage::new([2, 2], Color32::WHITE);
+
+        // Backdrop wins over the poster.
+        {
+            let (mut app, _log, _status, _nf) =
+                start_screen_app_cached(false, Some(remembered_v2()));
+            let bd = ctx.load_texture("bd_m2", img(), TextureOptions::LINEAR);
+            let poster = ctx.load_texture("poster_m2", img(), TextureOptions::LINEAR);
+            app.backdrop_textures.insert("m2".into(), bd.clone());
+            app.posters.arrived("m2".into(), poster.clone());
+            click_text(&ctx, size, "Film Ripresa", |ctx| app.draw_frame(ctx));
+            let out = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
+            let ids = painted_texture_ids(&out);
+            assert!(ids.contains(&bd.id()), "backdrop not painted: {ids:?}");
+            assert!(!ids.contains(&poster.id()), "poster painted over backdrop: {ids:?}");
+            assert_start_screen_painted(&out, "Film Ripresa");
+        }
+
+        // Poster alone.
+        {
+            let (mut app, _log, _status, _nf) =
+                start_screen_app_cached(false, Some(remembered_v2()));
+            let poster = ctx.load_texture("poster_m2_only", img(), TextureOptions::LINEAR);
+            app.posters.arrived("m2".into(), poster.clone());
+            click_text(&ctx, size, "Film Ripresa", |ctx| app.draw_frame(ctx));
+            let out = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
+            let ids = painted_texture_ids(&out);
+            assert!(ids.contains(&poster.id()), "poster not painted: {ids:?}");
+            assert_start_screen_painted(&out, "Film Ripresa");
+        }
+
+        // No picture at all.
+        {
+            let (mut app, _log, _status, _nf) =
+                start_screen_app_cached(false, Some(remembered_v2()));
+            click_text(&ctx, size, "Film Ripresa", |ctx| app.draw_frame(ctx));
+            let out = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
+            assert_start_screen_painted(&out, "Film Ripresa");
+        }
+    }
+
+    #[test]
+    fn test_start_screen_fits_900x560_with_long_title() {
+        let click_size = Vec2::new(1000.0, 1400.0);
+        let screen_size = Vec2::new(900.0, 560.0);
+        let screen = Rect::from_min_size(Pos2::ZERO, screen_size);
+        let ctx = egui::Context::default();
+        let (mut app, _log, _status, _nf) =
+            start_screen_app_cached(false, Some(remembered_v2()));
+        let long_title = "Titolo molto lungo per il test ".repeat(10);
+        app.items_by_id.get_mut("m2").unwrap().name = long_title.clone();
+        app.resume_items[0].name = long_title.clone();
+        let card_text = format!("{}...", long_title.chars().take(40).collect::<String>());
+        click_text(&ctx, click_size, &card_text, |ctx| app.draw_frame(ctx));
+        assert!(is_opened_for(&app, "m2"));
+
+        let out = run_settled_frame(&ctx, screen_size, |ctx| app.draw_frame(ctx));
+        let (rects, texts) = collect_output(&out);
+        let title = texts
+            .iter()
+            .find(|t| t.text == long_title)
+            .expect("long title not painted");
+        assert!(title.rows <= 3, "title rows: {}", title.rows);
+        assert!(
+            screen.contains_rect(title.rect),
+            "title outside screen: {:?}",
+            title.rect
+        );
+        let label = texts
+            .iter()
+            .find(|t| t.text == "Avvio del video...")
+            .expect("start label not painted");
+        assert!(
+            screen.contains_rect(label.rect),
+            "label outside screen: {:?}",
+            label.rect
+        );
+        let annulla = texts
+            .iter()
+            .find(|t| t.text == "Annulla")
+            .expect("Annulla not painted");
+        assert!(
+            screen.contains_rect(annulla.rect),
+            "Annulla outside screen: {:?}",
+            annulla.rect
+        );
+        let button = rects
+            .iter()
+            .find(|r| r.fill == Color32::WHITE && r.rect.contains(annulla.rect.center()))
+            .expect("Annulla button background not painted");
+        assert!(
+            screen.contains_rect(button.rect),
+            "button outside screen: {:?}",
+            button.rect
+        );
+        assert!(button.rect.width() >= 199.0 && button.rect.height() >= 37.0);
     }
 
     #[test]
