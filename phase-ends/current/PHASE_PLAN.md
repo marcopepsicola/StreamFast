@@ -101,7 +101,7 @@ Nuovi (nomi indicativi):
   note: usa la regola già provata in T4, cambia solo da dove arriva il clic: adatta a DeepSeek.
   Distinguere la scheda dal film in evidenza dove si assegna `play_item` (`:2967` e `:2926`). `resume_start_item_id` si azzera a ogni `load_streams`; all'arrivo dell'elenco il video parte solo se la finestra è ancora aperta su quel titolo.
   Un test ripete il milestone: scelta, salvataggio in una cartella temporanea, app nuova che rilegge la memoria, clic dalla scheda, stessa versione. Aggiornare in HOW_WE_WORK.md i numeri dei test (oggi 50 in tutto, 24 con `--lib`) con quelli contati.
-- T6 | next | title: Pulizia della fase: spostare ciò che serve ancora fuori da .run/1.2/ | coder: none | deps: T5 | done-when: ciò che serve ancora al progetto da .run/1.2/ è al suo posto nel repo e un'ultima esecuzione di `cargo test` è verde
+- T6 | done | title: Pulizia della fase: spostare ciò che serve ancora fuori da .run/1.2/ | coder: none | deps: T5 | done-when: ciò che serve ancora al progetto da .run/1.2/ è al suo posto nel repo e un'ultima esecuzione di `cargo test` è verde
   Nessuna ricerca copre questo task: è il controllo di chiusura. Non cancellare `target/`.
 
 ## Risks
@@ -119,3 +119,4 @@ Nuovi (nomi indicativi):
 - 2026-12-29 router: T3 next -> done
 - 2026-12-29 router: T4 next -> done
 - 2026-12-29 router: T5 next -> done
+- 2026-12-29 router: T6 next -> done
