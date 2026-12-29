@@ -33,17 +33,16 @@ PY = C:/Users/97pap/AppData/Local/Programs/Python/Python315/python.exe
 | commit_task | `bash tools/commit_task.sh` | the only commit path; explicit paths, no trailers, never pushes |
 | run | `bash tools/run.sh` | any command that may print >40 lines |
 | curate | `PY tools/curate.py` | `memory --route\|--reindex`, `rules --reseed\|--demote`, `cookbook --demote`, `claude-md\|card --refresh`, `living-docs --entry`, `how-we-work --retire`; `--dry-run` first |
-| <!-- TODO PROJECT_TOOL: no source found --> | `<!-- TODO PROJECT_TOOL_COMMAND: no source found -->` | <!-- TODO PROJECT_TOOL_PURPOSE: no source found --> |
 
 ## Skills <!-- roles: expert planner -->
 <!-- one line per captured workflow; the SKILL.md is the canonical text -->
-- <!-- TODO SKILL_NAME: no source found --> — <what it automates, when to invoke it>
+- none yet
 
 ## Paths <!-- roles: claude expert coder planner review auditor curator -->
-- Oracles (the ground truth X3 names): <!-- TODO ORACLES: no source found -->
-- Data: <!-- TODO DATA_PATHS: no source found -->
-- Generated (never hand-edited, H1): <!-- TODO GENERATED_PATHS: no source found -->
-- Hand-edited: <!-- TODO HAND_EDITED_PATHS: no source found -->
+- Oracles (the ground truth X3 names): the real libmpv for the player. Not oracles: `src/fixtures.rs` and `src/mock_server.rs`, invented data with no stated origin; a test green on them proves nothing about a real AIOStreams server
+- Data (Windows): `%APPDATA%\StreamFast\config.json` (holds the instance password in plaintext: never print it), `%LOCALAPPDATA%\StreamFast\` (`cache\`, libmpv DLLs, `mpv.log`); other OSes: `src/config.rs`, `src/cache.rs`
+- Generated (never hand-edited, H1): `target/`, `Cargo.lock` (cargo writes it), `assets/libmpv-2.dll` (CI downloads it; absent here)
+- Hand-edited: `src/`, `tests/`, `build.rs`, `Cargo.toml`, `assets/` (icons, fonts), `README.md`, `.github/workflows/build.yml`
 - Scratch: all of a phase's work in `.run/` goes under `.run/<phase>/` (gitignored; never the system temp), nowhere
   else in `.run/`. It is a temp folder only, never a home for long-term content: what the project needs lives in its
   proper place in the repo, and nothing tracked points into `.run/`. A tool or coder deletes the copies it made
@@ -54,21 +53,27 @@ PY = C:/Users/97pap/AppData/Local/Programs/Python/Python315/python.exe
   a message naming the command that rebuilds it; it never skips a check quietly.
 
 ## Build / run / test <!-- roles: claude expert coder planner review auditor curator -->
+- `cargo` below = `"$HOME/.cargo/bin/cargo.exe"` in Git Bash: it is not on PATH. Commands tried here on 2026-12-29 unless marked
 - Build: `cargo build`
-- Run: `<!-- TODO RUN_COMMAND: no source found -->`
-- Test / the gate: `cargo test` — green means <!-- TODO GREEN_MEANS: no source found -->
-- Modes: <!-- TODO TEST_MODES: no source found -->
+- Run: `cargo run -- --mock-demo` (window with a fake local server); `cargo run` (real server and account: only the developer; not tried here)
+- Test / the gate: `cargo test` — green means exit 0 on Windows with 50 tests passed, the 8 player tests included (they fail if libmpv or ffmpeg is missing). It does not cover the real server, the updater's download and replace, or the look of the UI
+- Modes: `cargo test --lib` = the 24 unit tests, all that CI runs on Linux and macOS; `cargo run -- --smoke-test` opens a real window, plays a mock stream, exits 0 or 1 within seconds (CI: macOS only). Windows CI has no ffmpeg: `STREAMFAST_ALLOW_MISSING_FFMPEG=1` there lets 6 player tests skip; never set it here
+- Every app start, `--mock-demo` and `--smoke-test` included, deletes from `%LOCALAPPDATA%\StreamFast` the versioned libmpv DLLs of other versions and `streamfast-prev.old`. Agents start it with `LOCALAPPDATA` and `APPDATA` set to a scratch folder and the real `StreamFast` folder added to PATH (for libmpv)
 Long gates go through `tools/run.sh` with a raised timeout, never a poll loop.
 
 ## Conventions & house style <!-- roles: claude expert coder planner review auditor curator -->
-- <!-- TODO PROJECT_CONVENTION: no source found -->
+- UI and error texts in Italian, code comments in English
+- Errors: `Result<T, String>` with `map_err(|e| format!(...))`; `Option` for what may be absent; `let _ =` for best-effort I/O
+- Slow work: `thread::spawn`, then `tx.send(WorkerMsg::...)` and `ctx.request_repaint()`; never block the UI thread
+- Per-OS code behind `#[cfg(target_os = ...)]`; players implement the `MediaPlayer` trait (`src/player/mod.rs`)
+- Tests: names state the behaviour, most as `test_<behaviour>`; unit tests inline in `mod tests`, integration tests in `tests/`; files only in temp folders
 <!-- project-specific only; the general house style is in the project-architect skill -->
 
 ## Environment <!-- roles: claude expert coder planner review auditor curator -->
 - OS / shells: Windows / bash, powershell
 - Python: C:/Users/97pap/AppData/Local/Programs/Python/Python315/python.exe (3.15.3)
-- Pins: <!-- TODO PINS_SUMMARY: no source found --> — detail in `docs/ops/INDEX.md`
-- Harness gotchas that bite here: <!-- TODO HARNESS_GOTCHAS: no source found -->
+- Pins: crates by `Cargo.lock`; app version in `Cargo.toml`, copied by hand twice in `.github/workflows/build.yml` (macOS bundle). Not pinned: Rust (no toolchain file; 1.100.0 msvc here, stable in CI) and CI's libmpv (latest zhongfly/mpv-winbuild release)
+- Harness gotchas that bite here: cargo hides the output of passing tests: add `-- --nocapture` to see it
 
 ## External coders <!-- roles: claude expert planner -->
 Always opencode-go/deepseek writes plan tasks' code (`coder:` never in-house); never fall back to the Claude coder.
