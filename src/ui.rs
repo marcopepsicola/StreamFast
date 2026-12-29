@@ -250,6 +250,8 @@ pub struct StreamFastApp {
     selected_season_id: Option<String>,
     episodes: Vec<Episode>,
     episodes_loading: bool,
+    // Why the seasons or the selected season's episodes are missing.
+    episodes_error: Option<String>,
     expanded_seasons: HashSet<String>,
     episode_textures: HashMap<String, TextureHandle>,
     episode_thumbs_requested: HashSet<String>,
@@ -266,6 +268,8 @@ pub struct StreamFastApp {
     // The versions list was just opened and has not been positioned on the remembered row yet.
     versions_scroll_pending: bool,
     streams_loading: bool,
+    // Why the list of versions for versions_item_id is missing.
+    streams_error: Option<String>,
     streams_cache: HashMap<String, Vec<StreamVersion>>,
     last_versions: cache::LastVersions,
     streams_fetching_id: Option<String>,
@@ -482,6 +486,7 @@ impl StreamFastApp {
             selected_season_id: None,
             episodes: Vec::new(),
             episodes_loading: false,
+            episodes_error: None,
             expanded_seasons: HashSet::new(),
             episode_textures: HashMap::new(),
             episode_thumbs_requested: HashSet::new(),
@@ -493,6 +498,7 @@ impl StreamFastApp {
             versions_media_type: String::new(),
             versions_scroll_pending: true,
             streams_loading: false,
+            streams_error: None,
             streams_cache: HashMap::new(),
             last_versions: if mode == AppMode::Normal {
                 cache::load_last_versions()
@@ -719,6 +725,7 @@ impl StreamFastApp {
         self.selected_item_id = None;
         self.streams.clear();
         self.versions_item_id = None;
+        self.streams_error = None;
         self.show_detail_modal = false;
         self.show_versions_modal = false;
 
@@ -866,6 +873,7 @@ impl StreamFastApp {
         self.selected_season_id = None;
         self.episodes.clear();
         self.episodes_loading = false;
+        self.episodes_error = None;
         self.episode_textures.clear();
         self.episode_thumbs_requested.clear();
         self.selected_episode_id = None;
@@ -878,6 +886,7 @@ impl StreamFastApp {
         self.show_versions_modal = false;
         self.pending_auto_play_item_id = None;
         self.streams.clear();
+        self.streams_error = None;
         self.versions_item_id = None;
         self.active_stream_idx = None;
         self.clear_series_state();
@@ -950,6 +959,8 @@ impl StreamFastApp {
     }
 
     fn load_episodes(&mut self, series_id: &str, season: Season, ctx: &egui::Context) {
+        self.episodes_error = None;
+        self.streams_error = None;
         self.selected_season_id = Some(season.id.clone());
         let cache_key = format!("{series_id}:{}", season.id);
         if let Some(cached) = self.episodes_cache.get(&cache_key).cloned() {
@@ -1125,6 +1136,7 @@ impl StreamFastApp {
         from_resume: bool,
         ctx: &egui::Context,
     ) {
+        self.streams_error = None;
         self.resume_start_item_id = None;
         self.versions_modal_title = label.to_string();
         self.versions_modal_year = year.to_string();
@@ -1482,6 +1494,7 @@ impl StreamFastApp {
                 } if gen == self.generation && self.seasons_series_id.as_deref() == Some(&series_id) => {
                     match res {
                         Ok(seasons) => {
+                            self.episodes_error = None;
                             self.seasons_cache.insert(series_id.clone(), seasons.clone());
                             self.seasons = seasons;
                             self.selected_season_idx = 0;
@@ -1493,14 +1506,21 @@ impl StreamFastApp {
                                     self.load_episode_thumbs(&cached, ctx);
                                     self.episodes = cached;
                                     self.episodes_loading = false;
+                                } else {
+                                    // The worker is fetching them; an earlier failed answer may have set this to false.
+                                    self.episodes_loading = true;
                                 }
                             } else {
                                 self.episodes_loading = false;
                             }
                         }
                         Err(e) => {
-                            self.episodes_loading = false;
-                            self.status_text = format!("Errore stagioni: {e}");
+                            if !self.seasons_cache.contains_key(&series_id) {
+                                // Another request already brought the seasons; keep them.
+                                self.episodes_loading = false;
+                                self.episodes_error =
+                                    Some(format!("Impossibile caricare le stagioni. {e}"));
+                            }
                         }
                     }
                 }
@@ -1519,13 +1539,18 @@ impl StreamFastApp {
                             let cache_key = format!("{series_id}:{season_id}");
                             self.episodes_cache.insert(cache_key, eps.clone());
                             if is_current_season {
+                                self.episodes_error = None;
                                 self.load_episode_thumbs(&eps, ctx);
                                 self.episodes = eps;
                             }
                         }
                         Err(e) => {
-                            if is_current_season {
-                                self.status_text = format!("Errore episodi: {e}");
+                            let cache_key = format!("{series_id}:{season_id}");
+                            if is_current_season && !self.episodes_cache.contains_key(&cache_key) {
+                                // These episodes belong to the previous season; do not show them under the new one.
+                                self.episodes.clear();
+                                self.episodes_error =
+                                    Some(format!("Impossibile caricare gli episodi. {e}"));
                             }
                         }
                     }
@@ -1563,6 +1588,9 @@ impl StreamFastApp {
                     }
                     match res {
                         Ok(streams) => {
+                            if is_selected || is_auto_play {
+                                self.streams_error = None;
+                            }
                             self.streams_cache.insert(item_id.clone(), streams.clone());
                             if is_resume_start {
                                 self.status_text = format!("{} versioni", streams.len());
@@ -1614,10 +1642,14 @@ impl StreamFastApp {
                         Err(e) => {
                             if is_auto_play {
                                 self.pending_auto_play_item_id = None;
+                                self.versions_item_id = Some(item_id.clone());
                                 self.show_versions_modal = true;
                             }
+                            if self.versions_item_id.as_deref() == Some(&item_id) {
+                                self.streams_error =
+                                    Some(format!("Impossibile caricare le versioni. {e}"));
+                            }
                             if is_selected || is_auto_play {
-                                self.error_text = Some(format!("Errore versioni ({item_id}): {e}"));
                                 self.fail_smoke(format!("Streams error: {e}"), ctx);
                             }
                         }
@@ -3632,6 +3664,12 @@ impl StreamFastApp {
                                                             .color(TEXT_MUTED),
                                                     );
                                                 });
+                                            } else if let Some(ref err) = self.episodes_error {
+                                                ui.label(
+                                                    RichText::new(err).color(Color32::from_rgb(
+                                                        255, 120, 120,
+                                                    )),
+                                                );
                                             } else if self.episodes.is_empty() {
                                                 ui.label(
                                                     RichText::new("Nessun episodio disponibile.")
@@ -4209,9 +4247,17 @@ impl StreamFastApp {
                         } else if self.streams.is_empty() {
                             ui.vertical_centered(|ui| {
                                 ui.add_space(60.0);
-                                ui.label(
-                                    RichText::new("Nessuna versione trovata.").color(TEXT_MUTED),
-                                );
+                                if let Some(ref err) = self.streams_error {
+                                    ui.label(
+                                        RichText::new(err)
+                                            .color(Color32::from_rgb(255, 120, 120)),
+                                    );
+                                } else {
+                                    ui.label(
+                                        RichText::new("Nessuna versione trovata.")
+                                            .color(TEXT_MUTED),
+                                    );
+                                }
                                 ui.add_space(60.0);
                             });
                         } else {
@@ -6651,6 +6697,7 @@ mod tests {
             selected_season_id: None,
             episodes: Vec::new(),
             episodes_loading: false,
+            episodes_error: None,
             expanded_seasons: HashSet::new(),
             episode_textures: HashMap::new(),
             episode_thumbs_requested: HashSet::new(),
@@ -6662,6 +6709,7 @@ mod tests {
             versions_media_type: String::new(),
             versions_scroll_pending: true,
             streams_loading: false,
+            streams_error: None,
             streams_cache: HashMap::new(),
             last_versions: cache::LastVersions::new(),
             streams_fetching_id: None,
@@ -9254,5 +9302,354 @@ mod tests {
         assert_eq!(app.streams.len(), 3);
         assert!(!app.streams_loading);
         assert!(!app.show_versions_modal);
+    }
+
+    fn make_series_app() -> StreamFastApp {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        app.items_by_id.insert(
+            "s1".into(),
+            make_resume_card_item("s1", "series", "Serie Prova"),
+        );
+        let ctx = egui::Context::default();
+        app.open_detail("s1".into(), &ctx);
+        app
+    }
+
+    fn send_seasons(
+        app: &mut StreamFastApp,
+        ctx: &egui::Context,
+        series_id: &str,
+        res: Result<Vec<Season>, String>,
+    ) {
+        app.tx
+            .send(WorkerMsg::SeasonsLoaded {
+                gen: app.generation,
+                series_id: series_id.to_string(),
+                res,
+            })
+            .unwrap();
+        app.process_messages(ctx);
+    }
+
+    fn send_episodes(
+        app: &mut StreamFastApp,
+        ctx: &egui::Context,
+        series_id: &str,
+        season_id: &str,
+        res: Result<Vec<Episode>, String>,
+    ) {
+        app.tx
+            .send(WorkerMsg::EpisodesLoaded {
+                gen: app.generation,
+                series_id: series_id.to_string(),
+                season_id: season_id.to_string(),
+                res,
+            })
+            .unwrap();
+        app.process_messages(ctx);
+    }
+
+    fn detail_modal_texts(app: &mut StreamFastApp, ctx: &egui::Context) -> Vec<String> {
+        let out = run_settled_frame(ctx, Vec2::new(1000.0, 900.0), |ctx| {
+            app.render_detail_modal(ctx)
+        });
+        let (_, texts) = collect_output(&out);
+        texts.into_iter().map(|t| t.text).collect()
+    }
+
+    fn versions_modal_texts(app: &mut StreamFastApp, ctx: &egui::Context) -> Vec<String> {
+        let out = run_settled_frame(ctx, Vec2::new(1000.0, 900.0), |ctx| {
+            app.render_versions_modal(ctx)
+        });
+        let (_, texts) = collect_output(&out);
+        texts.into_iter().map(|t| t.text).collect()
+    }
+
+    fn test_season(id: &str, number: u32) -> Season {
+        Season {
+            id: id.into(),
+            number,
+            name: format!("Stagione {number}"),
+        }
+    }
+
+    fn test_episode(id: &str, season_number: u32, episode_number: u32, name: &str) -> Episode {
+        Episode {
+            id: id.into(),
+            season_number,
+            episode_number,
+            name: name.into(),
+            description: None,
+            runtime_minutes: None,
+            image_url: None,
+            premiere_date: None,
+        }
+    }
+
+    fn make_movie_versions_app(auto_play: bool) -> (StreamFastApp, egui::Context) {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        app.active_profile_id = Some("p1".into());
+        app.auto_play_first_stream = auto_play;
+        app.client = Some(Arc::new(AioStreamsClient::new(app.current_config())));
+        let ctx = egui::Context::default();
+        app.streams_fetching_id = Some("m1".into());
+        app.load_streams("movie", "m1", "Film", "2024", &ctx);
+        (app, ctx)
+    }
+
+    #[test]
+    fn test_failed_seasons_show_the_error_until_a_retry_succeeds() {
+        let mut app = make_series_app();
+        let ctx = egui::Context::default();
+        send_seasons(
+            &mut app,
+            &ctx,
+            "s1",
+            Err("Il server non risponde.".into()),
+        );
+        let texts = detail_modal_texts(&mut app, &ctx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "Impossibile caricare le stagioni. Il server non risponde."),
+            "error not painted: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t.contains("Nessun episodio disponibile.")),
+            "empty text painted with error: {texts:?}"
+        );
+
+        app.open_detail("s1".into(), &ctx);
+        let texts = detail_modal_texts(&mut app, &ctx);
+        assert!(
+            !texts.iter().any(|t| t.contains("Impossibile")),
+            "error kept after retry: {texts:?}"
+        );
+
+        send_seasons(&mut app, &ctx, "s1", Ok(vec![test_season("sea1", 1)]));
+        send_episodes(
+            &mut app,
+            &ctx,
+            "s1",
+            "sea1",
+            Ok(vec![test_episode("ep1", 1, 1, "Episodio Uno")]),
+        );
+        let texts = detail_modal_texts(&mut app, &ctx);
+        assert!(
+            texts.iter().any(|t| t == "Episodio Uno"),
+            "episode not painted: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t.contains("Impossibile")),
+            "error painted after success: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn test_empty_seasons_still_show_the_empty_text() {
+        let mut app = make_series_app();
+        let ctx = egui::Context::default();
+        send_seasons(&mut app, &ctx, "s1", Ok(vec![]));
+        let texts = detail_modal_texts(&mut app, &ctx);
+        assert!(
+            texts.iter().any(|t| t == "Nessun episodio disponibile."),
+            "empty text not painted: {texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t.contains("Impossibile")));
+    }
+
+    #[test]
+    fn test_failed_episodes_show_the_error_and_remove_the_previous_season() {
+        let mut app = make_series_app();
+        let ctx = egui::Context::default();
+        let sea1 = test_season("sea1", 1);
+        let sea2 = test_season("sea2", 2);
+        send_seasons(&mut app, &ctx, "s1", Ok(vec![sea1, sea2.clone()]));
+        send_episodes(
+            &mut app,
+            &ctx,
+            "s1",
+            "sea1",
+            Ok(vec![test_episode("ep_s1", 1, 1, "Episodio Stagione 1")]),
+        );
+        let texts = detail_modal_texts(&mut app, &ctx);
+        assert!(texts.iter().any(|t| t == "Episodio Stagione 1"));
+
+        send_episodes(
+            &mut app,
+            &ctx,
+            "s1",
+            "sea2",
+            Err("Il server non risponde.".into()),
+        );
+        let texts = detail_modal_texts(&mut app, &ctx);
+        assert!(!texts.iter().any(|t| t.contains("Impossibile")));
+        assert!(texts.iter().any(|t| t == "Episodio Stagione 1"));
+
+        app.selected_season_idx = 1;
+        app.load_episodes("s1", sea2.clone(), &ctx);
+        send_episodes(
+            &mut app,
+            &ctx,
+            "s1",
+            "sea2",
+            Err("Il server non risponde.".into()),
+        );
+        let texts = detail_modal_texts(&mut app, &ctx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "Impossibile caricare gli episodi. Il server non risponde."),
+            "error not painted: {texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t == "Episodio Stagione 1"));
+
+        app.load_episodes("s1", sea2, &ctx);
+        let texts = detail_modal_texts(&mut app, &ctx);
+        assert!(!texts.iter().any(|t| t.contains("Impossibile")));
+        send_episodes(
+            &mut app,
+            &ctx,
+            "s1",
+            "sea2",
+            Ok(vec![test_episode("ep_s2", 2, 1, "Episodio Stagione 2")]),
+        );
+        let texts = detail_modal_texts(&mut app, &ctx);
+        assert!(
+            texts.iter().any(|t| t == "Episodio Stagione 2"),
+            "episode not painted: {texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t.contains("Impossibile")));
+    }
+
+    #[test]
+    fn test_empty_episodes_still_show_the_empty_text() {
+        let mut app = make_series_app();
+        let ctx = egui::Context::default();
+        send_seasons(&mut app, &ctx, "s1", Ok(vec![test_season("sea1", 1)]));
+        send_episodes(&mut app, &ctx, "s1", "sea1", Ok(vec![]));
+        let texts = detail_modal_texts(&mut app, &ctx);
+        assert!(
+            texts.iter().any(|t| t == "Nessun episodio disponibile."),
+            "empty text not painted: {texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t.contains("Impossibile")));
+    }
+
+    #[test]
+    fn test_late_failure_does_not_remove_arrived_episodes() {
+        let mut app = make_series_app();
+        let ctx = egui::Context::default();
+        send_seasons(&mut app, &ctx, "s1", Ok(vec![test_season("sea1", 1)]));
+        send_episodes(
+            &mut app,
+            &ctx,
+            "s1",
+            "sea1",
+            Ok(vec![test_episode("ep1", 1, 1, "Episodio Uno")]),
+        );
+        send_episodes(
+            &mut app,
+            &ctx,
+            "s1",
+            "sea1",
+            Err("Il server non risponde.".into()),
+        );
+        send_seasons(
+            &mut app,
+            &ctx,
+            "s1",
+            Err("Il server non risponde.".into()),
+        );
+        let texts = detail_modal_texts(&mut app, &ctx);
+        assert!(
+            texts.iter().any(|t| t == "Episodio Uno"),
+            "episode removed by late failure: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t.contains("Impossibile")),
+            "error painted by late failure: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn test_failed_versions_show_the_error_until_a_retry_succeeds() {
+        let (mut app, ctx) = make_movie_versions_app(false);
+        deliver_streams(
+            &mut app,
+            &ctx,
+            "m1",
+            Err("Il server non risponde.".into()),
+        );
+        let texts = versions_modal_texts(&mut app, &ctx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "Impossibile caricare le versioni. Il server non risponde."),
+            "error not painted: {texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t.contains("Nessuna versione trovata.")));
+        assert!(!texts.iter().any(|t| t.contains("m1")));
+        assert!(app.error_text.is_none());
+
+        app.streams_fetching_id = Some("m1".into());
+        app.refresh_versions(&ctx);
+        let texts = versions_modal_texts(&mut app, &ctx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("Ricerca stream su AIOStreams...")),
+            "spinner not painted: {texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t.contains("Impossibile")));
+
+        deliver_streams(&mut app, &ctx, "m1", Ok(make_versions(2)));
+        let texts = versions_modal_texts(&mut app, &ctx);
+        assert!(!texts.iter().any(|t| t.contains("Impossibile")));
+        assert!(
+            texts.iter().any(|t| t.contains("Versione 1")),
+            "version not painted: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn test_failed_versions_with_auto_play_open_the_list_with_the_error() {
+        let (mut app, ctx) = make_movie_versions_app(true);
+        deliver_streams(
+            &mut app,
+            &ctx,
+            "m1",
+            Err("Il server non risponde.".into()),
+        );
+        assert!(app.show_versions_modal);
+        assert_eq!(app.versions_item_id.as_deref(), Some("m1"));
+        let texts = versions_modal_texts(&mut app, &ctx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "Impossibile caricare le versioni. Il server non risponde."),
+            "error not painted: {texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t.contains("Nessuna versione trovata.")));
+    }
+
+    #[test]
+    fn test_empty_versions_still_show_the_empty_text() {
+        let (mut app, ctx) = make_movie_versions_app(false);
+        deliver_streams(&mut app, &ctx, "m1", Ok(vec![]));
+        let texts = versions_modal_texts(&mut app, &ctx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "Nessuna versione trovata."),
+            "empty text not painted: {texts:?}"
+        );
+        assert!(!texts.iter().any(|t| t.contains("Impossibile")));
     }
 }
