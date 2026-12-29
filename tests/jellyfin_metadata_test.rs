@@ -29,6 +29,8 @@ impl MockJellyfinServer {
             while !stop_c.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        // Windows: accepted sockets inherit the listener's non-blocking mode.
+                        let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                         handle_jf_conn(&mut stream, &reports_c);
                     }
@@ -456,6 +458,8 @@ fn test_m2_cover_art_only_m3_ddp_boundaries_and_m4_audio_codec_channel_pairing()
         while !stop_c.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    // Windows: accepted sockets inherit the listener's non-blocking mode.
+                    let _ = stream.set_nonblocking(false);
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                     let Some((method, full_path, _)) = read_http_request(&mut stream) else {
                         continue;

@@ -341,7 +341,7 @@ mod tests {
         assert_eq!(parse_version("1.2.3-beta"), Some((1, 2, 3)));
         assert_eq!(parse_version("V2.0"), Some((2, 0, 0)));
         assert_eq!(parse_version("invalid"), None);
-        assert_eq!(CURRENT_VERSION, "1.1.1");
+        assert_eq!(CURRENT_VERSION, env!("CARGO_PKG_VERSION"));
     }
 
     #[test]
