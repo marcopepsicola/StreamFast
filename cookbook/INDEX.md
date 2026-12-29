@@ -7,3 +7,4 @@ C0004 | Test which address a UI action asks the server | test,ui,streams,http | 
 C0005 | Test that client errors leak no address, uuid or password | test,http,errors,privacy | 2026-12-29 | 1.3/T3 | -
 C0006 | Test the series sheet, its errors and retries without network | test,ui,series,errors | 2026-12-29 | 1.3/T4 | -
 C0007 | Test the browse page, its catalogs and loading errors | test,ui,catalogs,errors | 2026-12-29 | 1.3/T5 | -
+C0008 | Test a title action, its refusal and the notice over every window | test,ui,actions,errors,egui | 2026-12-29 | 1.3/T6 | -

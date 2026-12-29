@@ -5317,7 +5317,7 @@ impl StreamFastApp {
             TEXT_PRIMARY,
             wrap_width,
         );
-        let box_size = galley.size() + Vec2::splat(16.0);
+        let box_size = galley.size() + Vec2::splat(32.0);
         let box_rect = Rect::from_min_size(
             Pos2::new(
                 screen.center().x - box_size.x / 2.0,
@@ -5331,7 +5331,7 @@ impl StreamFastApp {
             Rounding::ZERO,
             Stroke::new(1.0_f32, Color32::from_rgb(255, 120, 120)),
         );
-        painter.galley(box_rect.min + Vec2::splat(8.0), galley, TEXT_PRIMARY);
+        painter.galley(box_rect.min + Vec2::splat(16.0), galley, TEXT_PRIMARY);
         ctx.request_repaint_after(until.saturating_duration_since(Instant::now()));
     }
 
