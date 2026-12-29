@@ -1,5 +1,5 @@
 # Journal records -- rebuilt by tools/records.py index; one line per outcome
-# filed through: 2026-12-29T18:50:42.857Z
+# filed through: 2026-12-29T19:26:26.442Z
 # id | date | kind | status | topic | first sentence | entry
 R1 | 2026-12-29 | decision | in force | Coder esterno: OpenCode Go | Plan tasks' code is always written by opencode-go/deepseek, one lane, never the Claude coder; on fa… | .claude-state/journal/2026-12-29/135636-054r-claude-record.md
 R2 | 2026-12-29 | finding | in force | Coder esterno: OpenCode Go | OpenCode Go rejects PA3's setup test as shipped (Cloudflare 403 `error code: 1010` on urllib's defa… | .claude-state/journal/2026-12-29/135636-054r-claude-record.md
@@ -41,3 +41,5 @@ R37 | 2026-12-29 | decision | in force | Generazione 2: richieste dello sviluppa
 R38 | 2026-12-29 | decision | in force | Generazione 2: richieste dello sviluppatore e piano | Etichette sui poster nella fase 2.7, al massimo una per poster e disattivabili; lingue dell'app ita… | .claude-state/journal/2026-12-29/190936-192r-claude-record.md
 R39 | 2026-12-29 | open | in force | Generazione 2: richieste dello sviluppatore e piano | Audio in ritardo al primo avvio di un episodio, causa non indagata; solo se lo sviluppatore lo rive… | .claude-state/journal/2026-12-29/190936-192r-claude-record.md
 R40 | 2026-12-29 | decision | in force | Fase 2.1: cataloghi completi | La Home mostra tutti i cataloghi attivi (circa 36) tranne la Live TV, caricandoli mentre si scorre. | .claude-state/journal/2026-12-29/190936-192r-claude-record.md
+R41 | 2026-12-29 | finding | in force | Fase 2.1: cataloghi completi | La fase 2.1 è costruita (215 test verdi): Home, Film, Serie e ricerca su tutti i cataloghi, poster… | .claude-state/journal/2026-12-29/204132-208r-claude-record.md
+R42 | 2026-12-29 | open | in force | Fase 2.1: cataloghi completi | Lo sviluppatore deve confermare la chiusura della 2.1 e riferire le quattro prove (in particolare s… | .claude-state/journal/2026-12-29/204132-208r-claude-record.md
