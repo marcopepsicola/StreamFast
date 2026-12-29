@@ -15,5 +15,5 @@ I14 | Richiesta 12: app tradotta in più lingue, con scelta della lingua nelle i
 I15 | Richiesta 13: troppi badge su film e serie; una sezione nelle impostazioni per scegliere quali vedere (docs/feedback-gen | 2026-12-29 | deferred:gen2 | phase-ends/current/discussions/inbox-20261229-183632.md
 I16 | Richiesta 14: centrare la scritta "Filtra versioni..." -> Gen 2 | 2026-12-29 | deferred:gen2 | phase-ends/current/discussions/inbox-20261229-183632.md
 I17 | Rimasto da Gen 1: prova 7 (rete staccata: errori in rosso, avviso sui preferiti) mai fatta -> Gen 2 | 2026-12-29 | deferred:gen2 | phase-ends/current/discussions/inbox-20261229-183632.md
-I18 | Rimasto da Gen 1: audio in ritardo al primo avvio di un episodio, causa non indagata; solo se lo sviluppatore lo rivede  | 2026-12-29 | deferred:gen2 | phase-ends/current/discussions/inbox-20261229-183632.md
+I18 | Rimasto da Gen 1: audio in ritardo al primo avvio di un episodio, causa non indagata; solo se lo sviluppatore lo rivede  | 2026-12-29 | deferred:gen3 | phase-ends/current/discussions/inbox-20261229-183632.md
 I19 | Rimasto da Gen 1: un crash o la chiusura forzata perdono ancora il punto di visione -> Gen 2 | 2026-12-29 | deferred:gen2 | phase-ends/current/discussions/inbox-20261229-183632.md
