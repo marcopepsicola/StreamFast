@@ -8,3 +8,4 @@ T5 | done | Pagine Film e Serie: far arrivare i titoli di tutti i cataloghi ment
 T6 | done | Ricerca completa: interrogare tutti i cataloghi che la accettano, quattro alla volta | - | tasks/T6.md | logs/T6.md | R2.1-008
 T7 | done | Due ritocchi: tenere i titoli simili nel riquadro e centrare "Filtra versioni..." | - | tasks/T7.md | logs/T7.md | -
 T8 | done | Prova completa: verificare la Home con 36 cataloghi e costruire l'app da provare | - | tasks/T8.md | logs/T8.md | -
+T9 | done | Pulizia della fase: spostare ciò che serve ancora fuori da .run/2.1/ | - | tasks/T9.md | logs/T9.md | -
