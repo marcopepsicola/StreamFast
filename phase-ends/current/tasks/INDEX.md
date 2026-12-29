@@ -5,3 +5,4 @@ T2 | done | Server finto: 36 cataloghi di tipo diverso, con uno lento e uno che 
 T3 | done | Home completa: caricare ogni riga quando sta per comparire, al massimo quattro alla volta | - | tasks/T3.md | logs/T3.md | R2.1-007,R0-004
 T4 | done | Poster leggeri: scaricare e disegnare solo quelli in vista e liberare la memoria degli altri | - | tasks/T4.md | logs/T4.md | R2.1-007
 T5 | done | Pagine Film e Serie: far arrivare i titoli di tutti i cataloghi mentre si scorre | - | tasks/T5.md | logs/T5.md | R2.1-007
+T6 | done | Ricerca completa: interrogare tutti i cataloghi che la accettano, quattro alla volta | - | tasks/T6.md | logs/T6.md | R2.1-008
