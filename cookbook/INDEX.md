@@ -17,3 +17,4 @@ C0014 | Keep a scrolled page still when something above it changes height | test
 C0015 | Test every address a search asks, and that a replaced search stops | test,ui,http,search,concurrency | 2026-12-29 | 2.1/T6 | -
 C0016 | Test that a scrolling window draws nothing past its edges | test,ui,egui,scroll,clip | 2026-12-29 | 2.1/T7 | -
 C0017 | Test a screen that covers the window from the click to the first video frame | test,ui,egui,libmpv,opengl | 2026-12-29 | 2.2/T1 | -
+C0018 | Know when a libmpv seek has really arrived before trusting the position | libmpv,seek,resume,test | 2026-12-30 | 2.2/T2 | -
