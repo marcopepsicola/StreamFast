@@ -131,7 +131,7 @@ Nuovi, nomi proposti (l'expert può rifinirli, non cambiarne il ruolo):
   note: due righe di codice con cause già trovate (Context): adatto a DeepSeek.
   Scheda: `clip_rect_margin = 0.0` nello stile della cornice prima della `ScrollArea` (`:3607`), solo lì. Filtro: `.vertical_align(Align::Center)` (`:4408`). Lo scrim resta sotto la finestra (L1). Gli altri campi di testo e le altre finestre si rifanno in 2.5: non toccarli.
   Controllare anche una finestra larga 360 px, dove `.max(96.0)` (`:4238`) può far uscire i poster di lato: se succede, correggerlo qui.
-- T8 | next | title: Prova completa: verificare la Home con 36 cataloghi e costruire l'app da provare | coder: none | deps: T3, T4, T5, T6, T7 | files: HOW_WE_WORK.md | verify: "$HOME/.cargo/bin/cargo.exe" test | reads: phase-ends/phase-1.4/tasks/T6.md | done-when: `cargo test` è verde; `target/trial/release/streamfast.exe`, con libmpv incorporata, supera `--smoke-test` in cartelle temporanee; `--mock-demo` parte e resta aperto senza errori; il riassunto riporta il percorso completo dell'exe, il massimo di richieste insieme e di poster in memoria visti nei test, e i quattro punti di prova; il numero di test in `HOW_WE_WORK.md` è aggiornato
+- T8 | done | title: Prova completa: verificare la Home con 36 cataloghi e costruire l'app da provare | coder: none | deps: T3, T4, T5, T6, T7 | files: HOW_WE_WORK.md | verify: "$HOME/.cargo/bin/cargo.exe" test | reads: phase-ends/phase-1.4/tasks/T6.md | done-when: `cargo test` è verde; `target/trial/release/streamfast.exe`, con libmpv incorporata, supera `--smoke-test` in cartelle temporanee; `--mock-demo` parte e resta aperto senza errori; il riassunto riporta il percorso completo dell'exe, il massimo di richieste insieme e di poster in memoria visti nei test, e i quattro punti di prova; il numero di test in `HOW_WE_WORK.md` è aggiornato
   note: nessun codice da scrivere; un difetto trovato qui diventa un task nuovo per DeepSeek, non una correzione al volo.
   Build come in 1.4 (T2, T6): copiare la `libmpv-2-1.2.0.dll` della cartella dati locale in `assets/libmpv-2.dll`, poi `cargo build --release --target-dir target/trial` con `tools/run.sh`. L'exe dice ancora 1.2.0: solo il percorso lo distingue da quello installato. Se la StreamFast in uso blocca il file, usare un'altra cartella sotto `target/`, mai chiudere l'app dello sviluppatore.
   Nessun agente usa le cartelle vere dell'app né apre `config.json`. Nessuna ricerca copre questo task: la ricetta è nei riassunti citati.
@@ -156,4 +156,5 @@ Nuovi, nomi proposti (l'expert può rifinirli, non cambiarne il ruolo):
 - 2026-12-29 router: T5 next -> done
 - 2026-12-29 router: T6 next -> done
 - 2026-12-29 router: T7 next -> done
+- 2026-12-29 router: T8 next -> done
 
