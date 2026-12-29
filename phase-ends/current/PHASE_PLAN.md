@@ -87,7 +87,7 @@ Nuovi (nomi indicativi), tutti in `src/ui.rs`:
 - T3 | done | title: Testo degli errori: messaggi del server in italiano, senza indirizzi né password | coder: opencode-go/deepseek | deps: T2 | files: src/aiostreams.rs, tests/ | verify: "$HOME/.cargo/bin/cargo.exe" test | reads: R1.3-002 | done-when: i test provano che server spento, codice 500, accesso rifiutato e risposta illeggibile danno ciascuno un messaggio in italiano, e che nessuno contiene l'indirizzo, l'uuid o la password
   note: traduzione di testi in un solo file, provata da test: adatta a DeepSeek.
   Vale per profili, manifest, cataloghi, ricerca, Continua a guardare, stagioni, episodi, versioni e azioni; anche i testi `failed to parse ...` e `failed to fetch fallback profile ...`. I numeri 401 e 500 restano nel testo: `tests/aiostreams_mock_test.rs:119-122` e `tests/challenger_regression_test.rs:97-102` li cercano. Non toccare `fetch_tmdb_credentials`. Il testo di `ureq` non si copia: può contenere l'indirizzo.
-- T4 | next | title: Scheda e versioni: mostrare l'errore quando stagioni, episodi o versioni non arrivano | coder: opencode-go/deepseek | deps: T3 | files: src/ui.rs | verify: "$HOME/.cargo/bin/cargo.exe" test --lib | reads: R1.3-002 | done-when: per stagioni, episodi e versioni un test manda un errore e legge il messaggio sullo schermo, un altro manda una lista vuota e legge ancora il testo "Nessun ..." di oggi, e riprovando con successo il messaggio sparisce
+- T4 | done | title: Scheda e versioni: mostrare l'errore quando stagioni, episodi o versioni non arrivano | coder: opencode-go/deepseek | deps: T3 | files: src/ui.rs | verify: "$HOME/.cargo/bin/cargo.exe" test --lib | reads: R1.3-002 | done-when: per stagioni, episodi e versioni un test manda un errore e legge il messaggio sullo schermo, un altro manda una lista vuota e legge ancora il testo "Nessun ..." di oggi, e riprovando con successo il messaggio sparisce
   note: tre casi uguali con lo stesso schema di test: adatta a DeepSeek.
   Cambiando stagione gli episodi vecchi restano visibili finché arrivano i nuovi: se la nuova stagione fallisce vanno tolti, altrimenti si leggono sotto il nome sbagliato. L'errore di una stagione non scelta non si mostra.
   Le versioni non scrivono più in `error_text`: oggi quel testo ricomparirebbe nella schermata di accesso. Niente id del titolo nel messaggio. `fail_smoke` resta.
@@ -113,3 +113,4 @@ Nuovi (nomi indicativi), tutti in `src/ui.rs`:
 - 2026-12-29 router: T1 next -> done
 - 2026-12-29 router: T2 next -> done
 - 2026-12-29 router: T3 next -> done
+- 2026-12-29 router: T4 next -> done
