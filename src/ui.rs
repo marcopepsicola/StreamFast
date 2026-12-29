@@ -35,7 +35,7 @@ const BG_CARD_HOVER: Color32 = Color32::from_rgb(40, 47, 62);
 const BORDER_SUBTLE: Color32 = Color32::from_rgb(56, 65, 82);
 const ACCENT_RED: Color32 = Color32::from_rgb(229, 9, 20);
 pub(crate) const TEXT_PRIMARY: Color32 = Color32::from_rgb(244, 245, 248);
-pub(crate) const TEXT_MUTED: Color32 = Color32::from_rgb(156, 163, 176);
+const TEXT_MUTED: Color32 = Color32::from_rgb(156, 163, 176);
 const PLACEHOLDER_COLOR: Color32 = Color32::from_rgb(102, 110, 124);
 
 const POSTER_W: f32 = 212.0;
@@ -52,7 +52,7 @@ const HERO_H: f32 = 460.0;
 const ROUND_SM: Rounding = Rounding::same(6.0);
 const ROUND_MD: Rounding = Rounding::same(10.0);
 const ROUND_LG: Rounding = Rounding::same(12.0);
-pub(crate) const SCRIM_COLOR: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 128);
+const SCRIM_COLOR: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 128);
 const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(90);
 const NOTICE_DURATION: Duration = Duration::from_secs(6);
 

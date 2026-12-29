@@ -5,7 +5,7 @@ use eframe::egui::{
 use eframe::egui::text::LayoutJob;
 
 use crate::types::{PlaybackState, PlayerStatus};
-use crate::ui::{cover_uv, BG_DARK, SCRIM_COLOR, TEXT_MUTED, TEXT_PRIMARY};
+use crate::ui::{cover_uv, BG_DARK, TEXT_PRIMARY};
 
 /// The "Avvio del video..." screen shown between clicking a "Continua a guardare" card
 /// and the first video frame. No player or network code lives here.
@@ -73,7 +73,7 @@ pub fn draw(ui: &mut egui::Ui, title: &str, picture: Option<&TextureHandle>) -> 
     if let Some(tex) = picture {
         let uv = cover_uv(tex.size_vec2(), rect.size());
         painter.image(tex.id(), rect, uv, Color32::WHITE);
-        painter.rect_filled(rect, Rounding::ZERO, SCRIM_COLOR);
+        painter.rect_filled(rect, Rounding::ZERO, Color32::from_black_alpha(176));
     }
 
     let max_title_w = (rect.width() - 80.0).clamp(120.0, 720.0);
@@ -84,7 +84,6 @@ pub fn draw(ui: &mut egui::Ui, title: &str, picture: Option<&TextureHandle>) -> 
         max_title_w,
     );
     job.wrap.max_rows = 3;
-    job.wrap.break_anywhere = true;
     job.wrap.overflow_character = Some('…');
     let title_galley = painter.layout_job(job);
     let title_h = title_galley.size().y;
@@ -108,7 +107,7 @@ pub fn draw(ui: &mut egui::Ui, title: &str, picture: Option<&TextureHandle>) -> 
     content.add_space(GAP_TITLE);
     content.spinner();
     content.add_space(GAP_SPINNER);
-    content.label(RichText::new("Avvio del video...").size(14.5).color(TEXT_MUTED));
+    content.label(RichText::new("Avvio del video...").size(14.5).color(TEXT_PRIMARY));
     content.add_space(GAP_BUTTON);
     content
         .add(
