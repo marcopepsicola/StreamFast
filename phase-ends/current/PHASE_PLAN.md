@@ -98,7 +98,7 @@ Nuovi (nomi indicativi), tutti in `src/ui.rs`:
   note: un messaggio nuovo e un riquadro semplice, comportamento deciso qui: adatta a DeepSeek.
   La rimozione resta immediata; prima di togliere la scheda si conservano posizione e contenuto. Il cambio di profilo non cambia `generation`: la scheda si rimette solo se il profilo è ancora lo stesso.
   L'avviso sta sopra le finestre aperte, non blocca i clic e usa `request_repaint_after` per sparire. Aggiornare in HOW_WE_WORK.md i numeri dei test (oggi 77 in tutto, 50 con `--lib`) con quelli contati.
-- T7 | next | title: Pulizia della fase: spostare ciò che serve ancora fuori da .run/1.3/ | coder: none | deps: T6 | done-when: ciò che serve ancora al progetto da .run/1.3/ è al suo posto nel repo e un'ultima esecuzione di `cargo test` è verde
+- T7 | done | title: Pulizia della fase: spostare ciò che serve ancora fuori da .run/1.3/ | coder: none | deps: T6 | done-when: ciò che serve ancora al progetto da .run/1.3/ è al suo posto nel repo e un'ultima esecuzione di `cargo test` è verde
   Nessuna ricerca copre questo task: è il controllo di chiusura. Non cancellare `target/`.
 
 ## Risks
@@ -116,3 +116,4 @@ Nuovi (nomi indicativi), tutti in `src/ui.rs`:
 - 2026-12-29 router: T4 next -> done
 - 2026-12-29 router: T5 next -> done
 - 2026-12-29 router: T6 next -> done
+- 2026-12-29 router: T7 next -> done
