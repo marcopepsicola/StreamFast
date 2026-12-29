@@ -100,7 +100,7 @@ Nuovi (nomi indicativi), tutti in `src/ui.rs`:
   L'avviso sta sopra le finestre aperte, non blocca i clic e usa `request_repaint_after` per sparire. Aggiornare in HOW_WE_WORK.md i numeri dei test (oggi 77 in tutto, 50 con `--lib`) con quelli contati.
 - T7 | done | title: Pulizia della fase: spostare ciò che serve ancora fuori da .run/1.3/ | coder: none | deps: T6 | done-when: ciò che serve ancora al progetto da .run/1.3/ è al suo posto nel repo e un'ultima esecuzione di `cargo test` è verde
   Nessuna ricerca copre questo task: è il controllo di chiusura. Non cancellare `target/`.
-- T8 | next | pa-expert | coder: opencode-go/deepseek | title: Lingue preferite: riconoscere le tracce con codice a tre lettere (svedese, danese, finlandese, norvegese, greco, ebraico, ucraino, ceco, rumeno, ungherese) | files: src/aiostreams.rs | done-when: un test prova che per ognuna delle dieci lingue normalize_lang_code riconosce i codici a tre lettere (anche le varianti ISO 639-2 B e T) e il codice a due lettere dell'opzione, per audio e sottotitoli; cargo test verde | verify: "$HOME/.cargo/bin/cargo.exe" test | reads: — | deps: — | est-ctx: — | review: no | wait-for: —
+- T8 | done | pa-expert | coder: opencode-go/deepseek | title: Lingue preferite: riconoscere le tracce con codice a tre lettere (svedese, danese, finlandese, norvegese, greco, ebraico, ucraino, ceco, rumeno, ungherese) | files: src/aiostreams.rs | done-when: un test prova che per ognuna delle dieci lingue normalize_lang_code riconosce i codici a tre lettere (anche le varianti ISO 639-2 B e T) e il codice a due lettere dell'opzione, per audio e sottotitoli; cargo test verde | verify: "$HOME/.cargo/bin/cargo.exe" test | reads: — | deps: — | est-ctx: — | review: no | wait-for: —
 
 ## Risks
 
@@ -119,3 +119,4 @@ Nuovi (nomi indicativi), tutti in `src/ui.rs`:
 - 2026-12-29 router: T6 next -> done
 - 2026-12-29 router: T7 next -> done
 - 2026-12-29 planner: added T8 — Lingue preferite: riconoscere le tracce con codice a tre lettere (svedese, danese, finlandese, norvegese, greco, ebraico, ucraino, ceco, rumeno, ungherese)
+- 2026-12-29 router: T8 next -> done
