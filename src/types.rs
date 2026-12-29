@@ -146,6 +146,10 @@ pub struct StreamVersion {
     pub probed_audio_channels: Option<u32>,
     #[serde(default)]
     pub has_probed_media_streams: bool,
+    #[serde(default)]
+    pub version_id: Option<String>,
+    #[serde(default)]
+    pub release: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

@@ -284,6 +284,26 @@ pub fn clear_catalogs() {
     }
 }
 
+pub fn load_last_versions() -> std::collections::HashMap<String, String> {
+    let Some(dir) = cache_dir() else {
+        return std::collections::HashMap::new();
+    };
+    fs::read_to_string(dir.join("last_versions.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_last_versions(map: &std::collections::HashMap<String, String>) {
+    let Some(dir) = cache_dir() else {
+        return;
+    };
+    let _ = fs::create_dir_all(&dir);
+    if let Ok(s) = serde_json::to_string(map) {
+        let _ = fs::write(dir.join("last_versions.json"), s);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

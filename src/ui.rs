@@ -1991,337 +1991,421 @@ impl StreamFastApp {
         if !self.show_settings_modal {
             return;
         }
-        let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        let mut changed = false;
         let screen = ctx.screen_rect();
+        let modal_size = egui::vec2(
+            900.0_f32.min((screen.width() - 32.0).max(320.0)),
+            580.0_f32.min((screen.height() - 32.0).max(260.0)),
+        );
+        let modal_pos = screen.center() - modal_size * 0.5;
+        let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
 
-        egui::Area::new(egui::Id::new("settings_backdrop"))
+        egui::Area::new(egui::Id::new("settings_modal_scrim"))
             .order(egui::Order::Middle)
             .fixed_pos(screen.min)
+            .interactable(true)
             .show(ctx, |ui| {
-                let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-                ui.painter().rect_filled(rect, Rounding::ZERO, SCRIM_COLOR);
+                let (_, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+                ui.painter().rect_filled(screen, 0.0, SCRIM_COLOR);
                 if resp.clicked() {
                     close = true;
                 }
             });
 
-        egui::Area::new(egui::Id::new("settings_box"))
+        egui::Area::new(egui::Id::new("settings_modal"))
             .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .fixed_pos(modal_pos)
             .show(ctx, |ui| {
                 egui::Frame::none()
                     .fill(BG_SURFACE)
-                    .rounding(Rounding::ZERO)
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(80, 88, 104)))
-                    .inner_margin(Margin::same(24.0))
+                    .stroke(egui::Stroke::new(1.0, BORDER_SUBTLE))
+                    .rounding(ROUND_LG)
+                    .inner_margin(16.0)
                     .show(ui, |ui| {
-                        ui.set_width(420.0);
+                        let inner = modal_size - egui::vec2(32.0, 32.0);
+                        ui.set_min_size(inner);
+                        ui.set_max_size(inner);
+
+                        let mut changed = false;
+
                         ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new("Impostazioni")
-                                    .size(20.0)
-                                    .strong()
-                                    .color(Color32::WHITE),
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui
-                                    .add(
-                                        egui::Button::new(RichText::new(" X ").strong())
-                                            .fill(BG_CARD)
-                                            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                                            .rounding(Rounding::ZERO),
-                                    )
-                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                    .clicked()
-                                {
-                                    close = true;
-                                }
-                            });
-                        });
-                        ui.add_space(12.0);
-                        ui.horizontal(|ui| {
-                            for (idx, lbl) in
-                                [(0usize, "Generale"), (1, "TMDB"), (2, "Riproduzione")]
-                            {
-                                let active = self.settings_tab == idx;
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new(lbl)
-                                                .size(13.0)
-                                                .color(if active {
-                                                    Color32::WHITE
-                                                } else {
-                                                    TEXT_MUTED
-                                                }),
-                                        )
-                                        .fill(if active {
-                                            Color32::from_rgb(38, 44, 58)
-                                        } else {
-                                            Color32::TRANSPARENT
-                                        })
-                                        .stroke(if active {
-                                            Stroke::new(1.0_f32, BORDER_SUBTLE)
-                                        } else {
-                                            Stroke::NONE
-                                        })
-                                        .rounding(ROUND_SM),
-                                    )
-                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                    .clicked()
-                                {
-                                    self.settings_tab = idx;
-                                }
-                            }
-                        });
-                        ui.add_space(8.0);
-                        ui.separator();
-                        ui.add_space(14.0);
-
-                        if self.settings_tab == 0 {
-                            ui.label(
-                                RichText::new("Lingua audio predefinita")
-                                    .size(13.0)
-                                    .color(TEXT_MUTED),
-                            );
-                            ui.add_space(6.0);
-                            egui::ComboBox::from_id_salt("pref_audio_lang")
-                                .width(ui.available_width())
-                                .selected_text(&self.default_audio_lang)
-                                .show_ui(ui, |ui| {
-                                    for lang in AUDIO_LANG_OPTIONS {
-                                        if ui
-                                            .selectable_value(
-                                                &mut self.default_audio_lang,
-                                                (*lang).to_string(),
-                                                *lang,
-                                            )
-                                            .on_hover_cursor(CursorIcon::PointingHand)
-                                            .clicked()
-                                        {
-                                            changed = true;
-                                        }
-                                    }
-                                });
-
-                            ui.add_space(14.0);
-                            ui.label(
-                                RichText::new("Lingua sottotitoli predefinita")
-                                    .size(13.0)
-                                    .color(TEXT_MUTED),
-                            );
-                            ui.add_space(6.0);
-                            egui::ComboBox::from_id_salt("pref_sub_lang")
-                                .width(ui.available_width())
-                                .selected_text(&self.default_sub_lang)
-                                .show_ui(ui, |ui| {
-                                    for lang in SUB_LANG_OPTIONS {
-                                        if ui
-                                            .selectable_value(
-                                                &mut self.default_sub_lang,
-                                                (*lang).to_string(),
-                                                *lang,
-                                            )
-                                            .on_hover_cursor(CursorIcon::PointingHand)
-                                            .clicked()
-                                        {
-                                            changed = true;
-                                        }
-                                    }
-                                });
-
-                            ui.add_space(14.0);
-                            ui.label(
-                                RichText::new("Cataloghi con numeroni Top 10")
-                                    .size(13.0)
-                                    .color(TEXT_MUTED),
-                            );
-                            ui.add_space(6.0);
-                            let mode_lbl = match self.top10_mode.as_str() {
-                                "auto" => "Automatico (In tendenza / Top 10)",
-                                "manual" => "Manuale (scegli sotto)",
-                                _ => "Disattivato",
-                            };
-                            egui::ComboBox::from_id_salt("top10_mode_combo")
-                                .width(ui.available_width())
-                                .selected_text(mode_lbl)
-                                .show_ui(ui, |ui| {
-                                    for (val, lbl) in [
-                                        ("off", "Disattivato"),
-                                        ("auto", "Automatico (In tendenza / Top 10)"),
-                                        ("manual", "Manuale (scegli sotto)"),
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(200.0, ui.available_height()),
+                                egui::Layout::top_down(egui::Align::LEFT),
+                                |ui| {
+                                    ui.label(
+                                        egui::RichText::new("VISIONE")
+                                            .small()
+                                            .color(PLACEHOLDER_COLOR)
+                                            .strong(),
+                                    );
+                                    for (idx, label) in [
+                                        (0usize, "Riproduzione"),
+                                        (1, "Lettore"),
+                                        (2, "Audio"),
+                                        (3, "Sottotitoli"),
                                     ] {
                                         if ui
-                                            .selectable_value(
-                                                &mut self.top10_mode,
-                                                val.to_string(),
-                                                lbl,
-                                            )
+                                            .selectable_label(self.settings_tab == idx, label)
                                             .on_hover_cursor(CursorIcon::PointingHand)
                                             .clicked()
                                         {
-                                            changed = true;
+                                            self.settings_tab = idx;
                                         }
                                     }
-                                });
-                            if self.top10_mode == "manual" {
-                                if let Some(ref manifest) = self.manifest {
-                                    ui.add_space(6.0);
-                                    egui::ScrollArea::vertical()
-                                        .id_salt("top10_catalogs_scroll")
-                                        .max_height(110.0)
-                                        .show(ui, |ui| {
-                                            for cat in &manifest.catalogs {
-                                                let mut enabled =
-                                                    self.top10_catalog_ids.contains(&cat.id);
+
+                                    ui.add_space(12.0);
+                                    ui.label(
+                                        egui::RichText::new("ASPETTO E STILE")
+                                            .small()
+                                            .color(PLACEHOLDER_COLOR)
+                                            .strong(),
+                                    );
+                                    for (idx, label) in [(4usize, "Esplorazione")] {
+                                        if ui
+                                            .selectable_label(self.settings_tab == idx, label)
+                                            .on_hover_cursor(CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
+                                            self.settings_tab = idx;
+                                        }
+                                    }
+
+                                    ui.add_space(12.0);
+                                    ui.label(
+                                        egui::RichText::new("APP")
+                                            .small()
+                                            .color(PLACEHOLDER_COLOR)
+                                            .strong(),
+                                    );
+                                    for (idx, label) in [
+                                        (5usize, "Account"),
+                                        (6, "Cache"),
+                                        (7, "Informazioni"),
+                                    ] {
+                                        if ui
+                                            .selectable_label(self.settings_tab == idx, label)
+                                            .on_hover_cursor(CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
+                                            self.settings_tab = idx;
+                                        }
+                                    }
+                                },
+                            );
+
+                            ui.separator();
+
+                            let right_size = ui.available_size();
+                            ui.allocate_ui_with_layout(
+                                right_size,
+                                egui::Layout::top_down(egui::Align::LEFT),
+                                |ui| {
+                                    ui.horizontal(|ui| {
+                                        let title = match self.settings_tab {
+                                            0 => "Riproduzione",
+                                            1 => "Lettore",
+                                            2 => "Audio",
+                                            3 => "Sottotitoli",
+                                            4 => "Esplorazione",
+                                            5 => "Account",
+                                            6 => "Cache",
+                                            _ => "Informazioni",
+                                        };
+                                        ui.label(
+                                            egui::RichText::new(title)
+                                                .size(18.0)
+                                                .family(title_font_family(ctx))
+                                                .color(Color32::WHITE),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
                                                 if ui
-                                                    .checkbox(
-                                                        &mut enabled,
-                                                        RichText::new(&cat.name)
-                                                            .size(12.5)
-                                                            .color(Color32::WHITE),
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new(" X ").strong(),
+                                                        )
+                                                        .fill(BG_CARD)
+                                                        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                                                        .rounding(ROUND_SM),
                                                     )
                                                     .on_hover_cursor(CursorIcon::PointingHand)
-                                                    .changed()
+                                                    .clicked()
                                                 {
-                                                    if enabled {
-                                                        if !self.top10_catalog_ids.contains(&cat.id)
-                                                        {
-                                                            self.top10_catalog_ids
-                                                                .push(cat.id.clone());
-                                                        }
-                                                    } else {
-                                                        self.top10_catalog_ids
-                                                            .retain(|id| id != &cat.id);
-                                                    }
-                                                    changed = true;
+                                                    close = true;
                                                 }
-                                            }
+                                            },
+                                        );
+                                    });
+                                    ui.separator();
+                                    ui.add_space(8.0);
+                                    egui::ScrollArea::vertical()
+                                        .auto_shrink([false, false])
+                                        .show(ui, |ui| {
+                                            self.render_settings_tab_content(
+                                                ui,
+                                                ctx,
+                                                &mut changed,
+                                                &mut close,
+                                            );
                                         });
-                                }
-                            }
-                        } else if self.settings_tab == 1 {
-                            ui.label(
-                                RichText::new("Chiave API TMDB (opzionale)")
-                                    .size(13.0)
-                                    .color(TEXT_MUTED),
+                                },
                             );
-                            ui.add_space(6.0);
-                            if ui
-                                .add(
-                                    egui::TextEdit::singleline(&mut self.tmdb_api_key)
-                                        .password(true)
-                                        .desired_width(ui.available_width())
-                                        .hint_text("Incolla la tua chiave TMDB v3"),
-                                )
-                                .changed()
-                            {
-                                changed = true;
-                            }
-                            ui.add_space(10.0);
-                            ui.label(
-                                RichText::new(
-                                    "AIOStreams non espone la propria chiave server-side. Salvata solo in locale in config.json.",
-                                )
-                                .size(11.5)
-                                .color(PLACEHOLDER_COLOR),
-                            );
-                            ui.add_space(12.0);
-                            if ui
-                                .checkbox(
-                                    &mut self.poster_labels_enabled,
-                                    RichText::new("Etichette informative sui poster")
-                                        .size(13.0)
-                                        .color(Color32::WHITE),
-                                )
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .changed()
-                            {
-                                changed = true;
-                            }
-                        } else {
-                            if ui
-                                .checkbox(
-                                    &mut self.auto_play_first_stream,
-                                    RichText::new("Riproduci direttamente il primo flusso")
-                                        .size(13.0)
-                                        .color(Color32::WHITE),
-                                )
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .changed()
-                            {
-                                changed = true;
-                            }
-                            ui.add_space(14.0);
-                            ui.label(
-                                RichText::new(format!("Volume iniziale: {}%", self.default_volume))
-                                    .size(13.0)
-                                    .color(TEXT_MUTED),
-                            );
-                            if ui
-                                .add(egui::Slider::new(&mut self.default_volume, 0..=100))
-                                .changed()
-                            {
-                                self.volume = self.default_volume as f32;
-                                self.player.set_volume(self.volume as f64);
-                                changed = true;
-                            }
-                        }
+                        });
 
-                        ui.add_space(20.0);
-                        let backend_name = self.player.capabilities().backend_name;
-                        ui.label(
-                            RichText::new(format!(
-                                "Motore video attivo: {backend_name}   |   StreamFast v{}",
-                                updater::CURRENT_VERSION
-                            ))
-                            .size(12.0)
-                            .color(PLACEHOLDER_COLOR),
-                        );
-
-                        if backend_name != "libmpv" {
-                            ui.add_space(12.0);
-                            if self.libmpv_installing {
-                                ui.horizontal(|ui| {
-                                    ui.spinner();
-                                    ui.label(
-                                        RichText::new("Installazione libmpv in corso...")
-                                            .size(12.5)
-                                            .color(TEXT_MUTED),
-                                    );
-                                });
-                            } else if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new("Installa libmpv (codec universali)")
-                                            .size(13.0)
-                                            .strong()
-                                            .color(Color32::WHITE),
-                                    )
-                                    .fill(ACCENT_RED)
-                                    .stroke(Stroke::NONE)
-                                    .rounding(Rounding::ZERO)
-                                    .min_size(Vec2::new(240.0, 34.0)),
-                                )
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                self.install_libmpv_async(ctx);
-                            }
+                        if changed {
+                            self.save_preferences();
                         }
-                        if let Some(ref st) = self.libmpv_status {
-                            ui.add_space(6.0);
-                            ui.label(RichText::new(st).size(12.0).color(TEXT_MUTED));
+                        if close {
+                            self.show_settings_modal = false;
                         }
                     });
             });
+    }
 
-        if changed {
-            self.save_preferences();
-        }
-        if close {
-            self.show_settings_modal = false;
+    fn render_settings_tab_content(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        changed: &mut bool,
+        close: &mut bool,
+    ) {
+        match self.settings_tab {
+            0 => {
+                if ui
+                    .checkbox(
+                        &mut self.auto_play_first_stream,
+                        "Riproduci automaticamente la prima versione",
+                    )
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .changed()
+                {
+                    *changed = true;
+                }
+            }
+            1 => {
+                ui.label(
+                    RichText::new(format!("Volume iniziale: {}%", self.default_volume))
+                        .color(TEXT_MUTED),
+                );
+                if ui
+                    .add(egui::Slider::new(&mut self.default_volume, 0..=100))
+                    .changed()
+                {
+                    self.volume = self.default_volume as f32;
+                    self.player.set_volume(self.volume as f64);
+                    *changed = true;
+                }
+
+                ui.add_space(12.0);
+                let backend_name = self.player.capabilities().backend_name.to_string();
+                ui.label(format!("Backend attivo: {backend_name}"));
+
+                if backend_name != "libmpv" {
+                    ui.add_space(8.0);
+                    if self.libmpv_installing {
+                        ui.spinner();
+                    } else if ui
+                        .button("Installa libmpv (codec universali)")
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        self.install_libmpv_async(ctx);
+                    }
+                }
+            }
+            2 => {
+                let width = ui.available_width();
+                let mut selection_changed = false;
+
+                egui::ComboBox::from_id_salt("pref_audio_lang")
+                    .width(width)
+                    .selected_text(self.default_audio_lang.clone())
+                    .show_ui(ui, |ui| {
+                        for &lang in AUDIO_LANG_OPTIONS {
+                            if ui
+                                .selectable_value(
+                                    &mut self.default_audio_lang,
+                                    lang.to_string(),
+                                    lang,
+                                )
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .changed()
+                            {
+                                selection_changed = true;
+                            }
+                        }
+                    });
+
+                if selection_changed {
+                    *changed = true;
+                }
+            }
+            3 => {
+                let width = ui.available_width();
+                let mut selection_changed = false;
+
+                egui::ComboBox::from_id_salt("pref_sub_lang")
+                    .width(width)
+                    .selected_text(self.default_sub_lang.clone())
+                    .show_ui(ui, |ui| {
+                        for &lang in SUB_LANG_OPTIONS {
+                            if ui
+                                .selectable_value(
+                                    &mut self.default_sub_lang,
+                                    lang.to_string(),
+                                    lang,
+                                )
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .changed()
+                            {
+                                selection_changed = true;
+                            }
+                        }
+                    });
+
+                if selection_changed {
+                    *changed = true;
+                }
+            }
+            4 => {
+                ui.label(RichText::new("Cataloghi con numeroni Top 10").color(TEXT_MUTED));
+                ui.add_space(6.0);
+                egui::ComboBox::from_id_salt("top10_mode_combo")
+                    .width(ui.available_width())
+                    .selected_text(match self.top10_mode.as_str() {
+                        "auto" => "Automatico",
+                        "manual" => "Manuale",
+                        _ => "Disattivato",
+                    })
+                    .show_ui(ui, |ui| {
+                        for (value, label) in [
+                            ("off", "Disattivato"),
+                            ("auto", "Automatico"),
+                            ("manual", "Manuale"),
+                        ] {
+                            if ui
+                                .selectable_value(&mut self.top10_mode, value.to_string(), label)
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .changed()
+                            {
+                                *changed = true;
+                            }
+                        }
+                    });
+                if self.top10_mode == "manual" {
+                    if let Some(ref m) = self.manifest {
+                        ui.add_space(8.0);
+                        for cat in &m.catalogs {
+                            let mut checked = self.top10_catalog_ids.contains(&cat.id);
+                            if ui.checkbox(&mut checked, &cat.name).changed() {
+                                if checked {
+                                    if !self.top10_catalog_ids.contains(&cat.id) {
+                                        self.top10_catalog_ids.push(cat.id.clone());
+                                    }
+                                } else {
+                                    self.top10_catalog_ids.retain(|id| id != &cat.id);
+                                }
+                                *changed = true;
+                            }
+                        }
+                    }
+                }
+                ui.add_space(12.0);
+                if ui
+                    .checkbox(&mut self.poster_labels_enabled, "Etichette sui poster")
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .changed()
+                {
+                    *changed = true;
+                }
+            }
+            5 => {
+                if let Some(p) = self
+                    .profiles
+                    .iter()
+                    .find(|p| self.active_profile_id.as_deref() == Some(p.id.as_str()))
+                {
+                    ui.label(
+                        RichText::new(format!("Profilo attivo: {}", p.name)).color(Color32::WHITE),
+                    );
+                    ui.add_space(8.0);
+                }
+                if ui
+                    .button("Cambia profilo")
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    self.profile_picked = false;
+                    self.view = View::Profiles;
+                    *close = true;
+                }
+                ui.add_space(8.0);
+                if ui
+                    .button("Disconnetti")
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    self.generation = self.generation.wrapping_add(1);
+                    self.is_loading = false;
+                    self.pending_catalogs = 0;
+                    self.show_profile_menu = false;
+                    self.profile_picked = false;
+                    if self.mode == AppMode::Normal {
+                        config::clear_config();
+                        cache::clear_profiles();
+                        cache::clear_catalogs();
+                    }
+                    self.view = View::Login;
+                    *close = true;
+                }
+            }
+            6 => {
+                if ui
+                    .button("Svuota cache")
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    crate::cache::clear_catalogs();
+                    self.streams_cache.clear();
+                    self.seasons_cache.clear();
+                    self.episodes_cache.clear();
+                }
+            }
+            _ => {
+                ui.label(format!("Versione: {}", updater::CURRENT_VERSION));
+                ui.label(format!(
+                    "Backend: {}",
+                    self.player.capabilities().backend_name
+                ));
+                ui.label(format!("Server: {}", self.base_url));
+                ui.add_space(10.0);
+
+                if ui
+                    .button("Cerca aggiornamenti")
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    self.last_update_check = Instant::now();
+                    self.check_update_async(ctx);
+                }
+
+                if let Some(ref s) = self.update_status {
+                    ui.add_space(6.0);
+                    ui.label(s);
+                }
+
+                if let Some(upd) = self.available_update.clone() {
+                    ui.add_space(6.0);
+                    if ui
+                        .button(format!("Aggiorna v{}", upd.version))
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        self.install_update_async(upd, ctx);
+                    }
+                }
+            }
         }
     }
 
@@ -4891,10 +4975,14 @@ impl eframe::App for StreamFastApp {
         } else if self.mode == AppMode::Normal
             && !self.update_in_progress
             && self.available_update.is_none()
-            && self.last_update_check.elapsed() >= UPDATE_CHECK_INTERVAL
         {
-            self.last_update_check = Instant::now();
-            self.check_update_async(ctx);
+            let elapsed = self.last_update_check.elapsed();
+            if elapsed >= UPDATE_CHECK_INTERVAL {
+                self.last_update_check = Instant::now();
+                self.check_update_async(ctx);
+            } else {
+                ctx.request_repaint_after(UPDATE_CHECK_INTERVAL.saturating_sub(elapsed));
+            }
         }
 
         self.process_messages(ctx);
@@ -5130,16 +5218,26 @@ fn draw_catalog_row(
 
     ui.horizontal(|ui| {
         ui.add_space(24.0);
+        let family = title_font_family(ui.ctx());
+        let galley = ui.painter().layout_no_wrap(
+            title.to_string(),
+            egui::FontId::new(21.0, family.clone()),
+            Color32::PLACEHOLDER,
+        );
+        let hovered = ui.rect_contains_pointer(egui::Rect::from_min_size(
+            ui.cursor().min,
+            galley.size(),
+        ));
+        let mut text = RichText::new(title)
+            .size(21.0)
+            .strong()
+            .family(family)
+            .color(if hovered { Color32::WHITE } else { TEXT_PRIMARY });
+        if hovered {
+            text = text.underline();
+        }
         let header_resp = ui
-            .add(
-                egui::Label::new(
-                    RichText::new(title)
-                        .size(21.0)
-                        .strong()
-                        .color(TEXT_PRIMARY),
-                )
-                .sense(egui::Sense::click()),
-            )
+            .add(egui::Label::new(text).sense(egui::Sense::click()))
             .on_hover_cursor(CursorIcon::PointingHand);
         if header_resp.clicked() {
             *open_catalog = true;
@@ -5442,6 +5540,33 @@ fn title_font_family(ctx: &egui::Context) -> egui::FontFamily {
     } else {
         egui::FontFamily::Proportional
     }
+}
+
+fn pick_last_or_first(
+    streams: &[StreamVersion],
+    key: Option<&str>,
+) -> Option<(usize, StreamVersion)> {
+    let first = streams.first()?.clone();
+    if let Some(k) = key {
+        if let Some((i, s)) = streams
+            .iter()
+            .enumerate()
+            .find(|(_, s)| s.version_id.as_deref() == Some(k))
+        {
+            return Some((i, s.clone()));
+        }
+        let kl = k.to_lowercase();
+        if let Some((i, s)) = streams.iter().enumerate().find(|(_, s)| {
+            s.release
+                .as_deref()
+                .map(|r| r.to_lowercase())
+                .as_deref()
+                == Some(kl.as_str())
+        }) {
+            return Some((i, s.clone()));
+        }
+    }
+    Some((0, first))
 }
 
 fn select_similar_movies(
@@ -6911,6 +7036,7 @@ mod tests {
         let nf = Arc::new(Mutex::new(None));
         let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
         app.show_settings_modal = true;
+        app.settings_tab = 2;
 
         let ctx = egui::Context::default();
         let out = run_settled_frame(&ctx, Vec2::new(1000.0, 700.0), |ctx| {

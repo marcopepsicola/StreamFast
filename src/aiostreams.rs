@@ -255,6 +255,10 @@ struct JfMediaSource {
 #[derive(Debug, Default, Deserialize)]
 struct JfAioMeta {
     #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    release: Option<String>,
+    #[serde(default)]
     resolution: Option<String>,
     #[serde(default)]
     encode: Option<String>,
@@ -1292,6 +1296,8 @@ impl AioStreamsClient {
             let title = ms.name.unwrap_or_else(|| "Stream".to_string());
             let mut parsed = parse_stream_metadata(&title, &title, &raw_url);
             if let Some(ref aio) = ms.aiostreams {
+                parsed.version_id = aio.id.clone().filter(|s| !s.is_empty());
+                parsed.release = aio.release.clone().filter(|s| !s.is_empty());
                 if let Some(res) = aio.resolution.as_deref().filter(|s| !s.is_empty()) {
                     parsed.resolution = Some(res.to_string());
                 }
@@ -1889,6 +1895,8 @@ pub fn parse_stream_metadata(name: &str, title: &str, url: &str) -> StreamVersio
         probed_sub_langs: Vec::new(),
         probed_audio_channels: None,
         has_probed_media_streams: false,
+        version_id: None,
+        release: None,
     }
 }
 
@@ -2114,5 +2122,82 @@ fn format_iso_date_it(raw: &str) -> Option<String> {
         Some(format!("{d}/{m}/{y}"))
     } else {
         None
+    }
+}
+
+fn instance_origin(base_url: &str) -> String {
+    let trimmed = base_url.trim_end_matches('/');
+    if let Some(scheme_end) = trimmed.find("://").map(|i| i + 3) {
+        if let Some(rel) = trimmed[scheme_end..].find('/') {
+            let idx = scheme_end + rel;
+            let tail = &trimmed[idx..];
+            if tail == "/jellyfin" || tail.starts_with("/jellyfin/") {
+                return trimmed[..idx].to_string();
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+impl AioStreamsClient {
+    pub fn fetch_tmdb_credentials(&self) -> Result<(Option<String>, Option<String>), String> {
+        let origin = instance_origin(&self.config.base_url);
+        let url = format!("{}/api/v1/user", origin);
+        let creds = format!("{}:{}", self.config.uuid, self.config.password);
+        let auth = format!("Basic {}", base64_encode(creds.as_bytes()));
+
+        let mut resp = self
+            .agent
+            .get(&url)
+            .header("Authorization", &auth)
+            .call()
+            .map_err(|e| format!("GET {} failed: {}", url, e))?;
+        let body = resp
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| format!("read {} failed: {}", url, e))?;
+        let json: serde_json::Value =
+            serde_json::from_str(&body).map_err(|e| format!("parse {} failed: {}", url, e))?;
+
+        let data = json
+            .get("data")
+            .filter(|v| v.is_object())
+            .unwrap_or(&json);
+        let extract = |key: &str| -> Option<String> {
+            data.get(key)
+                .or_else(|| json.get(key))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+
+        Ok((extract("tmdbApiKey"), extract("tmdbAccessToken")))
+    }
+}
+
+#[cfg(test)]
+mod aio_tmdb_tests {
+    use super::*;
+
+    #[test]
+    fn instance_origin_strips_jellyfin_suffix() {
+        assert_eq!(instance_origin("https://example.com"), "https://example.com");
+        assert_eq!(instance_origin("https://example.com/"), "https://example.com");
+        assert_eq!(
+            instance_origin("https://example.com/jellyfin"),
+            "https://example.com"
+        );
+        assert_eq!(
+            instance_origin("https://example.com/jellyfin/"),
+            "https://example.com"
+        );
+        assert_eq!(
+            instance_origin("https://example.com/jellyfin/foo"),
+            "https://example.com"
+        );
+        assert_eq!(
+            instance_origin("https://example.com/jellyfinfoo"),
+            "https://example.com/jellyfinfoo"
+        );
     }
 }
