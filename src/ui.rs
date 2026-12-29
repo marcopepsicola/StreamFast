@@ -11250,10 +11250,13 @@ mod tests {
     fn test_common_error_tries_the_next_four_and_none_without_a_client() {
         let ctx = egui::Context::default();
         let reason = "Motivo uguale.";
-        for time_six in [false, true] {
-            let mut app = if time_six {
+        // The mock server does not know these ids: it answers 404 to each, at once.
+        // A closed port would do too, but Windows takes 2 s to refuse a connection.
+        let server = MockAioStreamsServer::start().expect("mock server");
+        for with_client in [false, true] {
+            let mut app = if with_client {
                 make_36_catalogs_app(Some(Arc::new(AioStreamsClient::new(
-                    closed_port_config(),
+                    server.default_config(),
                 ))))
             } else {
                 make_36_catalogs_app(None)
@@ -11261,7 +11264,7 @@ mod tests {
             for i in 0..4 {
                 assert!(app.catalog_queue.request(format!("c{i}")));
             }
-            if time_six {
+            if with_client {
                 app.start_catalogs(&ctx);
             } else {
                 for _ in 0..4 {
@@ -11276,7 +11279,7 @@ mod tests {
                     );
                 }
             }
-            if time_six {
+            if with_client {
                 assert!(pump_until(&mut app, &ctx, Duration::from_secs(15), |a| {
                     a.catalog_errors.len() == 4
                 }));
@@ -11306,7 +11309,7 @@ mod tests {
                 !texts.iter().any(|t| t.starts_with("Catalogo ")),
                 "catalog title painted under common error: {texts:?}"
             );
-            if !time_six {
+            if !with_client {
                 assert_eq!(app.catalog_queue.open_count(), 0);
                 assert!(!app.catalog_queue.is_busy());
             } else {
