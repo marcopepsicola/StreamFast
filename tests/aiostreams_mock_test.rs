@@ -107,6 +107,8 @@ fn returns_401_on_invalid_credentials() {
         default_audio_lang: None,
         default_sub_lang: None,
         auto_play_first_stream: false,
+            top10_mode: None,
+            top10_catalog_ids: Vec::new(),
     };
     let client = AioStreamsClient::new(bad_cfg);
 
@@ -244,6 +246,8 @@ fn profiles_404_falls_back_to_user_and_manifest() {
         active_profile_id: None,
         default_audio_lang: None,
         auto_play_first_stream: false,
+            top10_mode: None,
+            top10_catalog_ids: Vec::new(),
             default_sub_lang: None,
     });
     let profiles = client.fetch_profiles().expect("fallback profile");

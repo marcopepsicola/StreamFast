@@ -112,6 +112,8 @@ impl MockAioStreamsServer {
             default_audio_lang: None,
             default_sub_lang: None,
             auto_play_first_stream: false,
+            top10_mode: None,
+            top10_catalog_ids: Vec::new(),
         }
     }
 }

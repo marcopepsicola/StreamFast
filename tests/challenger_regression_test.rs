@@ -75,6 +75,8 @@ fn probe_streams_non_http_schemes_and_401_500() {
         default_audio_lang: None,
         default_sub_lang: None,
         auto_play_first_stream: false,
+            top10_mode: None,
+            top10_catalog_ids: Vec::new(),
     });
 
     let mixed = client.fetch_streams("movie", "mixed").expect("mixed");

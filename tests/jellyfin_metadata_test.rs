@@ -59,6 +59,8 @@ impl MockJellyfinServer {
             default_audio_lang: Some("IT".into()),
             default_sub_lang: Some("IT".into()),
             auto_play_first_stream: false,
+            top10_mode: None,
+            top10_catalog_ids: Vec::new(),
         })
     }
 }
@@ -391,6 +393,8 @@ fn test_stremio_behavior_hints_and_description() {
         default_audio_lang: None,
         default_sub_lang: None,
         auto_play_first_stream: false,
+            top10_mode: None,
+            top10_catalog_ids: Vec::new(),
     });
     let streams = client.fetch_streams("movie", "tt123").expect("stremio streams");
     handle.join().unwrap();
@@ -520,6 +524,8 @@ fn test_m2_cover_art_only_m3_ddp_boundaries_and_m4_audio_codec_channel_pairing()
         default_audio_lang: None,
         default_sub_lang: None,
         auto_play_first_stream: false,
+            top10_mode: None,
+            top10_catalog_ids: Vec::new(),
     });
     let streams = client.fetch_streams("movie", "m_edge").expect("PlaybackInfo");
     stop.store(true, Ordering::Relaxed);

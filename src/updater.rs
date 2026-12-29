@@ -142,7 +142,9 @@ pub fn cleanup_old_files_in_dirs(
                 let is_old_versioned = name_str.starts_with("libmpv-2-")
                     && name_str.ends_with(".dll")
                     && name_str != keep;
-                let is_stale_tmp = name_str.starts_with(".libmpv-2") && name_str.ends_with(".tmp");
+                let is_stale_tmp = (name_str.starts_with(".libmpv-2") && name_str.ends_with(".tmp"))
+                    || name_str.starts_with(".streamfast-update-")
+                    || name_str == "streamfast-prev.old";
                 if is_old_versioned || is_stale_tmp {
                     let _ = std::fs::remove_file(entry.path());
                 }
@@ -210,8 +212,25 @@ pub fn download_and_install(info: &UpdateInfo) -> Result<String, String> {
         let parent = exe
             .parent()
             .ok_or_else(|| "Cartella eseguibile non valida".to_string())?;
-        let tmp_path = parent.join(format!(".streamfast-update-{}.tmp", info.version));
-        let backup_path = exe.with_extension("old");
+        let staging_dir = {
+            #[cfg(target_os = "windows")]
+            {
+                std::env::var_os("LOCALAPPDATA")
+                    .map(|d| std::path::PathBuf::from(d).join("StreamFast"))
+                    .filter(|d| std::fs::create_dir_all(d).is_ok())
+                    .unwrap_or_else(|| parent.to_path_buf())
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                parent.to_path_buf()
+            }
+        };
+        let mut tmp_path = staging_dir.join(format!(".streamfast-update-{}.tmp", info.version));
+        let mut backup_path = if staging_dir != parent {
+            staging_dir.join("streamfast-prev.old")
+        } else {
+            exe.with_extension("old")
+        };
 
         std::fs::write(&tmp_path, &bytes)
             .map_err(|e| format!("Errore scrittura aggiornamento: {e}"))?;
@@ -228,11 +247,26 @@ pub fn download_and_install(info: &UpdateInfo) -> Result<String, String> {
         }
 
         let _ = std::fs::remove_file(&backup_path);
-        std::fs::rename(&exe, &backup_path)
-            .map_err(|e| format!("Impossibile spostare eseguibile corrente: {e}"))?;
+        if std::fs::rename(&exe, &backup_path).is_err() && staging_dir != parent {
+            // Cross-volume fallback: keep staging next to exe only when drives differ.
+            backup_path = exe.with_extension("old");
+            let _ = std::fs::remove_file(&backup_path);
+            std::fs::rename(&exe, &backup_path)
+                .map_err(|e| format!("Impossibile spostare eseguibile corrente: {e}"))?;
+            let local_tmp = parent.join(format!(".streamfast-update-{}.tmp", info.version));
+            if std::fs::copy(&tmp_path, &local_tmp).is_ok() {
+                let _ = std::fs::remove_file(&tmp_path);
+                tmp_path = local_tmp;
+            }
+        }
         if let Err(e) = std::fs::rename(&tmp_path, &exe) {
-            let _ = std::fs::rename(&backup_path, &exe);
-            return Err(format!("Impossibile installare aggiornamento: {e}"));
+            // Cross-volume rename fallback for tmp -> exe.
+            if std::fs::copy(&tmp_path, &exe).is_ok() {
+                let _ = std::fs::remove_file(&tmp_path);
+            } else {
+                let _ = std::fs::rename(&backup_path, &exe);
+                return Err(format!("Impossibile installare aggiornamento: {e}"));
+            }
         }
 
         let _ = std::process::Command::new(&exe)

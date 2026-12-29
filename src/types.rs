@@ -12,6 +12,10 @@ pub struct AioConfig {
     pub default_sub_lang: Option<String>,
     #[serde(default)]
     pub auto_play_first_stream: bool,
+    #[serde(default)]
+    pub top10_mode: Option<String>,
+    #[serde(default)]
+    pub top10_catalog_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

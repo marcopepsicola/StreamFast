@@ -95,6 +95,8 @@ mod tests {
             default_audio_lang: Some("IT".into()),
             default_sub_lang: Some("Nessuno".into()),
             auto_play_first_stream: false,
+            top10_mode: None,
+            top10_catalog_ids: Vec::new(),
         };
         save_config_at(&path, &cfg).unwrap();
         assert_eq!(load_config_at(&path), Some(cfg.clone()));

@@ -634,10 +634,7 @@ impl GlShared {
             if self.handle.is_null() {
                 return;
             }
-            unsafe {
-                gl.disable(glow::SCISSOR_TEST);
-                gl.disable(glow::BLEND);
-            }
+            reset_gl_state_for_mpv(gl);
             let api_type = b"opengl\0";
             let mut init_params = MpvOpenglInitParams {
                 get_proc_address: gl_get_proc_address,
@@ -714,10 +711,7 @@ impl GlShared {
             return;
         }
 
-        unsafe {
-            gl.disable(glow::SCISSOR_TEST);
-            gl.disable(glow::BLEND);
-        }
+        reset_gl_state_for_mpv(gl);
 
         let Some((fbo, resized)) = self.ensure_fbo(gl, w, h) else {
             if has_update {
@@ -754,7 +748,7 @@ impl GlShared {
                     gl.clear(glow::COLOR_BUFFER_BIT);
                 }
             }
-        } else if (has_update && next_frame_present) || resized || self.rendered_frames == 0 {
+        } else if (has_update && next_frame_present) || (resized && self.rendered_frames > 0) {
             unsafe {
                 gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
                 gl.viewport(0, 0, w, h);
@@ -763,9 +757,11 @@ impl GlShared {
                 fbo: fbo.0.get() as c_int,
                 w,
                 h,
-                internal_format: 0,
+                internal_format: glow::RGBA8 as c_int,
             };
-            let mut flip_y: c_int = 1;
+            // Target is our own RGBA8 FBO texture (same bottom-left origin as OpenGL
+            // default framebuffer after glBlitFramebuffer): do not flip vertically.
+            let mut flip_y: c_int = 0;
             let mut no_block: c_int = 0;
             let mut params = [
                 MpvRenderParam {
@@ -787,16 +783,39 @@ impl GlShared {
             ];
             let rc = unsafe { (self.render_context_render)(self.gl_ctx, params.as_mut_ptr()) };
             if self.rendered_frames % 15 == 0 {
-                let mut px = [0u8; 4];
-                let mut px2 = [0u8; 4];
-                let mut px3 = [0u8; 4];
-                unsafe {
+                eprintln!("DBG pre frame={} has_update={has_update} resized={resized}", self.rendered_frames);
+                unsafe { gl.finish(); }
+                let mut all = vec![0u8; (w as usize) * (h as usize) * 4];
+                let gl_err = unsafe {
                     gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(fbo));
-                    gl.read_pixels(0, 0, 1, 1, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(&mut px));
-                    gl.read_pixels(w / 2, h / 2, 1, 1, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(&mut px2));
-                    gl.read_pixels(w / 4, h / 2, 1, 1, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(&mut px3));
-                    eprintln!("DBG render rc={rc} fbo={:?} size=({w},{h}) err={:?} px={:?} mid={:?} q={:?}", fbo.0, gl.get_error(), px, px2, px3);
+                    gl.read_pixels(0, 0, w, h, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(&mut all));
+                    gl.get_error()
+                };
+                let mut max_rgb = 0u8;
+                let mut sum_rgb = 0u64;
+                let mut lit = 0usize;
+                let (mut minx, mut miny, mut maxx, mut maxy) = (w, h, -1i32, -1i32);
+                for (i, px) in all.chunks_exact(4).enumerate() {
+                    let mx = px[0].max(px[1]).max(px[2]);
+                    max_rgb = max_rgb.max(mx);
+                    sum_rgb += (px[0] as u64) + (px[1] as u64) + (px[2] as u64);
+                    if mx > 20 {
+                        lit += 1;
+                        let x = (i % w as usize) as i32;
+                        let y = (i / w as usize) as i32;
+                        minx = minx.min(x);
+                        miny = miny.min(y);
+                        maxx = maxx.max(x);
+                        maxy = maxy.max(y);
+                    }
                 }
+                let idx = |x: i32, y: i32| {
+                    (((y as usize) * (w as usize) + (x as usize)) * 4)
+                };
+                let p0 = &all[idx(0, 0)..idx(0, 0) + 4];
+                let p2 = &all[idx(w / 2, h / 2)..idx(w / 2, h / 2) + 4];
+                let p3 = &all[idx(w / 4, h / 2)..idx(w / 4, h / 2) + 4];
+                eprintln!("DBG render rc={rc} fbo={:?} size=({w},{h}) err={gl_err:?} max={max_rgb} avg={} lit={lit} bbox=({minx},{miny})-({maxx},{maxy}) p0={p0:?} mid={p2:?} q={p3:?}", fbo.0, sum_rgb / (all.len() / 4 * 3) as u64);
             }
             if rc < 0 {
                 self.last_render_err = Some(rc);
@@ -839,6 +858,37 @@ impl GlShared {
             }
         }
         restore_fbo();
+    }
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+fn reset_gl_state_for_mpv(gl: &eframe::glow::Context) {
+    use eframe::glow::{self, HasContext};
+    // libmpv's OpenGL render API expects OpenGL standard defaults on entry and
+    // leaves them on exit. egui_glow leaves its own program/VAO/buffers/textures
+    // bound between primitives, so reset the state before handing control to mpv.
+    unsafe {
+        gl.disable(glow::SCISSOR_TEST);
+        gl.disable(glow::BLEND);
+        gl.disable(glow::DEPTH_TEST);
+        gl.disable(glow::CULL_FACE);
+        gl.disable(glow::STENCIL_TEST);
+        gl.disable(glow::POLYGON_OFFSET_FILL);
+        gl.disable(glow::FRAMEBUFFER_SRGB);
+        gl.color_mask(true, true, true, true);
+        gl.depth_mask(true);
+        gl.use_program(None);
+        gl.bind_vertex_array(None);
+        gl.bind_buffer(glow::ARRAY_BUFFER, None);
+        gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, None);
+        gl.active_texture(glow::TEXTURE0);
+        gl.bind_texture(glow::TEXTURE_2D, None);
+        gl.bind_texture(glow::TEXTURE_3D, None);
+        gl.bind_texture(glow::TEXTURE_2D_ARRAY, None);
+        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+        gl.pixel_store_i32(glow::PACK_ALIGNMENT, 4);
+        gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
+        gl.pixel_store_i32(glow::PACK_ROW_LENGTH, 0);
     }
 }
 
