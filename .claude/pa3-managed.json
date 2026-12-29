@@ -288,7 +288,12 @@
     "tools/pa_ext.py": {
       "base": null,
       "sha": "84b9e7d29772003390c90726223259b7e72904879b8480cf0fa975f86b2a1af7",
-      "user": null
+      "user": {
+        "at": "2026-12-29T12:44:16Z",
+        "mark": null,
+        "sha": "2065c880f8d4ff19644bfe631a3f74fb0b8a75e592b88fda030ce3bd96fb0451",
+        "state": "stamped"
+      }
     },
     "tools/pa_guard.py": {
       "base": null,
