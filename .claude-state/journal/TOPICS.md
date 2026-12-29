@@ -1,5 +1,5 @@
 # Journal records -- rebuilt by tools/records.py index; one line per outcome
-# filed through: 2026-12-29T19:26:26.442Z
+# filed through: 2026-12-29T21:32:27.309Z
 # id | date | kind | status | topic | first sentence | entry
 R1 | 2026-12-29 | decision | in force | Coder esterno: OpenCode Go | Plan tasks' code is always written by opencode-go/deepseek, one lane, never the Claude coder; on fa… | .claude-state/journal/2026-12-29/135636-054r-claude-record.md
 R2 | 2026-12-29 | finding | in force | Coder esterno: OpenCode Go | OpenCode Go rejects PA3's setup test as shipped (Cloudflare 403 `error code: 1010` on urllib's defa… | .claude-state/journal/2026-12-29/135636-054r-claude-record.md
@@ -41,5 +41,12 @@ R37 | 2026-12-29 | decision | in force | Generazione 2: richieste dello sviluppa
 R38 | 2026-12-29 | decision | in force | Generazione 2: richieste dello sviluppatore e piano | Etichette sui poster nella fase 2.7, al massimo una per poster e disattivabili; lingue dell'app ita… | .claude-state/journal/2026-12-29/190936-192r-claude-record.md
 R39 | 2026-12-29 | open | in force | Generazione 2: richieste dello sviluppatore e piano | Audio in ritardo al primo avvio di un episodio, causa non indagata; solo se lo sviluppatore lo rive… | .claude-state/journal/2026-12-29/190936-192r-claude-record.md
 R40 | 2026-12-29 | decision | in force | Fase 2.1: cataloghi completi | La Home mostra tutti i cataloghi attivi (circa 36) tranne la Live TV, caricandoli mentre si scorre. | .claude-state/journal/2026-12-29/190936-192r-claude-record.md
-R41 | 2026-12-29 | finding | in force | Fase 2.1: cataloghi completi | La fase 2.1 è costruita (215 test verdi): Home, Film, Serie e ricerca su tutti i cataloghi, poster… | .claude-state/journal/2026-12-29/204132-208r-claude-record.md
-R42 | 2026-12-29 | open | in force | Fase 2.1: cataloghi completi | Lo sviluppatore deve confermare la chiusura della 2.1 e riferire le quattro prove (in particolare s… | .claude-state/journal/2026-12-29/204132-208r-claude-record.md
+R41 | 2026-12-29 | finding | superseded by R43 | Fase 2.1: cataloghi completi | La fase 2.1 è costruita (215 test verdi): Home, Film, Serie e ricerca su tutti i cataloghi, poster… | .claude-state/journal/2026-12-29/204132-208r-claude-record.md
+R42 | 2026-12-29 | open | superseded by R43 | Fase 2.1: cataloghi completi | Lo sviluppatore deve confermare la chiusura della 2.1 e riferire le quattro prove (in particolare s… | .claude-state/journal/2026-12-29/204132-208r-claude-record.md
+R43 | 2026-12-29 | finding | in force | Fase 2.1: cataloghi completi | Fase 2.1 chiusa su conferma dello sviluppatore; che cosa compare di "Film", "Serie TV" e "More Like… | .claude-state/journal/2026-12-29/224737-261r-claude-record.md
+R44 | 2026-12-29 | decision | in force | Coder esterno: OpenCode Go | I coder esterni possono leggere `C:/Users/97pap/.cargo/registry/src` (approvato dallo sviluppatore)… | .claude-state/journal/2026-12-29/224737-261r-claude-record.md
+R45 | 2026-12-29 | decision | in force | Lavoro in parallelo con Antigravity | Antigravity lavora solo in `C:\\Users\\97pap\\Desktop\\StreamFast-antigravity` (ramo antigravity/badge)… | .claude-state/journal/2026-12-29/224737-261r-claude-record.md
+R46 | 2026-12-29 | finding | in force | Lavoro in parallelo con Antigravity | I badge sono scritti (`src/badges.rs`, `BADGE_NOTE.md`, una riga in `lib.rs`; commit cecb926..0ee9c… | .claude-state/journal/2026-12-29/224737-261r-claude-record.md
+R47 | 2026-12-29 | open | in force | Lavoro in parallelo con Antigravity | Portare i badge di Antigravity nel repo principale e collegarli (lingue, "?" sui dati dedotti, conf… | .claude-state/journal/2026-12-29/224737-261r-claude-record.md
+R48 | 2026-12-29 | open | in force | Lavoro in parallelo con Antigravity | Dopo l'anteprima dei badge (examples/badge_preview.rs), Antigravity prepara tre proposte della nuov… | .claude-state/journal/2026-12-29/224737-261r-claude-record.md
+R49 | 2026-12-29 | finding | in force | Limite settimanale e margine di conversazione | Il margine settimanale è di nuovo al 2%; il lavoro della 2.2 (approvata, da T2) riprende da solo al… | .claude-state/journal/2026-12-29/224737-261r-claude-record.md
