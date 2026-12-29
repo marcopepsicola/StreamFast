@@ -84,7 +84,7 @@ Nuovi (nomi indicativi), tutti in `src/ui.rs`:
   note: causa e punti di modifica già noti: adatta a DeepSeek.
   `open_and_play` usa `versions_item_id`. "Aggiorna" toglie la voce da `streams_cache` e ricarica con `versions_item_id`, `versions_media_type`, titolo e anno della finestra.
   Con l'avvio automatico acceso, `load_streams` chiuderebbe l'elenco e farebbe partire un video: "Aggiorna" lascia l'elenco aperto e non avvia nulla. Un test anche per questo. Modello: `test_episode_picked_after_reopening_the_list_is_remembered_for_the_episode` (`:7974`).
-- T3 | next | title: Testo degli errori: messaggi del server in italiano, senza indirizzi né password | coder: opencode-go/deepseek | deps: T2 | files: src/aiostreams.rs, tests/ | verify: "$HOME/.cargo/bin/cargo.exe" test | reads: R1.3-002 | done-when: i test provano che server spento, codice 500, accesso rifiutato e risposta illeggibile danno ciascuno un messaggio in italiano, e che nessuno contiene l'indirizzo, l'uuid o la password
+- T3 | done | title: Testo degli errori: messaggi del server in italiano, senza indirizzi né password | coder: opencode-go/deepseek | deps: T2 | files: src/aiostreams.rs, tests/ | verify: "$HOME/.cargo/bin/cargo.exe" test | reads: R1.3-002 | done-when: i test provano che server spento, codice 500, accesso rifiutato e risposta illeggibile danno ciascuno un messaggio in italiano, e che nessuno contiene l'indirizzo, l'uuid o la password
   note: traduzione di testi in un solo file, provata da test: adatta a DeepSeek.
   Vale per profili, manifest, cataloghi, ricerca, Continua a guardare, stagioni, episodi, versioni e azioni; anche i testi `failed to parse ...` e `failed to fetch fallback profile ...`. I numeri 401 e 500 restano nel testo: `tests/aiostreams_mock_test.rs:119-122` e `tests/challenger_regression_test.rs:97-102` li cercano. Non toccare `fetch_tmdb_credentials`. Il testo di `ureq` non si copia: può contenere l'indirizzo.
 - T4 | title: Scheda e versioni: mostrare l'errore quando stagioni, episodi o versioni non arrivano | coder: opencode-go/deepseek | deps: T3 | files: src/ui.rs | verify: "$HOME/.cargo/bin/cargo.exe" test --lib | reads: R1.3-002 | done-when: per stagioni, episodi e versioni un test manda un errore e legge il messaggio sullo schermo, un altro manda una lista vuota e legge ancora il testo "Nessun ..." di oggi, e riprovando con successo il messaggio sparisce
@@ -112,3 +112,4 @@ Nuovi (nomi indicativi), tutti in `src/ui.rs`:
 ## Changes
 - 2026-12-29 router: T1 next -> done
 - 2026-12-29 router: T2 next -> done
+- 2026-12-29 router: T3 next -> done
