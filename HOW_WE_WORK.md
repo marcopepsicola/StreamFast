@@ -42,7 +42,7 @@ PY = C:/Users/97pap/AppData/Local/Programs/Python/Python315/python.exe
 - Oracles (the ground truth X3 names): the real libmpv for the player. Not oracles: `src/fixtures.rs` and `src/mock_server.rs`, invented data with no stated origin; a test green on them proves nothing about a real AIOStreams server
 - Data (Windows): `%APPDATA%\StreamFast\config.json` (holds the instance password in plaintext: never print it), `%LOCALAPPDATA%\StreamFast\` (`cache\`, libmpv DLLs, `mpv.log`); other OSes: `src/config.rs`, `src/cache.rs`
 - Generated (never hand-edited, H1): `target/`, `Cargo.lock` (cargo writes it), `assets/libmpv-2.dll` (CI downloads it; absent here)
-- Hand-edited: `src/`, `tests/`, `build.rs`, `Cargo.toml`, `assets/` (icons, fonts), `README.md`, `.github/workflows/build.yml`
+- Hand-edited: `src/`, `tests/`, `build.rs`, `Cargo.toml`, `assets/` (icons, fonts), `README.md`, `RELEASE_NOTES.md`, `.github/workflows/build.yml`
 - Scratch: all of a phase's work in `.run/` goes under `.run/<phase>/` (gitignored; never the system temp), nowhere
   else in `.run/`. It is a temp folder only, never a home for long-term content: what the project needs lives in its
   proper place in the repo, and nothing tracked points into `.run/`. A tool or coder deletes the copies it made
@@ -72,7 +72,7 @@ Long gates go through `tools/run.sh` with a raised timeout, never a poll loop.
 ## Environment <!-- roles: claude expert coder planner review auditor curator -->
 - OS / shells: Windows / bash, powershell
 - Python: C:/Users/97pap/AppData/Local/Programs/Python/Python315/python.exe (3.15.3)
-- Pins: crates by `Cargo.lock`; app version in `Cargo.toml`, copied by hand twice in `.github/workflows/build.yml` (macOS bundle). Not pinned: Rust (no toolchain file; 1.100.0 msvc here, stable in CI) and CI's libmpv (latest zhongfly/mpv-winbuild release)
+- Pins: crates by `Cargo.lock`; app version in `Cargo.toml`, copied by hand twice in `.github/workflows/build.yml` (macOS bundle); at every release also rewrite `RELEASE_NOTES.md` whole (plain Italian, only that version's news: it becomes the GitHub Release text). Not pinned: Rust (no toolchain file; 1.100.0 msvc here, stable in CI) and CI's libmpv (latest zhongfly/mpv-winbuild release)
 - Harness gotchas that bite here: cargo hides the output of passing tests: add `-- --nocapture` to see it
 
 ## External coders <!-- roles: claude expert planner -->
