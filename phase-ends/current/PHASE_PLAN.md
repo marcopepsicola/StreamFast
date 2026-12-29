@@ -97,7 +97,7 @@ Nuovi (nomi indicativi):
   note: logica in due funzioni piccole e provabili più un ritocco grafico: adatta a DeepSeek.
   `find_last_version` e `start_index` sostituiscono `pick_last_or_first`, che si toglie. Confronto: `version_id` esatto su tutta la lista, poi `release` senza distinguere maiuscole.
   Grafica: riusare lo stile della riga attiva più la scritta "Ultima versione"; scorrere fino alla riga una sola volta all'apertura, poi l'utente scorre libero. I test esistenti sull'elenco (`:6836`, `:6962`, `:7309`) restano verdi senza modifiche.
-- T5 | next | title: Continua a guardare: far partire subito il video con l'ultima versione usata | coder: opencode-go/deepseek | deps: T4 | files: src/ui.rs, HOW_WE_WORK.md | verify: "$HOME/.cargo/bin/cargo.exe" test | reads: R0-003, R1.2-001 | done-when: i test provano che dalla scheda il video parte con la versione ricordata, che si apre l'elenco se è sparita o, ad avvio automatico spento, mai scelta, che "Riproduci" sul film in evidenza apre ancora l'elenco e che chiudere la finestra durante il caricamento annulla l'avvio; `cargo test` completo è verde
+- T5 | done | title: Continua a guardare: far partire subito il video con l'ultima versione usata | coder: opencode-go/deepseek | deps: T4 | files: src/ui.rs, HOW_WE_WORK.md | verify: "$HOME/.cargo/bin/cargo.exe" test | reads: R0-003, R1.2-001 | done-when: i test provano che dalla scheda il video parte con la versione ricordata, che si apre l'elenco se è sparita o, ad avvio automatico spento, mai scelta, che "Riproduci" sul film in evidenza apre ancora l'elenco e che chiudere la finestra durante il caricamento annulla l'avvio; `cargo test` completo è verde
   note: usa la regola già provata in T4, cambia solo da dove arriva il clic: adatta a DeepSeek.
   Distinguere la scheda dal film in evidenza dove si assegna `play_item` (`:2967` e `:2926`). `resume_start_item_id` si azzera a ogni `load_streams`; all'arrivo dell'elenco il video parte solo se la finestra è ancora aperta su quel titolo.
   Un test ripete il milestone: scelta, salvataggio in una cartella temporanea, app nuova che rilegge la memoria, clic dalla scheda, stessa versione. Aggiornare in HOW_WE_WORK.md i numeri dei test (oggi 50 in tutto, 24 con `--lib`) con quelli contati.
@@ -118,3 +118,4 @@ Nuovi (nomi indicativi):
 - 2026-12-29 router: T2 next -> done
 - 2026-12-29 router: T3 next -> done
 - 2026-12-29 router: T4 next -> done
+- 2026-12-29 router: T5 next -> done
