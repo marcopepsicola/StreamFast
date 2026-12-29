@@ -83,7 +83,7 @@ Nuovi (nomi indicativi):
 
 ## Tasks
 
-- T1 | next | title: Dati finti: aggiungere gli identificativi AIOStreams al server Jellyfin dei test | coder: opencode-go/deepseek | files: tests/jellyfin_metadata_test.rs | verify: "$HOME/.cargo/bin/cargo.exe" test --test jellyfin_metadata_test | reads: R1.2-003, R1.2-002 | done-when: un test verde prova che `fetch_streams` legge `version_id` e `release` dal blocco `aiostreams`, uguali in due richieste di fila, e li lascia vuoti quando il blocco manca o contiene stringhe vuote
+- T1 | done | title: Dati finti: aggiungere gli identificativi AIOStreams al server Jellyfin dei test | coder: opencode-go/deepseek | files: tests/jellyfin_metadata_test.rs | verify: "$HOME/.cargo/bin/cargo.exe" test --test jellyfin_metadata_test | reads: R1.2-003, R1.2-002 | done-when: un test verde prova che `fetch_streams` legge `version_id` e `release` dal blocco `aiostreams`, uguali in due richieste di fila, e li lascia vuoti quando il blocco manca o contiene stringhe vuote
   note: modifica ripetitiva provata da un comando: adatta a DeepSeek.
   Usare un titolo nuovo nel server finto, senza cambiare `m1` e `m_edge`, già usati da altri test. Valori inventati ma nella forma vera: `id` esadecimale di 32 caratteri che comincia per `a6`, `release` esadecimale di 32 caratteri. Almeno due versioni con la stessa `release` e `id` diversi. Un commento dice che i dati sono inventati sul formato descritto in R1.2-002.
 - T2 | title: File della memoria: salvare le ultime versioni separate per profilo e titolo | coder: opencode-go/deepseek | deps: T1 | files: src/types.rs, src/cache.rs | verify: "$HOME/.cargo/bin/cargo.exe" test --lib cache | reads: R0-003 | done-when: i test provano che due profili ricordano versioni diverse per lo stesso titolo, che un file mancante o rovinato dà una memoria vuota senza errori e che la cancellazione funziona
@@ -114,3 +114,4 @@ Nuovi (nomi indicativi):
 - I due avvisi del compilatore a `src/ui.rs:2020` e `:2129` restano per la fase 1.3: non sono errori di questa fase.
 
 ## Changes
+- 2026-12-29 router: T1 next -> done
