@@ -179,7 +179,9 @@ def _scrub(text, key):
 
 def _headers(key):
     return {"Authorization": "Bearer " + key, "anthropic-version": "2023-06-01",
-            "content-type": "application/json"}
+            "content-type": "application/json",
+            # OpenCode Go: Cloudflare rejects urllib's default agent (1010) and the API wants a session id
+            "User-Agent": "pa3-ext", "x-opencode-session": str(uuid.uuid4())}
 
 
 def _post(url, key, model, max_tokens, timeout=60):
