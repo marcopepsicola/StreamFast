@@ -80,7 +80,7 @@ Nuovi, solo nel file di test (T2; nomi indicativi):
 - T4 | done | title: README corretto: citare libmpv come player principale e come lanciare i test | coder: opencode-go/deepseek | deps: T3 | files: README.md | verify: grep -n -i -E "libmpv|cargo test|ffmpeg" README.md | reads: R1.1-006 | done-when: il README cita libmpv come player principale con quello nativo di riserva, spiega `cargo test` e i suoi requisiti, e nessuna delle righe false elencate in R1.1-006 resta
   note: correzioni di testo puntuali, elenco già pronto: adatte a DeepSeek.
   Righe da correggere, ognuna ricontrollata sul codice prima: `:3` solo player nativi; `:8-10` nomi dei file pubblicati (confrontare con i passi di upload di `build.yml`); `:20-21` smoke test "headless", ma apre una finestra; `:23` "Start Mock", il pulsante è "Demo Mock"; `:29-36` requisiti per sistema senza libmpv; `:44` una build Windows locale senza `assets/libmpv-2.dll` non incorpora libmpv. Aggiungere una breve sezione sui test. Il README resta in inglese; solo le righe necessarie, niente riscrittura.
-- T5 | title: Pulizia della fase: spostare ciò che serve ancora fuori da .run/1.1/ | coder: none | deps: T4 | done-when: ciò che serve ancora al progetto da .run/1.1/ è al suo posto nel repo, e un'ultima esecuzione di `cargo test` è verde
+- T5 | next | title: Pulizia della fase: spostare ciò che serve ancora fuori da .run/1.1/ | coder: none | deps: T4 | done-when: ciò che serve ancora al progetto da .run/1.1/ è al suo posto nel repo, e un'ultima esecuzione di `cargo test` è verde
   Nessuna ricerca copre questo task: è il controllo di chiusura. Non cancellare `target/` (ignorata da git, serve alle prossime fasi).
 
 ## Risks
