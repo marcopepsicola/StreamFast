@@ -32,6 +32,8 @@ struct ApiEnvelope<T> {
     #[serde(default)]
     success: Option<bool>,
     data: Option<T>,
+    // Never surfaced: the server's error text can contain address, uuid or password.
+    #[allow(dead_code)]
     error: Option<serde_json::Value>,
 }
 
@@ -366,8 +368,7 @@ impl AioStreamsClient {
         }
         let url = format!("{}{}/manifest.json", self.config.base_url, self.stremio_prefix());
         let body = self.get_bytes(&url, false).map_err(HttpError::into_string)?;
-        serde_json::from_slice::<Manifest>(&body)
-            .map_err(|e| format!("failed to parse manifest JSON: {e}"))
+        parse_json::<Manifest>(&body)
     }
 
     pub fn report_playback_stopped(&self, item_id: &str, position_secs: f64) {
@@ -480,7 +481,8 @@ impl AioStreamsClient {
             "PlaybackPositionTicks": 0,
             "Played": false,
         });
-        let body = serde_json::to_vec(&payload).map_err(|e| format!("JSON encode error: {e}"))?;
+        let body = serde_json::to_vec(&payload)
+            .map_err(|_| "Impossibile preparare la richiesta.".to_string())?;
         self.agent
             .post(&url)
             .header("Content-Type", "application/json")
@@ -489,7 +491,7 @@ impl AioStreamsClient {
             .header("X-Emby-Token", &sess.access_token)
             .send(&body[..])
             .map(|_| ())
-            .map_err(|e| format!("Errore rimozione da Continua a guardare: {e}"))
+            .map_err(|e| HttpError::from_ureq(e).into_string())
     }
 
     fn jf_empty_action(&self, url: &str, token: &str, is_post: bool) -> Result<(), String> {
@@ -509,7 +511,7 @@ impl AioStreamsClient {
                 .call()
         };
         res.map(|_| ())
-            .map_err(|e| format!("Errore sincronizzazione AIOStreams: {e}"))
+            .map_err(|e| HttpError::from_ureq(e).into_string())
     }
 
     pub fn fetch_continue_watching(&self, profile_id: Option<&str>) -> Result<Vec<CatalogItem>, String> {
@@ -528,8 +530,7 @@ impl AioStreamsClient {
         let body = self
             .jf_get_bytes(&url, Some(&sess.access_token))
             .map_err(HttpError::into_string)?;
-        let env: JfItemsEnvelope = serde_json::from_slice(&body)
-            .map_err(|e| format!("failed to parse Resume items: {e}"))?;
+        let env: JfItemsEnvelope = parse_json(&body)?;
         let mut seen_series = std::collections::HashSet::new();
         let mut out = Vec::new();
         for it in env.items {
@@ -591,8 +592,8 @@ impl AioStreamsClient {
                 percent_encode(q),
             );
             match self.get_bytes(&url, false) {
-                Ok(body) => {
-                    if let Ok(dto) = serde_json::from_slice::<CatalogResponseDto>(&body) {
+                Ok(body) => match parse_json::<CatalogResponseDto>(&body) {
+                    Ok(dto) => {
                         for m in dto.metas {
                             if seen.insert(m.id.clone()) {
                                 out.push(CatalogItem {
@@ -617,7 +618,10 @@ impl AioStreamsClient {
                             }
                         }
                     }
-                }
+                    Err(e) => {
+                        last_err = Some(e);
+                    }
+                },
                 Err(e) => {
                     last_err = Some(e.into_string());
                 }
@@ -647,8 +651,7 @@ impl AioStreamsClient {
             percent_encode(catalog_id),
         );
         let body = self.get_bytes(&url, false).map_err(HttpError::into_string)?;
-        let dto: CatalogResponseDto = serde_json::from_slice(&body)
-            .map_err(|e| format!("failed to parse catalog JSON: {e}"))?;
+        let dto: CatalogResponseDto = parse_json(&body)?;
         Ok(dto
             .metas
             .into_iter()
@@ -690,8 +693,7 @@ impl AioStreamsClient {
             percent_encode(item_id),
         );
         let body = self.get_bytes(&url, false).map_err(HttpError::into_string)?;
-        let dto: StreamsResponseDto = serde_json::from_slice(&body)
-            .map_err(|e| format!("failed to parse streams JSON: {e}"))?;
+        let dto: StreamsResponseDto = parse_json(&body)?;
 
         let mut out = Vec::new();
         for s in dto.streams {
@@ -808,8 +810,7 @@ impl AioStreamsClient {
             percent_encode(series_id),
         );
         let body = self.get_bytes(&url, false).map_err(HttpError::into_string)?;
-        let dto: StremioMetaEnvelope = serde_json::from_slice(&body)
-            .map_err(|e| format!("failed to parse series meta JSON: {e}"))?;
+        let dto: StremioMetaEnvelope = parse_json(&body)?;
         Ok(dto.meta.map(|m| m.videos).unwrap_or_default())
     }
 
@@ -824,8 +825,7 @@ impl AioStreamsClient {
         let body = self
             .jf_get_bytes(&url, Some(&sess.access_token))
             .map_err(HttpError::into_string)?;
-        let env: JfItemsEnvelope = serde_json::from_slice(&body)
-            .map_err(|e| format!("failed to parse Jellyfin seasons: {e}"))?;
+        let env: JfItemsEnvelope = parse_json(&body)?;
         Ok(env
             .items
             .into_iter()
@@ -862,8 +862,7 @@ impl AioStreamsClient {
         let body = self
             .jf_get_bytes(&url, Some(&sess.access_token))
             .map_err(HttpError::into_string)?;
-        let env: JfItemsEnvelope = serde_json::from_slice(&body)
-            .map_err(|e| format!("failed to parse Jellyfin episodes: {e}"))?;
+        let env: JfItemsEnvelope = parse_json(&body)?;
         Ok(env
             .items
             .into_iter()
@@ -917,7 +916,7 @@ impl AioStreamsClient {
             self.fetch_image_network(&resolved)?
         };
         let img = image::load_from_memory(&bytes)
-            .map_err(|e| format!("failed to decode image from {resolved}: {e}"))?;
+            .map_err(|_| "Immagine illeggibile.".to_string())?;
         let rgba = img.to_rgba8();
         let (width, height) = rgba.dimensions();
         Ok(ImageRgba {
@@ -952,7 +951,8 @@ impl AioStreamsClient {
             "Username": self.config.uuid,
             "Pw": self.config.password,
         });
-        let body = serde_json::to_vec(&payload).map_err(|e| format!("JSON encode error: {e}"))?;
+        let body = serde_json::to_vec(&payload)
+            .map_err(|_| "Impossibile preparare la richiesta.".to_string())?;
         let resp = self
             .agent
             .post(&url)
@@ -960,21 +960,12 @@ impl AioStreamsClient {
             .header("Authorization", JF_AUTH_HEADER)
             .header("X-Emby-Authorization", JF_AUTH_HEADER)
             .send(&body[..])
-            .map_err(|e| match e {
-                ureq::Error::StatusCode(401) => {
-                    "Jellyfin auth 401: controlla UUID e Password".to_string()
-                }
-                ureq::Error::StatusCode(code) => {
-                    format!("Jellyfin auth HTTP error status {code}")
-                }
-                other => format!("Jellyfin auth request failed: {other}"),
-            })?;
+            .map_err(|e| HttpError::from_ureq(e).into_string())?;
         let bytes = resp
             .into_body()
             .read_to_vec()
-            .map_err(|e| format!("failed reading auth response: {e}"))?;
-        let auth: JfAuthResponse = serde_json::from_slice(&bytes)
-            .map_err(|e| format!("failed parsing Jellyfin auth response: {e}"))?;
+            .map_err(|_| HttpError::Interrupted.into_string())?;
+        let auth: JfAuthResponse = parse_json(&bytes)?;
         let sess = JellyfinSession {
             access_token: auth.access_token,
             user_id: auth.user.id,
@@ -1048,9 +1039,8 @@ impl AioStreamsClient {
             Ok(resp) => resp
                 .into_body()
                 .read_to_vec()
-                .map_err(|e| HttpError::Other(format!("failed reading response from {url}: {e}"))),
-            Err(ureq::Error::StatusCode(code)) => Err(HttpError::Status(code)),
-            Err(e) => Err(HttpError::Other(format!("HTTP request to {url} failed: {e}"))),
+                .map_err(|_| HttpError::Interrupted),
+            Err(e) => Err(HttpError::from_ureq(e)),
         }
     }
 
@@ -1118,8 +1108,7 @@ impl AioStreamsClient {
         let body = self
             .jf_get_bytes(&url, Some(&sess.access_token))
             .map_err(HttpError::into_string)?;
-        let env: JfItemsEnvelope = serde_json::from_slice(&body)
-            .map_err(|e| format!("failed to parse Jellyfin views: {e}"))?;
+        let env: JfItemsEnvelope = parse_json(&body)?;
         let catalogs = env
             .items
             .into_iter()
@@ -1157,8 +1146,7 @@ impl AioStreamsClient {
         let body = self
             .jf_get_bytes(&url, Some(&sess.access_token))
             .map_err(HttpError::into_string)?;
-        let env: JfItemsEnvelope = serde_json::from_slice(&body)
-            .map_err(|e| format!("failed to parse Jellyfin search results: {e}"))?;
+        let env: JfItemsEnvelope = parse_json(&body)?;
         Ok(env
             .items
             .into_iter()
@@ -1243,8 +1231,7 @@ impl AioStreamsClient {
         let body = self
             .jf_get_bytes(&url, Some(&sess.access_token))
             .map_err(HttpError::into_string)?;
-        let env: JfItemsEnvelope = serde_json::from_slice(&body)
-            .map_err(|e| format!("failed to parse Jellyfin items: {e}"))?;
+        let env: JfItemsEnvelope = parse_json(&body)?;
         Ok(env
             .items
             .into_iter()
@@ -1268,16 +1255,12 @@ impl AioStreamsClient {
             .header("X-Emby-Authorization", JF_AUTH_HEADER)
             .header("X-Emby-Token", &sess.access_token)
             .send(b"{}" as &[u8])
-            .map_err(|e| match e {
-                ureq::Error::StatusCode(code) => format!("PlaybackInfo HTTP error status {code}"),
-                other => format!("PlaybackInfo request failed: {other}"),
-            })?;
+            .map_err(|e| HttpError::from_ureq(e).into_string())?;
         let bytes = resp
             .into_body()
             .read_to_vec()
-            .map_err(|e| format!("failed reading PlaybackInfo response: {e}"))?;
-        let info: JfPlaybackInfoResponse = serde_json::from_slice(&bytes)
-            .map_err(|e| format!("failed parsing PlaybackInfo JSON: {e}"))?;
+            .map_err(|_| HttpError::Interrupted.into_string())?;
+        let info: JfPlaybackInfoResponse = parse_json(&bytes)?;
 
         let mut out = Vec::new();
         for ms in info.media_sources {
@@ -1567,7 +1550,7 @@ impl AioStreamsClient {
             Ok(body) => {
                 if let Ok(env) = serde_json::from_slice::<ApiEnvelope<UserDto>>(&body) {
                     if env.success == Some(false) {
-                        user_err = Some(format!("AIOStreams API error: {:?}", env.error));
+                        user_err = Some(HttpError::Refused.into_string());
                     } else if let Some(u) = env.data {
                         user_ok = true;
                         if let Some(u_uuid) = u.uuid {
@@ -1586,9 +1569,12 @@ impl AioStreamsClient {
                         name = u.name.or(u.username);
                         avatar_url = u.avatar_url;
                     } else {
-                        user_err = Some("failed to parse /api/v1/user JSON".to_string());
+                        user_err = Some(HttpError::Unreadable.into_string());
                     }
                 }
+            }
+            Err(HttpError::Status(404)) => {
+                // This server has no such page: the manifest's error is the useful one.
             }
             Err(e) => {
                 user_err = Some(e.into_string());
@@ -1615,11 +1601,9 @@ impl AioStreamsClient {
         }
 
         if !user_ok && !manifest_ok {
-            let u_err = user_err.unwrap_or_else(|| "unknown error".to_string());
-            let m_err = manifest_err.unwrap_or_else(|| "not requested".to_string());
-            return Err(format!(
-                "failed to fetch fallback profile (/api/v1/user: {u_err}; manifest: {m_err})"
-            ));
+            return Err(user_err
+                .or(manifest_err)
+                .unwrap_or_else(|| HttpError::Unreadable.into_string()));
         }
 
         let avatar_rgba = avatar_url
@@ -1673,25 +1657,59 @@ impl AioStreamsClient {
             Ok(resp) => resp
                 .into_body()
                 .read_to_vec()
-                .map_err(|e| HttpError::Other(format!("failed reading response from {url}: {e}"))),
-            Err(ureq::Error::StatusCode(code)) => Err(HttpError::Status(code)),
-            Err(e) => Err(HttpError::Other(format!("HTTP request to {url} failed: {e}"))),
+                .map_err(|_| HttpError::Interrupted),
+            Err(e) => Err(HttpError::from_ureq(e)),
         }
     }
 }
 
+// Carries only a kind, never server or client text: such text can include
+// the url, the uuid or the password.
 enum HttpError {
     Status(u16),
-    Other(String),
+    Unreachable,
+    Interrupted,
+    Unreadable,
+    Refused,
 }
 
 impl HttpError {
     fn into_string(self) -> String {
         match self {
-            HttpError::Status(code) => format!("HTTP error status {code}"),
-            HttpError::Other(msg) => msg,
+            HttpError::Status(code @ (401 | 403)) => format!(
+                "Accesso rifiutato dal server (codice {code}). Controlla UUID e password."
+            ),
+            HttpError::Status(404) => {
+                "Il server non ha trovato il contenuto richiesto (codice 404).".to_string()
+            }
+            HttpError::Status(code @ 500..=599) => {
+                format!("Il server ha un problema (codice {code}). Riprova tra poco.")
+            }
+            HttpError::Status(code) => {
+                format!("Il server ha risposto con un errore (codice {code}).")
+            }
+            HttpError::Unreachable => {
+                "Il server non risponde. Controlla l'indirizzo, la connessione e che il server sia acceso."
+                    .to_string()
+            }
+            HttpError::Interrupted => {
+                "La risposta del server si è interrotta. Riprova.".to_string()
+            }
+            HttpError::Unreadable => "Il server ha dato una risposta illeggibile.".to_string(),
+            HttpError::Refused => "Il server ha rifiutato la richiesta.".to_string(),
         }
     }
+
+    fn from_ureq(e: ureq::Error) -> Self {
+        match e {
+            ureq::Error::StatusCode(code) => HttpError::Status(code),
+            _ => HttpError::Unreachable,
+        }
+    }
+}
+
+fn parse_json<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, String> {
+    serde_json::from_slice(body).map_err(|_| HttpError::Unreadable.into_string())
 }
 
 fn normalize_config_url(config: &mut AioConfig) -> (String, bool) {
@@ -1721,7 +1739,7 @@ fn normalize_config_url(config: &mut AioConfig) -> (String, bool) {
 fn parse_profiles_json(body: &[u8], config: &AioConfig) -> Result<Vec<Profile>, String> {
     if let Ok(env) = serde_json::from_slice::<ApiEnvelope<ProfilesPayload>>(body) {
         if env.success == Some(false) {
-            return Err(format!("AIOStreams API error: {:?}", env.error));
+            return Err(HttpError::Refused.into_string());
         }
         if let Some(data) = env.data {
             return Ok(map_profile_dtos(data.profiles, config));
@@ -1729,7 +1747,7 @@ fn parse_profiles_json(body: &[u8], config: &AioConfig) -> Result<Vec<Profile>, 
     }
     if let Ok(env_vec) = serde_json::from_slice::<ApiEnvelope<Vec<ProfileDto>>>(body) {
         if env_vec.success == Some(false) {
-            return Err(format!("AIOStreams API error: {:?}", env_vec.error));
+            return Err(HttpError::Refused.into_string());
         }
         if let Some(data) = env_vec.data {
             return Ok(map_profile_dtos(data, config));
@@ -1738,7 +1756,7 @@ fn parse_profiles_json(body: &[u8], config: &AioConfig) -> Result<Vec<Profile>, 
     if let Ok(direct) = serde_json::from_slice::<ProfilesPayload>(body) {
         return Ok(map_profile_dtos(direct.profiles, config));
     }
-    Err("failed to parse profiles response JSON".to_string())
+    Err(HttpError::Unreadable.into_string())
 }
 
 fn map_profile_dtos(dtos: Vec<ProfileDto>, config: &AioConfig) -> Vec<Profile> {
