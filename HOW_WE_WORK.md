@@ -11,7 +11,7 @@ rules `rules/INDEX.md`; techniques `cookbook/INDEX.md`; ops detail `docs/ops/IND
 
 ## Developer <!-- roles: claude planner review auditor curator -->
 Who: marcopepsicola. Experience: beginner. Domain: StreamFast.
-Preferences: recommendations, not questions. Plain-English recaps at phase end. A notification
+Preferences: recommendations, not questions. No progress or phase-by-phase messages: report only when asked or when all work is done; at a gate, ask in a line or two (plain Italian). A notification
 whenever anything waits on them. Autonomy: full inside an approved plan; stop only at the two gates. Notification channel: toast.
 The developer pushes; agents never do. Releases: agents prepare version, notes, commit and local `v*` tag, then give one ready `! git push origin main vX.Y.Z` line (the tag builds the GitHub Release). They ratify rules at the next plan approval.
 

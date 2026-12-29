@@ -11,3 +11,4 @@
      or an earlier phase, or an id not in GENERATION_PLAN.md, routes now. -->
 
 - <note, correction, priority change, or question>
+- 2026-12-29 (developer, at phase 1.4): add %USERPROFILE%\.cargo\bin to the user Path so `cargo test` works in a new terminal.
