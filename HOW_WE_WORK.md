@@ -88,4 +88,4 @@ On failure: find the cause, fix the brief, retry DeepSeek (2 retries); still fai
 - `docs/retired/` — everything moved out of the load order
 
 ## Living docs <!-- roles: claude expert planner curator -->
-- `README.md`: what the app is, run flags, per-OS runtime needs, build steps; update in the same change as any of those (it still omits libmpv, the main player since v0.4.0)
+- `README.md`: what the app is, run flags, per-OS runtime needs, build steps; update in the same change as any of those
