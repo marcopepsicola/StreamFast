@@ -42,6 +42,7 @@ const ROUND_MD: Rounding = Rounding::same(10.0);
 const ROUND_LG: Rounding = Rounding::same(12.0);
 const SCRIM_COLOR: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 128);
 const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(90);
+const NOTICE_DURATION: Duration = Duration::from_secs(6);
 
 const PUBLIC_INSTANCES: &[(&str, &str)] = &[
     ("Personalizzato...", ""),
@@ -119,6 +120,13 @@ enum WorkerMsg {
         gen: u64,
         profile_id: Option<String>,
         res: Result<Vec<CatalogItem>, String>,
+    },
+    // No gen: the answer matters even after a reconnection.
+    ItemActionDone {
+        profile_id: Option<String>,
+        item_id: String,
+        action: ItemAction,
+        res: Result<(), String>,
     },
     SearchLoaded {
         gen: u64,
@@ -234,6 +242,8 @@ pub struct StreamFastApp {
     manifest: Option<Manifest>,
     resume_items: Vec<CatalogItem>,
     resume_error: Option<String>, // why "Continua a guardare" could not be loaded
+    resume_removing: HashSet<(Option<String>, String)>, // (profile id, item id) of cards hidden while removal is asked
+    notice: Option<(String, Instant)>, // failed-action message and when it goes away
     catalog_rows: HashMap<String, Vec<CatalogItem>>,
     catalog_errors: HashMap<String, String>, // why a catalog is missing, by catalog id
     row_scroll_offsets: HashMap<String, f32>,
@@ -474,6 +484,8 @@ impl StreamFastApp {
             manifest: cached_manifest,
             resume_items: Vec::new(),
             resume_error: None,
+            resume_removing: HashSet::new(),
+            notice: None,
             catalog_rows: cached_rows,
             catalog_errors: HashMap::new(),
             row_scroll_offsets: HashMap::new(),
@@ -1668,6 +1680,14 @@ impl StreamFastApp {
                             }
                         }
                     }
+                }
+                WorkerMsg::ItemActionDone {
+                    profile_id,
+                    item_id,
+                    action,
+                    res,
+                } => {
+                    self.finish_item_action(profile_id, item_id, action, res);
                 }
                 _ => {}
             }
@@ -3188,23 +3208,31 @@ impl StreamFastApp {
                 }
 
                 // Continue Watching row (16:9 landscape cards, synced per profile; click starts the remembered version)
-                if self.nav == NavFilter::Home && !self.resume_items.is_empty() {
-                    let resume_copy = self.resume_items.clone();
-                    if let Some(id) = draw_landscape_row(
-                        ui,
-                        "resume_row",
-                        "Continua a guardare",
-                        &resume_copy,
-                        &self.poster_textures,
-                        &self.backdrop_textures,
-                        &mut self.row_scroll_offsets,
-                    ) {
-                        if let Some(it) = self.items_by_id.get(&id).cloned() {
-                            play_item = Some(it);
-                            play_from_resume = true;
+                if self.nav == NavFilter::Home {
+                    let pid = self.active_profile_id.clone();
+                    let resume_copy: Vec<CatalogItem> = self
+                        .resume_items
+                        .iter()
+                        .filter(|it| !self.resume_removing.contains(&(pid.clone(), it.id.clone())))
+                        .cloned()
+                        .collect();
+                    if !resume_copy.is_empty() {
+                        if let Some(id) = draw_landscape_row(
+                            ui,
+                            "resume_row",
+                            "Continua a guardare",
+                            &resume_copy,
+                            &self.poster_textures,
+                            &self.backdrop_textures,
+                            &mut self.row_scroll_offsets,
+                        ) {
+                            if let Some(it) = self.items_by_id.get(&id).cloned() {
+                                play_item = Some(it);
+                                play_from_resume = true;
+                            }
                         }
+                        ui.add_space(30.0);
                     }
-                    ui.add_space(30.0);
                 }
 
                 // Film / Serie page: full grid; Home: big horizontal rows with hidden scrollbars + arrows
@@ -5265,6 +5293,130 @@ impl StreamFastApp {
             self.view = View::Browse;
         }
     }
+
+    fn render_notice(&mut self, ctx: &egui::Context) {
+        let Some((ref text, until)) = self.notice else {
+            return;
+        };
+        let now = Instant::now();
+        if now >= until {
+            self.notice = None;
+            return;
+        }
+        // A non-Area layer is painted after Areas of the same order, so Order::Debug
+        // keeps the notice over the versions list too; a painter takes no clicks.
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Debug,
+            egui::Id::new("action_notice"),
+        ));
+        let screen = ctx.screen_rect();
+        let wrap_width = (screen.width() - 80.0).clamp(160.0, 600.0);
+        let galley = painter.layout(
+            text.clone(),
+            FontId::proportional(14.0),
+            TEXT_PRIMARY,
+            wrap_width,
+        );
+        let box_size = galley.size() + Vec2::splat(16.0);
+        let box_rect = Rect::from_min_size(
+            Pos2::new(
+                screen.center().x - box_size.x / 2.0,
+                screen.bottom() - 24.0 - box_size.y,
+            ),
+            box_size,
+        );
+        painter.rect_filled(box_rect, Rounding::ZERO, BG_SURFACE);
+        painter.rect_stroke(
+            box_rect,
+            Rounding::ZERO,
+            Stroke::new(1.0_f32, Color32::from_rgb(255, 120, 120)),
+        );
+        painter.galley(box_rect.min + Vec2::splat(8.0), galley, TEXT_PRIMARY);
+        ctx.request_repaint_after(until.saturating_duration_since(Instant::now()));
+    }
+
+    fn run_pending_item_action(&mut self, ctx: &egui::Context) {
+        let pending_action = ctx.data_mut(|d| {
+            let id = egui::Id::new("pending_item_action");
+            let val = d.get_temp::<(String, ItemAction)>(id);
+            if val.is_some() {
+                d.remove::<(String, ItemAction)>(id);
+            }
+            val
+        });
+        if let Some((item_id, action)) = pending_action {
+            if matches!(action, ItemAction::RemoveResume) {
+                // Only hide the card: a refusal brings it back in place with its progress.
+                self.resume_removing
+                    .insert((self.active_profile_id.clone(), item_id.clone()));
+            }
+            let pid = self.active_profile_id.clone();
+            if let Some(ref client) = self.client {
+                let c = Arc::clone(client);
+                let tx = self.tx.clone();
+                let ctx = ctx.clone();
+                thread::spawn(move || {
+                    let res = match &action {
+                        ItemAction::Favorite(v) => {
+                            c.set_favorite(pid.as_deref(), &item_id, *v)
+                        }
+                        ItemAction::Played(v) => c.set_played(pid.as_deref(), &item_id, *v),
+                        ItemAction::Like(v) => {
+                            c.set_rating_likes(pid.as_deref(), &item_id, *v)
+                        }
+                        ItemAction::RemoveResume => {
+                            c.remove_from_continue_watching(pid.as_deref(), &item_id)
+                        }
+                    };
+                    let _ = tx.send(WorkerMsg::ItemActionDone {
+                        profile_id: pid,
+                        item_id,
+                        action,
+                        res,
+                    });
+                    ctx.request_repaint();
+                });
+            } else {
+                let _ = self.tx.send(WorkerMsg::ItemActionDone {
+                    profile_id: pid,
+                    item_id,
+                    action,
+                    res: Err("L'app non è collegata al server.".into()),
+                });
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    fn finish_item_action(
+        &mut self,
+        profile_id: Option<String>,
+        item_id: String,
+        action: ItemAction,
+        res: Result<(), String>,
+    ) {
+        if matches!(action, ItemAction::RemoveResume) {
+            self.resume_removing
+                .remove(&(profile_id.clone(), item_id.clone()));
+        }
+        match res {
+            Ok(()) => {
+                if matches!(action, ItemAction::RemoveResume)
+                    && profile_id == self.active_profile_id
+                {
+                    self.resume_items.retain(|it| it.id != item_id);
+                    if let Some(it) = self.items_by_id.get_mut(&item_id) {
+                        it.progress_percent = None;
+                    }
+                }
+            }
+            Err(e) => {
+                let name = self.items_by_id.get(&item_id).map(|it| it.name.as_str());
+                let text = format!("{} {e}", failed_action_text(&action, name));
+                self.notice = Some((text, Instant::now() + NOTICE_DURATION));
+            }
+        }
+    }
 }
 
 impl eframe::App for StreamFastApp {
@@ -5329,41 +5481,8 @@ impl eframe::App for StreamFastApp {
         self.render_detail_modal(ctx);
         self.render_versions_modal(ctx);
         self.render_settings_modal(ctx);
-
-        let pending_action = ctx.data_mut(|d| {
-            let id = egui::Id::new("pending_item_action");
-            let val = d.get_temp::<(String, ItemAction)>(id);
-            if val.is_some() {
-                d.remove::<(String, ItemAction)>(id);
-            }
-            val
-        });
-        if let Some((item_id, action)) = pending_action {
-            if matches!(action, ItemAction::RemoveResume) {
-                self.resume_items.retain(|it| it.id != item_id);
-                if let Some(it) = self.items_by_id.get_mut(&item_id) {
-                    it.progress_percent = None;
-                }
-            }
-            if let Some(ref client) = self.client {
-                let c = Arc::clone(client);
-                let pid = self.active_profile_id.clone();
-                thread::spawn(move || match action {
-                    ItemAction::Favorite(v) => {
-                        let _ = c.set_favorite(pid.as_deref(), &item_id, v);
-                    }
-                    ItemAction::Played(v) => {
-                        let _ = c.set_played(pid.as_deref(), &item_id, v);
-                    }
-                    ItemAction::Like(v) => {
-                        let _ = c.set_rating_likes(pid.as_deref(), &item_id, v);
-                    }
-                    ItemAction::RemoveResume => {
-                        let _ = c.remove_from_continue_watching(pid.as_deref(), &item_id);
-                    }
-                });
-            }
-        }
+        self.render_notice(ctx);
+        self.run_pending_item_action(ctx);
     }
 
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
@@ -5862,6 +5981,24 @@ enum ItemAction {
     Played(bool),
     Like(Option<bool>),
     RemoveResume,
+}
+
+fn failed_action_text(action: &ItemAction, name: Option<&str>) -> String {
+    let t = match name {
+        Some(n) => format!("\"{n}\""),
+        None => "il titolo".to_string(),
+    };
+    match action {
+        ItemAction::Favorite(true) => format!("Impossibile aggiungere {t} ai preferiti."),
+        ItemAction::Favorite(false) => format!("Impossibile rimuovere {t} dai preferiti."),
+        ItemAction::Played(true) => format!("Impossibile segnare {t} come visto."),
+        ItemAction::Played(false) => format!("Impossibile segnare {t} come non visto."),
+        ItemAction::Like(Some(_)) => format!("Impossibile salvare il voto per {t}."),
+        ItemAction::Like(None) => format!("Impossibile rimuovere il voto per {t}."),
+        ItemAction::RemoveResume => {
+            format!("Impossibile rimuovere {t} da Continua a guardare.")
+        }
+    }
 }
 
 fn title_font_family(ctx: &egui::Context) -> egui::FontFamily {
@@ -6798,6 +6935,8 @@ mod tests {
             manifest: None,
             resume_items: Vec::new(),
             resume_error: None,
+            resume_removing: HashSet::new(),
+            notice: None,
             catalog_rows: HashMap::new(),
             catalog_errors: HashMap::new(),
             row_scroll_offsets: HashMap::new(),
@@ -10265,6 +10404,568 @@ mod tests {
             err.rect.right() <= 700.0,
             "error overflows window: right={}",
             err.rect.right()
+        );
+    }
+
+    const S500: &str = "Il server ha un problema (codice 500). Riprova tra poco.";
+
+    fn serve_jellyfin_actions(status: u16) -> (String, mpsc::Receiver<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            while let Ok((mut conn, _)) = listener.accept() {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 1024];
+                loop {
+                    let Ok(n) = conn.read(&mut chunk) else {
+                        break;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let head_end = buf
+                    .windows(4)
+                    .position(|w| w == b"\r\n\r\n")
+                    .map(|p| p + 4)
+                    .unwrap_or(buf.len());
+                let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+                let request_line = head.lines().next().unwrap_or("").to_string();
+                let content_length: usize = head
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        if k.eq_ignore_ascii_case("content-length") {
+                            v.trim().parse::<usize>().ok()
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(0);
+                while buf.len() < head_end + content_length {
+                    match conn.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                        Err(_) => break,
+                    }
+                }
+                let (status_line, body) = if request_line.contains("AuthenticateByName") {
+                    (
+                        "HTTP/1.1 200 OK".to_string(),
+                        "{\"AccessToken\":\"t\",\"User\":{\"Id\":\"p1\",\"Name\":\"Uno\"}}"
+                            .to_string(),
+                    )
+                } else {
+                    let _ = tx.send(request_line);
+                    (format!("HTTP/1.1 {status} Error"), "{}".to_string())
+                };
+                let response = format!(
+                    "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = conn.write_all(response.as_bytes());
+                let _ = conn.flush();
+            }
+        });
+        (format!("http://{}/jellyfin", addr), rx)
+    }
+
+    fn make_action_app(status: u16) -> (StreamFastApp, mpsc::Receiver<String>) {
+        let (mut app, _log) = make_resume_card_app(false);
+        app.resume_items.clear();
+        for (id, name) in [("r1", "Film Uno"), ("r2", "Film Due"), ("r3", "Film Tre")] {
+            let mut item = make_resume_card_item(id, "movie", name);
+            item.progress_percent = Some(40.0);
+            app.items_by_id.insert(id.to_string(), item.clone());
+            app.resume_items.push(item);
+        }
+        let (base_url, rx) = serve_jellyfin_actions(status);
+        app.base_url = base_url;
+        app.uuid = "test-uuid".into();
+        app.password = "test-pass".into();
+        app.client = Some(Arc::new(AioStreamsClient::new(app.current_config())));
+        (app, rx)
+    }
+
+    fn ask_action(app: &mut StreamFastApp, ctx: &egui::Context, id: &str, action: ItemAction) {
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                egui::Id::new("pending_item_action"),
+                (id.to_string(), action),
+            );
+        });
+        app.run_pending_item_action(ctx);
+    }
+
+    fn wait_action(app: &mut StreamFastApp, ctx: &egui::Context) {
+        let msg = app
+            .rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("action answer did not arrive");
+        assert!(
+            matches!(msg, WorkerMsg::ItemActionDone { .. }),
+            "expected ItemActionDone"
+        );
+        app.tx.send(msg).unwrap();
+        app.process_messages(ctx);
+    }
+
+    fn action_frame(app: &mut StreamFastApp, ctx: &egui::Context) -> egui::FullOutput {
+        run_settled_frame(ctx, Vec2::new(1000.0, 2000.0), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.render_browse(ui, ctx);
+            });
+            app.render_notice(ctx);
+        })
+    }
+
+    #[test]
+    fn test_failed_favorite_shows_a_notice_that_goes_away() {
+        for (action, sentence) in [
+            (
+                ItemAction::Favorite(true),
+                "Impossibile aggiungere \"Film Uno\" ai preferiti.",
+            ),
+            (
+                ItemAction::Favorite(false),
+                "Impossibile rimuovere \"Film Uno\" dai preferiti.",
+            ),
+        ] {
+            let (mut app, req_rx) = make_action_app(500);
+            let ctx = egui::Context::default();
+            let out = action_frame(&mut app, &ctx);
+            let (_, texts) = collect_output(&out);
+            assert!(!texts.iter().any(|t| t.text.contains("Impossibile")));
+            ask_action(&mut app, &ctx, "r1", action);
+            wait_action(&mut app, &ctx);
+            let line = req_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("server got the favorite request");
+            assert!(
+                line.contains("/UserFavoriteItems/r1"),
+                "request line was {line:?}"
+            );
+            let out = action_frame(&mut app, &ctx);
+            let (_, texts) = collect_output(&out);
+            let expected = format!("{sentence} {S500}");
+            assert!(
+                texts.iter().any(|t| t.text == expected),
+                "notice not painted: {:?}",
+                texts.iter().map(|t| t.text.clone()).collect::<Vec<_>>()
+            );
+            app.notice.as_mut().unwrap().1 = Instant::now();
+            let out = action_frame(&mut app, &ctx);
+            let (_, texts) = collect_output(&out);
+            assert!(!texts.iter().any(|t| t.text.contains("Impossibile")));
+            assert!(app.notice.is_none());
+        }
+    }
+
+    #[test]
+    fn test_failed_played_shows_a_notice_that_goes_away() {
+        for (action, sentence) in [
+            (
+                ItemAction::Played(true),
+                "Impossibile segnare \"Film Uno\" come visto.",
+            ),
+            (
+                ItemAction::Played(false),
+                "Impossibile segnare \"Film Uno\" come non visto.",
+            ),
+        ] {
+            let (mut app, req_rx) = make_action_app(500);
+            let ctx = egui::Context::default();
+            let out = action_frame(&mut app, &ctx);
+            let (_, texts) = collect_output(&out);
+            assert!(!texts.iter().any(|t| t.text.contains("Impossibile")));
+            ask_action(&mut app, &ctx, "r1", action);
+            wait_action(&mut app, &ctx);
+            let line = req_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("server got the played request");
+            assert!(
+                line.contains("/UserPlayedItems/r1"),
+                "request line was {line:?}"
+            );
+            let out = action_frame(&mut app, &ctx);
+            let (_, texts) = collect_output(&out);
+            let expected = format!("{sentence} {S500}");
+            assert!(
+                texts.iter().any(|t| t.text == expected),
+                "notice not painted: {:?}",
+                texts.iter().map(|t| t.text.clone()).collect::<Vec<_>>()
+            );
+            app.notice.as_mut().unwrap().1 = Instant::now();
+            let out = action_frame(&mut app, &ctx);
+            let (_, texts) = collect_output(&out);
+            assert!(!texts.iter().any(|t| t.text.contains("Impossibile")));
+            assert!(app.notice.is_none());
+        }
+    }
+
+    #[test]
+    fn test_failed_rating_shows_a_notice_that_goes_away() {
+        for (action, sentence) in [
+            (
+                ItemAction::Like(Some(true)),
+                "Impossibile salvare il voto per \"Film Uno\".",
+            ),
+            (
+                ItemAction::Like(Some(false)),
+                "Impossibile salvare il voto per \"Film Uno\".",
+            ),
+            (
+                ItemAction::Like(None),
+                "Impossibile rimuovere il voto per \"Film Uno\".",
+            ),
+        ] {
+            let (mut app, req_rx) = make_action_app(500);
+            let ctx = egui::Context::default();
+            let out = action_frame(&mut app, &ctx);
+            let (_, texts) = collect_output(&out);
+            assert!(!texts.iter().any(|t| t.text.contains("Impossibile")));
+            ask_action(&mut app, &ctx, "r1", action);
+            wait_action(&mut app, &ctx);
+            let line = req_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("server got the rating request");
+            assert!(
+                line.contains("/UserItems/r1/Rating"),
+                "request line was {line:?}"
+            );
+            let out = action_frame(&mut app, &ctx);
+            let (_, texts) = collect_output(&out);
+            let expected = format!("{sentence} {S500}");
+            assert!(
+                texts.iter().any(|t| t.text == expected),
+                "notice not painted: {:?}",
+                texts.iter().map(|t| t.text.clone()).collect::<Vec<_>>()
+            );
+            app.notice.as_mut().unwrap().1 = Instant::now();
+            let out = action_frame(&mut app, &ctx);
+            let (_, texts) = collect_output(&out);
+            assert!(!texts.iter().any(|t| t.text.contains("Impossibile")));
+            assert!(app.notice.is_none());
+        }
+    }
+
+    #[test]
+    fn test_failed_removal_puts_the_card_back_in_place_with_its_progress() {
+        let (mut app, _req_rx) = make_action_app(500);
+        let ctx = egui::Context::default();
+        ask_action(&mut app, &ctx, "r2", ItemAction::RemoveResume);
+        let out = action_frame(&mut app, &ctx);
+        let (_, texts) = collect_output(&out);
+        assert!(!texts.iter().any(|t| t.text == "Film Due"));
+        assert!(texts.iter().any(|t| t.text == "Film Uno"));
+        assert!(texts.iter().any(|t| t.text == "Film Tre"));
+        assert!(!texts.iter().any(|t| t.text.contains("Impossibile")));
+
+        wait_action(&mut app, &ctx);
+        let out = action_frame(&mut app, &ctx);
+        let (rects, texts) = collect_output(&out);
+        let mut ordered: Vec<(f32, String)> = texts
+            .iter()
+            .filter(|t| ["Film Uno", "Film Due", "Film Tre"].contains(&t.text.as_str()))
+            .map(|t| (t.rect.left(), t.text.clone()))
+            .collect();
+        ordered.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        let mut names: Vec<&str> = Vec::new();
+        for (_, name) in &ordered {
+            if !names.contains(&name.as_str()) {
+                names.push(name.as_str());
+            }
+        }
+        assert_eq!(names, vec!["Film Uno", "Film Due", "Film Tre"]);
+
+        let bars: Vec<Rect> = rects
+            .iter()
+            .filter(|r| r.fill == ACCENT_RED && (r.rect.height() - 4.0).abs() < 0.01)
+            .map(|r| r.rect)
+            .collect();
+        assert_eq!(bars.len(), 3, "progress bars: {bars:?}");
+        let width = bars[0].width();
+        for bar in &bars {
+            assert!((bar.width() - width).abs() < 0.01, "bars={bars:?}");
+        }
+        let due = texts
+            .iter()
+            .filter(|t| t.text == "Film Due")
+            .min_by(|a, b| a.rect.left().partial_cmp(&b.rect.left()).unwrap())
+            .unwrap();
+        assert!(
+            bars.iter().any(|bar| (bar.left() - due.rect.left()).abs() <= 3.0),
+            "no bar under Film Due: bars={bars:?} due_left={}",
+            due.rect.left()
+        );
+
+        let expected = format!("Impossibile rimuovere \"Film Due\" da Continua a guardare. {S500}");
+        assert!(
+            texts.iter().any(|t| t.text == expected),
+            "notice not painted: {:?}",
+            texts.iter().map(|t| t.text.clone()).collect::<Vec<_>>()
+        );
+        app.notice.as_mut().unwrap().1 = Instant::now();
+        let out = action_frame(&mut app, &ctx);
+        let (_, texts) = collect_output(&out);
+        assert!(!texts.iter().any(|t| t.text.contains("Impossibile")));
+        assert!(app.notice.is_none());
+    }
+
+    #[test]
+    fn test_two_failed_removals_keep_the_order_of_the_cards() {
+        let (mut app, _req_rx) = make_action_app(500);
+        let ctx = egui::Context::default();
+        ask_action(&mut app, &ctx, "r1", ItemAction::RemoveResume);
+        ask_action(&mut app, &ctx, "r2", ItemAction::RemoveResume);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !app.resume_removing.is_empty() && Instant::now() < deadline {
+            app.process_messages(&ctx);
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            app.resume_removing.is_empty(),
+            "removal answers did not arrive"
+        );
+        let out = action_frame(&mut app, &ctx);
+        let (_, texts) = collect_output(&out);
+        let mut ordered: Vec<(f32, String)> = texts
+            .iter()
+            .filter(|t| ["Film Uno", "Film Due", "Film Tre"].contains(&t.text.as_str()))
+            .map(|t| (t.rect.left(), t.text.clone()))
+            .collect();
+        ordered.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        let mut names: Vec<&str> = Vec::new();
+        for (_, name) in &ordered {
+            if !names.contains(&name.as_str()) {
+                names.push(name.as_str());
+            }
+        }
+        assert_eq!(names, vec!["Film Uno", "Film Due", "Film Tre"]);
+    }
+
+    #[test]
+    fn test_failed_removal_does_not_touch_the_cards_of_another_profile() {
+        let (mut app, _req_rx) = make_action_app(500);
+        let ctx = egui::Context::default();
+        ask_action(&mut app, &ctx, "r2", ItemAction::RemoveResume);
+        app.active_profile_id = Some("p2".into());
+        let mut other = make_resume_card_item("x1", "movie", "Film Altro");
+        other.progress_percent = Some(40.0);
+        app.items_by_id.insert("x1".into(), other.clone());
+        app.resume_items = vec![other];
+        wait_action(&mut app, &ctx);
+        assert!(app.resume_removing.is_empty());
+        assert!(app.notice.is_some());
+        let out = action_frame(&mut app, &ctx);
+        let (_, texts) = collect_output(&out);
+        assert!(texts.iter().any(|t| t.text == "Film Altro"));
+        for name in ["Film Uno", "Film Due", "Film Tre"] {
+            assert!(
+                !texts.iter().any(|t| t.text == name),
+                "{name} painted: {:?}",
+                texts.iter().map(|t| t.text.clone()).collect::<Vec<_>>()
+            );
+        }
+        let expected = format!("Impossibile rimuovere \"Film Due\" da Continua a guardare. {S500}");
+        assert!(texts.iter().any(|t| t.text == expected));
+    }
+
+    #[test]
+    fn test_successful_actions_show_no_notice() {
+        let (mut app, _req_rx) = make_action_app(200);
+        let ctx = egui::Context::default();
+        for action in [
+            ItemAction::Favorite(true),
+            ItemAction::Favorite(false),
+            ItemAction::Played(true),
+            ItemAction::Played(false),
+            ItemAction::Like(Some(true)),
+            ItemAction::Like(Some(false)),
+            ItemAction::Like(None),
+        ] {
+            ask_action(&mut app, &ctx, "r1", action);
+            wait_action(&mut app, &ctx);
+            assert!(app.notice.is_none());
+            let out = action_frame(&mut app, &ctx);
+            let (_, texts) = collect_output(&out);
+            assert!(!texts.iter().any(|t| t.text.contains("Impossibile")));
+        }
+        ask_action(&mut app, &ctx, "r2", ItemAction::RemoveResume);
+        wait_action(&mut app, &ctx);
+        assert!(app.notice.is_none());
+        let out = action_frame(&mut app, &ctx);
+        let (_, texts) = collect_output(&out);
+        assert!(!texts.iter().any(|t| t.text.contains("Impossibile")));
+        assert!(!texts.iter().any(|t| t.text == "Film Due"));
+        let ids: Vec<&str> = app.resume_items.iter().map(|it| it.id.as_str()).collect();
+        assert_eq!(ids, vec!["r1", "r3"]);
+    }
+
+    #[test]
+    fn test_action_without_connection_shows_a_notice() {
+        let (mut app, _req_rx) = make_action_app(500);
+        app.client = None;
+        let ctx = egui::Context::default();
+        ask_action(&mut app, &ctx, "r1", ItemAction::Favorite(true));
+        wait_action(&mut app, &ctx);
+        let out = action_frame(&mut app, &ctx);
+        let (_, texts) = collect_output(&out);
+        let expected =
+            "Impossibile aggiungere \"Film Uno\" ai preferiti. L'app non è collegata al server.";
+        assert!(
+            texts.iter().any(|t| t.text == expected),
+            "notice not painted: {:?}",
+            texts.iter().map(|t| t.text.clone()).collect::<Vec<_>>()
+        );
+
+        ask_action(&mut app, &ctx, "r2", ItemAction::RemoveResume);
+        let out = action_frame(&mut app, &ctx);
+        let (_, texts) = collect_output(&out);
+        assert!(!texts.iter().any(|t| t.text == "Film Due"));
+        wait_action(&mut app, &ctx);
+        let out = action_frame(&mut app, &ctx);
+        let (_, texts) = collect_output(&out);
+        assert!(texts.iter().any(|t| t.text == "Film Due"));
+        let expected = "Impossibile rimuovere \"Film Due\" da Continua a guardare. L'app non è collegata al server.";
+        assert!(
+            texts.iter().any(|t| t.text == expected),
+            "notice not painted: {:?}",
+            texts.iter().map(|t| t.text.clone()).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn test_notice_is_drawn_over_the_versions_list_and_asks_to_be_redrawn() {
+        fn shape_has_text(shape: &egui::epaint::Shape, wanted: &str) -> bool {
+            match shape {
+                egui::epaint::Shape::Text(t) => t.galley.job.text == wanted,
+                egui::epaint::Shape::Vec(v) => v.iter().any(|s| shape_has_text(s, wanted)),
+                _ => false,
+            }
+        }
+
+        let (mut app, _req_rx) = make_action_app(500);
+        let ctx = egui::Context::default();
+        ask_action(&mut app, &ctx, "r1", ItemAction::Favorite(true));
+        wait_action(&mut app, &ctx);
+        let notice_text = app.notice.as_ref().unwrap().0.clone();
+
+        app.show_versions_modal = true;
+        app.streams = make_versions(3);
+        app.versions_item_id = Some("r1".into());
+        let size = Vec2::new(1000.0, 900.0);
+        let out = run_settled_frame(&ctx, size, |ctx| {
+            app.render_versions_modal(ctx);
+            app.render_notice(ctx);
+        });
+        let notice_text_i = out
+            .shapes
+            .iter()
+            .position(|cs| shape_has_text(&cs.shape, &notice_text))
+            .expect("notice text shape");
+        let notice_box_i = out
+            .shapes
+            .iter()
+            .position(|cs| {
+                matches!(
+                    &cs.shape,
+                    egui::epaint::Shape::Rect(r)
+                        if r.fill == BG_SURFACE && r.rect.width() < 700.0
+                )
+            })
+            .expect("notice box shape");
+        let modal_surface_i = out
+            .shapes
+            .iter()
+            .position(|cs| {
+                matches!(
+                    &cs.shape,
+                    egui::epaint::Shape::Rect(r)
+                        if r.fill == BG_SURFACE && r.rect.width() > 700.0
+                )
+            })
+            .expect("versions modal surface");
+        let versions_last_i = out
+            .shapes
+            .iter()
+            .enumerate()
+            .filter(|(_, cs)| {
+                ["Versione 1", "Versione 2", "Versione 3"]
+                    .iter()
+                    .any(|v| shape_has_text(&cs.shape, v))
+            })
+            .map(|(i, _)| i)
+            .max()
+            .expect("versions list rows");
+        let first_notice_i = notice_text_i.min(notice_box_i);
+        assert!(
+            modal_surface_i < first_notice_i,
+            "modal={modal_surface_i} notice={first_notice_i}"
+        );
+        assert!(
+            versions_last_i < first_notice_i,
+            "versions={versions_last_i} notice={first_notice_i}"
+        );
+        assert_eq!(
+            out.shapes.len() - first_notice_i,
+            3,
+            "notice layer must be painted after every other shape"
+        );
+
+        let (_, texts) = collect_output(&out);
+        let notice = texts
+            .iter()
+            .find(|t| t.text == notice_text)
+            .expect("notice text painted");
+        assert!(notice.rect.min.x >= 0.0 && notice.rect.min.y >= 0.0);
+        assert!(notice.rect.max.x <= size.x && notice.rect.max.y <= size.y);
+
+        let out = run_settled_frame(&ctx, size, |ctx| app.render_notice(ctx));
+        let repaint_delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        assert!(
+            repaint_delay <= NOTICE_DURATION,
+            "repaint_delay={repaint_delay:?}"
+        );
+        app.notice = None;
+        let out = run_settled_frame(&ctx, size, |ctx| app.render_notice(ctx));
+        let repaint_delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        assert!(
+            repaint_delay > NOTICE_DURATION,
+            "repaint_delay={repaint_delay:?}"
+        );
+    }
+
+    #[test]
+    fn test_long_notice_wraps_inside_the_window() {
+        let (mut app, _req_rx) = make_action_app(500);
+        let long_name = "Un titolo davvero molto lungo con molte parole che non finiscono mai e continuano ancora per superare i cento caratteri";
+        assert!(long_name.chars().count() >= 100);
+        app.items_by_id.get_mut("r1").unwrap().name = long_name.to_string();
+        let ctx = egui::Context::default();
+        ask_action(&mut app, &ctx, "r1", ItemAction::Favorite(true));
+        wait_action(&mut app, &ctx);
+        let out =
+            run_settled_frame(&ctx, Vec2::new(700.0, 600.0), |ctx| app.render_notice(ctx));
+        let (_, texts) = collect_output(&out);
+        let notice = texts
+            .iter()
+            .find(|t| t.text.starts_with("Impossibile aggiungere"))
+            .expect("notice text painted");
+        assert!(notice.rows > 1, "notice did not wrap: rows={}", notice.rows);
+        assert!(notice.rect.left() >= 0.0, "left={}", notice.rect.left());
+        assert!(notice.rect.right() <= 700.0, "right={}", notice.rect.right());
+        assert!(
+            notice.rect.bottom() <= 600.0,
+            "bottom={}",
+            notice.rect.bottom()
         );
     }
 }
