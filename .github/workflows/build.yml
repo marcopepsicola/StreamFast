@@ -65,8 +65,11 @@ jobs:
       - name: Fetch and embed libmpv-2.dll (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/zhongfly/mpv-winbuild/releases/latest" -Headers @{ "User-Agent" = "StreamFast-CI" }
+          # Authenticated call: anonymous API requests hit the shared-runner IP rate limit.
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/zhongfly/mpv-winbuild/releases/latest" -Headers @{ "User-Agent" = "StreamFast-CI"; "Authorization" = "Bearer $env:GH_TOKEN" }
           $asset = $rel.assets | Where-Object { $_.name -match "^mpv-dev-x86_64-.*\.7z$" -and $_.name -notmatch "v3" } | Select-Object -First 1
           if (-not $asset) {
             $asset = $rel.assets | Where-Object { $_.name -match "mpv-dev-x86_64.*\.7z$" } | Select-Object -First 1
