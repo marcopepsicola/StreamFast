@@ -147,9 +147,9 @@ jobs:
             <key>CFBundleIdentifier</key>
             <string>com.streamfast.app</string>
             <key>CFBundleVersion</key>
-            <string>1.1.7</string>
+            <string>1.2.0</string>
             <key>CFBundleShortVersionString</key>
-            <string>1.1.7</string>
+            <string>1.2.0</string>
             <key>CFBundleExecutable</key>
             <string>streamfast</string>
             <key>CFBundleIconFile</key>
@@ -181,3 +181,4 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: ${{ matrix.raw_file }}
+          body_path: RELEASE_NOTES.md
