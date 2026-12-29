@@ -179,10 +179,6 @@ struct CachedCatalogs {
     rows: std::collections::HashMap<String, Vec<CachedCatalogItem>>,
 }
 
-fn catalogs_path() -> Option<PathBuf> {
-    Some(cache_dir()?.join("catalogs.json"))
-}
-
 pub fn save_catalogs_in(
     dir: &Path,
     manifest: &crate::types::Manifest,
@@ -221,15 +217,6 @@ pub fn save_catalogs_in(
     };
     if let Ok(json) = serde_json::to_vec(&payload) {
         let _ = fs::write(path, json);
-    }
-}
-
-pub fn save_catalogs(
-    manifest: &crate::types::Manifest,
-    rows: &std::collections::HashMap<String, Vec<crate::types::CatalogItem>>,
-) {
-    if let Some(dir) = cache_dir() {
-        save_catalogs_in(&dir, manifest, rows);
     }
 }
 
@@ -279,10 +266,8 @@ pub fn load_catalogs() -> Option<(
     load_catalogs_in(&dir)
 }
 
-pub fn clear_catalogs() {
-    if let Some(path) = catalogs_path() {
-        let _ = fs::remove_file(path);
-    }
+pub fn clear_catalogs_in(dir: &Path) {
+    let _ = fs::remove_file(dir.join("catalogs.json"));
 }
 
 /// Profile id, then title id (movie or episode), to last-used version.

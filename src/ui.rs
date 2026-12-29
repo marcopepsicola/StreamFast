@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -125,6 +126,8 @@ enum WorkerMsg {
         profile_id: Option<String>,
         res: Result<Vec<CatalogItem>, String>,
     },
+    // No gen: the saved cache matters even after a reconnection.
+    CatalogsSaved,
     // No gen: the answer matters even after a reconnection.
     ItemActionDone {
         profile_id: Option<String>,
@@ -255,6 +258,11 @@ pub struct StreamFastApp {
     resume_removing: HashSet<(Option<String>, String)>, // (profile id, item id) of cards hidden while removal is asked
     notice: Option<(String, Instant)>, // failed-action message and when it goes away
     catalog_rows: HashMap<String, Vec<CatalogItem>>,
+    // Where catalogs.json is written; None outside Normal mode and in tests.
+    catalogs_dir: Option<PathBuf>,
+    catalogs_dirty: bool, // rows arrived since the last save started
+    catalogs_saver: Option<thread::JoinHandle<()>>,
+    catalogs_discard: bool, // the file must be deleted when the save in progress ends
     catalog_errors: HashMap<String, String>, // why a catalog is missing, by catalog id
     row_scroll_offsets: HashMap<String, f32>,
     items_by_id: HashMap<String, CatalogItem>,
@@ -407,6 +415,11 @@ impl StreamFastApp {
             (String::new(), String::new(), String::new(), None)
         };
 
+        let catalogs_dir = if mode == AppMode::Normal {
+            cache::cache_dir()
+        } else {
+            None
+        };
         let (tx, rx) = mpsc::channel();
         let smoke = smoke_outcome.map(|outcome| SmokeState {
             started_at: Instant::now(),
@@ -502,6 +515,10 @@ impl StreamFastApp {
             resume_removing: HashSet::new(),
             notice: None,
             catalog_rows: cached_rows,
+            catalogs_dir,
+            catalogs_dirty: false,
+            catalogs_saver: None,
+            catalogs_discard: false,
             catalog_errors: HashMap::new(),
             row_scroll_offsets: HashMap::new(),
             items_by_id: initial_items,
@@ -745,6 +762,7 @@ impl StreamFastApp {
         self.resume_items.clear();
         self.resume_positions.clear();
         self.catalog_rows.clear();
+        self.catalogs_dirty = false;
         self.resume_error = None;
         self.catalog_errors.clear();
         self.items_by_id.clear();
@@ -846,6 +864,38 @@ impl StreamFastApp {
                 });
                 ctx_c.request_repaint();
             });
+        }
+    }
+
+    fn save_catalogs_if_idle(&mut self, ctx: &egui::Context) {
+        if !self.catalogs_dirty || self.is_loading() || self.catalogs_saver.is_some() {
+            return;
+        }
+        let Some(dir) = self.catalogs_dir.clone() else {
+            return;
+        };
+        let Some(manifest) = self.manifest.clone() else {
+            return;
+        };
+        self.catalogs_dirty = false;
+        let rows = self.catalog_rows.clone();
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        self.catalogs_saver = Some(thread::spawn(move || {
+            cache::save_catalogs_in(&dir, &manifest, &rows);
+            let _ = tx.send(WorkerMsg::CatalogsSaved);
+            ctx.request_repaint();
+        }));
+    }
+
+    fn forget_saved_catalogs(&mut self) {
+        self.catalogs_dirty = false;
+        if let Some(dir) = self.catalogs_dir.as_deref() {
+            cache::clear_catalogs_in(dir);
+        }
+        if self.catalogs_saver.is_some() {
+            // The save still in progress would bring back the file once it ends.
+            self.catalogs_discard = true;
         }
     }
 
@@ -1526,11 +1576,7 @@ impl StreamFastApp {
                             if let Some(hero) = self.hero_item() {
                                 self.load_backdrop(&hero, ctx);
                             }
-                            if self.mode == AppMode::Normal {
-                                if let Some(ref m) = self.manifest {
-                                    cache::save_catalogs(m, &self.catalog_rows);
-                                }
-                            }
+                            self.catalogs_dirty = true;
                         }
                         Err(e) => {
                             self.fail_smoke(format!("Catalog error: {e}"), ctx);
@@ -1538,6 +1584,17 @@ impl StreamFastApp {
                         }
                     }
                     self.start_catalogs(ctx);
+                    self.save_catalogs_if_idle(ctx);
+                }
+                WorkerMsg::CatalogsSaved => {
+                    self.catalogs_saver = None;
+                    if self.catalogs_discard {
+                        self.catalogs_discard = false;
+                        if let Some(dir) = self.catalogs_dir.as_deref() {
+                            cache::clear_catalogs_in(dir);
+                        }
+                    }
+                    self.save_catalogs_if_idle(ctx);
                 }
                 WorkerMsg::SearchLoaded { gen, query, res } if gen == self.search_gen => {
                     self.search_loading = false;
@@ -2269,7 +2326,7 @@ impl StreamFastApp {
                 if self.mode == AppMode::Normal {
                     config::clear_config();
                     cache::clear_profiles();
-                    cache::clear_catalogs();
+                    self.forget_saved_catalogs();
                     cache::clear_last_versions();
                 }
                 self.view = View::Login;
@@ -2642,7 +2699,7 @@ impl StreamFastApp {
                     if self.mode == AppMode::Normal {
                         config::clear_config();
                         cache::clear_profiles();
-                        cache::clear_catalogs();
+                        self.forget_saved_catalogs();
                         cache::clear_last_versions();
                     }
                     self.view = View::Login;
@@ -2655,7 +2712,7 @@ impl StreamFastApp {
                     .on_hover_cursor(CursorIcon::PointingHand)
                     .clicked()
                 {
-                    crate::cache::clear_catalogs();
+                    self.forget_saved_catalogs();
                     self.streams_cache.clear();
                     self.seasons_cache.clear();
                     self.episodes_cache.clear();
@@ -3550,6 +3607,7 @@ impl StreamFastApp {
                 self.catalog_queue.request(id.clone());
             }
             self.start_catalogs(ctx);
+            self.save_catalogs_if_idle(ctx);
         }
 
         if let Some(id) = open_detail_id {
@@ -5731,6 +5789,15 @@ impl eframe::App for StreamFastApp {
     }
 
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        if let Some(handle) = self.catalogs_saver.take() {
+            let _ = handle.join();
+        }
+        if self.catalogs_discard {
+            self.catalogs_discard = false;
+            if let Some(dir) = self.catalogs_dir.as_deref() {
+                cache::clear_catalogs_in(dir);
+            }
+        }
         if self.active_playback_item_id.is_some() {
             let status = self.player.status();
             self.close_playback_and_report(&status, false, None);
@@ -7266,6 +7333,10 @@ mod tests {
             resume_removing: HashSet::new(),
             notice: None,
             catalog_rows: HashMap::new(),
+            catalogs_dir: None,
+            catalogs_dirty: false,
+            catalogs_saver: None,
+            catalogs_discard: false,
             catalog_errors: HashMap::new(),
             row_scroll_offsets: HashMap::new(),
             items_by_id: HashMap::new(),
@@ -11474,6 +11545,296 @@ mod tests {
                 );
             }
         }
+    }
+
+    static CATALOGS_TMP_SEQ: std::sync::atomic::AtomicU64 =
+        std::sync::atomic::AtomicU64::new(1);
+
+    fn catalogs_temp_dir(name: &str) -> PathBuf {
+        let base = std::env::var_os("STREAMFAST_TEST_TMPDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let d = base.join(format!(
+            "sf_ui_catalogs_{name}_{}_{}",
+            std::process::id(),
+            CATALOGS_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn send_three_catalogs(app: &mut StreamFastApp, ctx: &egui::Context) {
+        send_catalog(
+            app,
+            ctx,
+            "movies",
+            Ok(vec![make_resume_card_item("m1", "movie", "Film Uno")]),
+        );
+        send_catalog(
+            app,
+            ctx,
+            "new",
+            Ok(vec![make_resume_card_item("m2", "movie", "Film Due")]),
+        );
+        send_catalog(
+            app,
+            ctx,
+            "series",
+            Ok(vec![make_resume_card_item("s1", "series", "Serie Uno")]),
+        );
+    }
+
+    #[test]
+    fn test_catalogs_saved_after_all_three_arrive() {
+        let dir = catalogs_temp_dir("after_three");
+        let mut app = make_catalogs_app();
+        app.catalogs_dir = Some(dir.clone());
+        let ctx = egui::Context::default();
+
+        send_catalog(
+            &mut app,
+            &ctx,
+            "movies",
+            Ok(vec![make_resume_card_item("m1", "movie", "Film Uno")]),
+        );
+        assert!(app.catalogs_saver.is_none(), "no save while catalogs load");
+        assert!(app.catalogs_dirty);
+        assert!(!dir.join("catalogs.json").exists());
+
+        send_catalog(
+            &mut app,
+            &ctx,
+            "new",
+            Ok(vec![make_resume_card_item("m2", "movie", "Film Due")]),
+        );
+        assert!(app.catalogs_saver.is_none(), "no save while catalogs load");
+        assert!(app.catalogs_dirty);
+        assert!(!dir.join("catalogs.json").exists());
+
+        send_catalog(
+            &mut app,
+            &ctx,
+            "series",
+            Ok(vec![make_resume_card_item("s1", "series", "Serie Uno")]),
+        );
+        assert!(
+            app.catalogs_saver.is_some(),
+            "the last arrival must start the save"
+        );
+        assert!(pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
+            a.catalogs_saver.is_none()
+        }));
+        let (manifest, rows) = cache::load_catalogs_in(&dir).expect("catalogs.json written");
+        assert_eq!(manifest.catalogs.len(), 3);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows["movies"][0].name, "Film Uno");
+        assert_eq!(rows["new"][0].name, "Film Due");
+        assert_eq!(rows["series"][0].name, "Serie Uno");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_catalogs_saved_when_last_answer_is_an_error() {
+        let dir = catalogs_temp_dir("last_error");
+        let mut app = make_catalogs_app();
+        app.catalogs_dir = Some(dir.clone());
+        let ctx = egui::Context::default();
+
+        send_catalog(
+            &mut app,
+            &ctx,
+            "movies",
+            Ok(vec![make_resume_card_item("m1", "movie", "Film Uno")]),
+        );
+        send_catalog(
+            &mut app,
+            &ctx,
+            "new",
+            Ok(vec![make_resume_card_item("m2", "movie", "Film Due")]),
+        );
+        assert!(app.catalogs_saver.is_none());
+        assert!(!dir.join("catalogs.json").exists());
+
+        send_catalog(&mut app, &ctx, "series", Err("Il server non risponde.".into()));
+        assert!(
+            app.catalogs_saver.is_some(),
+            "the error as last answer must start the save"
+        );
+        assert!(pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
+            a.catalogs_saver.is_none()
+        }));
+        let (_, rows) = cache::load_catalogs_in(&dir).expect("catalogs.json written");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows["movies"][0].name, "Film Uno");
+        assert_eq!(rows["new"][0].name, "Film Due");
+        assert!(!rows.contains_key("series"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_catalog_arrival_during_save_starts_no_second_and_saves_newest() {
+        let dir = catalogs_temp_dir("arrival_during_save");
+        let mut app = make_catalogs_app();
+        app.catalogs_dir = Some(dir.clone());
+        let ctx = egui::Context::default();
+
+        send_three_catalogs(&mut app, &ctx);
+        assert!(pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
+            a.catalogs_saver.is_none()
+        }));
+        let path = dir.join("catalogs.json");
+        assert!(path.exists());
+        std::fs::remove_file(&path).unwrap();
+
+        // A save that stays in progress until the test releases it.
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let tx_done = app.tx.clone();
+        app.catalogs_saver = Some(thread::spawn(move || {
+            let _ = release_rx.recv();
+            let _ = tx_done.send(WorkerMsg::CatalogsSaved);
+        }));
+
+        send_catalog(
+            &mut app,
+            &ctx,
+            "movies",
+            Ok(vec![make_resume_card_item("m3", "movie", "Film Nuovo")]),
+        );
+        thread::sleep(Duration::from_millis(50));
+        assert!(app.catalogs_dirty, "the arrival must be remembered");
+        assert!(!path.exists(), "no second save may start while one runs");
+        assert!(
+            app.catalogs_saver
+                .as_ref()
+                .map(|h| !h.is_finished())
+                .unwrap_or(false),
+            "the blocked saver must still be the one in progress"
+        );
+
+        release_tx.send(()).unwrap();
+        assert!(pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
+            a.catalogs_saver.is_none() && path.exists()
+        }));
+        let (_, rows) = cache::load_catalogs_in(&dir).expect("catalogs.json written");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows["movies"][0].name, "Film Nuovo");
+        assert_eq!(rows["new"][0].name, "Film Due");
+        assert_eq!(rows["series"][0].name, "Serie Uno");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_forget_saved_catalogs_deletes_file_when_save_ends() {
+        let dir = catalogs_temp_dir("forget_during_save");
+        let mut app = make_catalogs_app();
+        app.catalogs_dir = Some(dir.clone());
+        let ctx = egui::Context::default();
+
+        send_three_catalogs(&mut app, &ctx);
+        assert!(pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
+            a.catalogs_saver.is_none()
+        }));
+        let path = dir.join("catalogs.json");
+        assert!(path.exists());
+
+        // A save in progress that writes the file when released.
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let tx_done = app.tx.clone();
+        let dir_w = dir.clone();
+        let manifest_w = app.manifest.clone().unwrap();
+        let rows_w = app.catalog_rows.clone();
+        app.catalogs_saver = Some(thread::spawn(move || {
+            let _ = release_rx.recv();
+            cache::save_catalogs_in(&dir_w, &manifest_w, &rows_w);
+            let _ = tx_done.send(WorkerMsg::CatalogsSaved);
+        }));
+
+        app.forget_saved_catalogs();
+        assert!(!app.catalogs_dirty);
+        assert!(app.catalogs_discard);
+        assert!(!path.exists(), "forget must delete the old file at once");
+
+        release_tx.send(()).unwrap();
+        assert!(pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
+            a.catalogs_saver.is_none()
+        }));
+        assert!(
+            !path.exists(),
+            "the save that ended must not bring the file back"
+        );
+        assert!(!app.catalogs_discard);
+        assert!(app.catalogs_saver.is_none(), "nothing is saved again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_on_exit_deletes_catalogs_file_marked_discarded() {
+        let dir = catalogs_temp_dir("on_exit_discard");
+        let mut app = make_catalogs_app();
+        app.catalogs_dir = Some(dir.clone());
+        let ctx = egui::Context::default();
+
+        send_three_catalogs(&mut app, &ctx);
+        assert!(pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
+            a.catalogs_saver.is_none()
+        }));
+        let path = dir.join("catalogs.json");
+        assert!(path.exists());
+
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let tx_done = app.tx.clone();
+        let dir_w = dir.clone();
+        let manifest_w = app.manifest.clone().unwrap();
+        let rows_w = app.catalog_rows.clone();
+        app.catalogs_saver = Some(thread::spawn(move || {
+            let _ = release_rx.recv();
+            cache::save_catalogs_in(&dir_w, &manifest_w, &rows_w);
+            let _ = tx_done.send(WorkerMsg::CatalogsSaved);
+        }));
+
+        app.forget_saved_catalogs();
+        release_tx.send(()).unwrap();
+        <StreamFastApp as eframe::App>::on_exit(&mut app, None);
+        assert!(
+            !path.exists(),
+            "on_exit must wait for the save and delete the discarded file"
+        );
+        assert!(app.catalogs_saver.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_no_catalogs_dir_starts_no_save() {
+        let mut app = make_catalogs_app();
+        assert!(app.catalogs_dir.is_none());
+        let ctx = egui::Context::default();
+
+        send_catalog(
+            &mut app,
+            &ctx,
+            "movies",
+            Ok(vec![make_resume_card_item("m1", "movie", "Film Uno")]),
+        );
+        assert!(app.catalogs_saver.is_none());
+        send_catalog(
+            &mut app,
+            &ctx,
+            "new",
+            Ok(vec![make_resume_card_item("m2", "movie", "Film Due")]),
+        );
+        assert!(app.catalogs_saver.is_none());
+        send_catalog(
+            &mut app,
+            &ctx,
+            "series",
+            Ok(vec![make_resume_card_item("s1", "series", "Serie Uno")]),
+        );
+        thread::sleep(Duration::from_millis(50));
+        assert!(
+            app.catalogs_saver.is_none(),
+            "without a cache folder no save starts"
+        );
     }
 
     #[test]
