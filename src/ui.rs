@@ -200,6 +200,10 @@ pub struct StreamFastApp {
     auto_play_first_stream: bool,
     top10_mode: String,
     top10_catalog_ids: Vec<String>,
+    tmdb_api_key: String,
+    default_volume: u8,
+    poster_labels_enabled: bool,
+    settings_tab: usize,
     catalog_modal: Option<(String, String)>,
 
     // Auth / instance state
@@ -313,8 +317,11 @@ impl StreamFastApp {
         let mut default_audio_lang = "IT".to_string();
         let mut default_sub_lang = "Nessuno".to_string();
         let mut auto_play_first_stream = false;
-        let mut top10_mode = "auto".to_string();
+        let mut top10_mode = "off".to_string();
         let mut top10_catalog_ids = Vec::new();
+        let mut tmdb_api_key = String::new();
+        let mut default_volume = 100u8;
+        let mut poster_labels_enabled = true;
 
         let (base_url, uuid, password, active_profile_id) = if let Some(ref srv) = mock_server {
             let cfg = srv.default_config();
@@ -334,10 +341,22 @@ impl StreamFastApp {
                     default_sub_lang = s;
                 }
                 auto_play_first_stream = saved.auto_play_first_stream;
-                if let Some(m) = saved.top10_mode.filter(|m| m == "auto" || m == "manual") {
+                if let Some(m) = saved
+                    .top10_mode
+                    .filter(|m| m == "off" || m == "auto" || m == "manual")
+                {
                     top10_mode = m;
                 }
                 top10_catalog_ids = saved.top10_catalog_ids;
+                if let Some(k) = saved.tmdb_api_key {
+                    tmdb_api_key = k;
+                }
+                if let Some(v) = saved.default_volume {
+                    default_volume = v.min(100);
+                }
+                if let Some(p) = saved.poster_labels_enabled {
+                    poster_labels_enabled = p;
+                }
                 auto_login_pending = true;
                 (saved.base_url, saved.uuid, saved.password, saved.active_profile_id)
             } else {
@@ -405,6 +424,10 @@ impl StreamFastApp {
             auto_play_first_stream,
             top10_mode,
             top10_catalog_ids,
+            tmdb_api_key,
+            default_volume,
+            poster_labels_enabled,
+            settings_tab: 0,
             catalog_modal: None,
             selected_instance_idx,
             base_url,
@@ -490,6 +513,14 @@ impl StreamFastApp {
 
         let mut fonts = egui::FontDefinitions::default();
         fonts.font_data.insert(
+            "inter_regular".to_owned(),
+            egui::FontData::from_static(include_bytes!("../assets/fonts/Inter-Regular.ttf")).into(),
+        );
+        fonts.font_data.insert(
+            "inter_semi".to_owned(),
+            egui::FontData::from_static(include_bytes!("../assets/fonts/Inter-SemiBold.ttf")).into(),
+        );
+        fonts.font_data.insert(
             "inter_bold".to_owned(),
             egui::FontData::from_static(include_bytes!("../assets/fonts/Inter-Bold.ttf")).into(),
         );
@@ -497,7 +528,19 @@ impl StreamFastApp {
             .families
             .entry(egui::FontFamily::Proportional)
             .or_default()
-            .insert(0, "inter_bold".to_owned());
+            .insert(0, "inter_regular".to_owned());
+        fonts
+            .families
+            .insert(
+                egui::FontFamily::Name("inter_semi".into()),
+                vec!["inter_semi".to_owned(), "inter_regular".to_owned()],
+            );
+        fonts
+            .families
+            .insert(
+                egui::FontFamily::Name("inter_bold".into()),
+                vec!["inter_bold".to_owned(), "inter_regular".to_owned()],
+            );
         ctx.set_fonts(fonts);
 
         let mut visuals = egui::Visuals::dark();
@@ -549,6 +592,12 @@ impl StreamFastApp {
             auto_play_first_stream: self.auto_play_first_stream,
             top10_mode: Some(self.top10_mode.clone()),
             top10_catalog_ids: self.top10_catalog_ids.clone(),
+            tmdb_api_key: {
+                let k = self.tmdb_api_key.trim();
+                (!k.is_empty()).then(|| k.to_string())
+            },
+            default_volume: Some(self.default_volume),
+            poster_labels_enabled: Some(self.poster_labels_enabled),
         }
     }
 
@@ -1991,146 +2040,232 @@ impl StreamFastApp {
                             });
                         });
                         ui.add_space(12.0);
-                        ui.separator();
-                        ui.add_space(16.0);
-
-                        ui.label(
-                            RichText::new("Lingua audio predefinita")
-                                .size(13.0)
-                                .color(TEXT_MUTED),
-                        );
-                        ui.add_space(6.0);
-                        egui::ComboBox::from_id_salt("pref_audio_lang")
-                            .width(ui.available_width())
-                            .selected_text(&self.default_audio_lang)
-                            .show_ui(ui, |ui| {
-                                for lang in AUDIO_LANG_OPTIONS {
-                                    if ui
-                                        .selectable_value(
-                                            &mut self.default_audio_lang,
-                                            (*lang).to_string(),
-                                            *lang,
-                                        )
-                                        .on_hover_cursor(CursorIcon::PointingHand)
-                                        .clicked()
-                                    {
-                                        changed = true;
-                                    }
-                                }
-                            });
-
-                        ui.add_space(16.0);
-                        ui.label(
-                            RichText::new("Lingua sottotitoli predefinita")
-                                .size(13.0)
-                                .color(TEXT_MUTED),
-                        );
-                        ui.add_space(6.0);
-                        egui::ComboBox::from_id_salt("pref_sub_lang")
-                            .width(ui.available_width())
-                            .selected_text(&self.default_sub_lang)
-                            .show_ui(ui, |ui| {
-                                for lang in SUB_LANG_OPTIONS {
-                                    if ui
-                                        .selectable_value(
-                                            &mut self.default_sub_lang,
-                                            (*lang).to_string(),
-                                            *lang,
-                                        )
-                                        .on_hover_cursor(CursorIcon::PointingHand)
-                                        .clicked()
-                                    {
-                                        changed = true;
-                                    }
-                                }
-                            });
-
-                        ui.add_space(16.0);
-                        if ui
-                            .checkbox(
-                                &mut self.auto_play_first_stream,
-                                RichText::new("Riproduci direttamente il primo flusso")
-                                    .size(13.0)
-                                    .color(Color32::WHITE),
-                            )
-                            .on_hover_cursor(CursorIcon::PointingHand)
-                            .changed()
-                        {
-                            changed = true;
-                        }
-
-                        ui.add_space(16.0);
-                        ui.label(
-                            RichText::new("Cataloghi con numeroni Top 10")
-                                .size(13.0)
-                                .color(TEXT_MUTED),
-                        );
-                        ui.add_space(6.0);
-                        let mode_lbl = if self.top10_mode == "manual" {
-                            "Manuale (scegli sotto)"
-                        } else {
-                            "Automatico (In tendenza / Top 10)"
-                        };
-                        egui::ComboBox::from_id_salt("top10_mode_combo")
-                            .width(ui.available_width())
-                            .selected_text(mode_lbl)
-                            .show_ui(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            for (idx, lbl) in
+                                [(0usize, "Generale"), (1, "TMDB"), (2, "Riproduzione")]
+                            {
+                                let active = self.settings_tab == idx;
                                 if ui
-                                    .selectable_value(
-                                        &mut self.top10_mode,
-                                        "auto".to_string(),
-                                        "Automatico (In tendenza / Top 10)",
-                                    )
-                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                    .clicked()
-                                {
-                                    changed = true;
-                                }
-                                if ui
-                                    .selectable_value(
-                                        &mut self.top10_mode,
-                                        "manual".to_string(),
-                                        "Manuale (scegli sotto)",
-                                    )
-                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                    .clicked()
-                                {
-                                    changed = true;
-                                }
-                            });
-                        if self.top10_mode == "manual" {
-                            if let Some(ref manifest) = self.manifest {
-                                ui.add_space(6.0);
-                                egui::ScrollArea::vertical()
-                                    .id_salt("top10_catalogs_scroll")
-                                    .max_height(120.0)
-                                    .show(ui, |ui| {
-                                        for cat in &manifest.catalogs {
-                                            let mut enabled =
-                                                self.top10_catalog_ids.contains(&cat.id);
-                                            if ui
-                                                .checkbox(
-                                                    &mut enabled,
-                                                    RichText::new(&cat.name)
-                                                        .size(12.5)
-                                                        .color(Color32::WHITE),
-                                                )
-                                                .on_hover_cursor(CursorIcon::PointingHand)
-                                                .changed()
-                                            {
-                                                if enabled {
-                                                    if !self.top10_catalog_ids.contains(&cat.id) {
-                                                        self.top10_catalog_ids
-                                                            .push(cat.id.clone());
-                                                    }
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(lbl)
+                                                .size(13.0)
+                                                .color(if active {
+                                                    Color32::WHITE
                                                 } else {
-                                                    self.top10_catalog_ids
-                                                        .retain(|id| id != &cat.id);
-                                                }
-                                                changed = true;
-                                            }
+                                                    TEXT_MUTED
+                                                }),
+                                        )
+                                        .fill(if active {
+                                            Color32::from_rgb(38, 44, 58)
+                                        } else {
+                                            Color32::TRANSPARENT
+                                        })
+                                        .stroke(if active {
+                                            Stroke::new(1.0_f32, BORDER_SUBTLE)
+                                        } else {
+                                            Stroke::NONE
+                                        })
+                                        .rounding(ROUND_SM),
+                                    )
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    self.settings_tab = idx;
+                                }
+                            }
+                        });
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(14.0);
+
+                        if self.settings_tab == 0 {
+                            ui.label(
+                                RichText::new("Lingua audio predefinita")
+                                    .size(13.0)
+                                    .color(TEXT_MUTED),
+                            );
+                            ui.add_space(6.0);
+                            egui::ComboBox::from_id_salt("pref_audio_lang")
+                                .width(ui.available_width())
+                                .selected_text(&self.default_audio_lang)
+                                .show_ui(ui, |ui| {
+                                    for lang in AUDIO_LANG_OPTIONS {
+                                        if ui
+                                            .selectable_value(
+                                                &mut self.default_audio_lang,
+                                                (*lang).to_string(),
+                                                *lang,
+                                            )
+                                            .on_hover_cursor(CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
+                                            changed = true;
                                         }
-                                    });
+                                    }
+                                });
+
+                            ui.add_space(14.0);
+                            ui.label(
+                                RichText::new("Lingua sottotitoli predefinita")
+                                    .size(13.0)
+                                    .color(TEXT_MUTED),
+                            );
+                            ui.add_space(6.0);
+                            egui::ComboBox::from_id_salt("pref_sub_lang")
+                                .width(ui.available_width())
+                                .selected_text(&self.default_sub_lang)
+                                .show_ui(ui, |ui| {
+                                    for lang in SUB_LANG_OPTIONS {
+                                        if ui
+                                            .selectable_value(
+                                                &mut self.default_sub_lang,
+                                                (*lang).to_string(),
+                                                *lang,
+                                            )
+                                            .on_hover_cursor(CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
+                                            changed = true;
+                                        }
+                                    }
+                                });
+
+                            ui.add_space(14.0);
+                            ui.label(
+                                RichText::new("Cataloghi con numeroni Top 10")
+                                    .size(13.0)
+                                    .color(TEXT_MUTED),
+                            );
+                            ui.add_space(6.0);
+                            let mode_lbl = match self.top10_mode.as_str() {
+                                "auto" => "Automatico (In tendenza / Top 10)",
+                                "manual" => "Manuale (scegli sotto)",
+                                _ => "Disattivato",
+                            };
+                            egui::ComboBox::from_id_salt("top10_mode_combo")
+                                .width(ui.available_width())
+                                .selected_text(mode_lbl)
+                                .show_ui(ui, |ui| {
+                                    for (val, lbl) in [
+                                        ("off", "Disattivato"),
+                                        ("auto", "Automatico (In tendenza / Top 10)"),
+                                        ("manual", "Manuale (scegli sotto)"),
+                                    ] {
+                                        if ui
+                                            .selectable_value(
+                                                &mut self.top10_mode,
+                                                val.to_string(),
+                                                lbl,
+                                            )
+                                            .on_hover_cursor(CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
+                                            changed = true;
+                                        }
+                                    }
+                                });
+                            if self.top10_mode == "manual" {
+                                if let Some(ref manifest) = self.manifest {
+                                    ui.add_space(6.0);
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("top10_catalogs_scroll")
+                                        .max_height(110.0)
+                                        .show(ui, |ui| {
+                                            for cat in &manifest.catalogs {
+                                                let mut enabled =
+                                                    self.top10_catalog_ids.contains(&cat.id);
+                                                if ui
+                                                    .checkbox(
+                                                        &mut enabled,
+                                                        RichText::new(&cat.name)
+                                                            .size(12.5)
+                                                            .color(Color32::WHITE),
+                                                    )
+                                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                                    .changed()
+                                                {
+                                                    if enabled {
+                                                        if !self.top10_catalog_ids.contains(&cat.id)
+                                                        {
+                                                            self.top10_catalog_ids
+                                                                .push(cat.id.clone());
+                                                        }
+                                                    } else {
+                                                        self.top10_catalog_ids
+                                                            .retain(|id| id != &cat.id);
+                                                    }
+                                                    changed = true;
+                                                }
+                                            }
+                                        });
+                                }
+                            }
+                        } else if self.settings_tab == 1 {
+                            ui.label(
+                                RichText::new("Chiave API TMDB (opzionale)")
+                                    .size(13.0)
+                                    .color(TEXT_MUTED),
+                            );
+                            ui.add_space(6.0);
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut self.tmdb_api_key)
+                                        .password(true)
+                                        .desired_width(ui.available_width())
+                                        .hint_text("Incolla la tua chiave TMDB v3"),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                            ui.add_space(10.0);
+                            ui.label(
+                                RichText::new(
+                                    "AIOStreams non espone la propria chiave server-side. Salvata solo in locale in config.json.",
+                                )
+                                .size(11.5)
+                                .color(PLACEHOLDER_COLOR),
+                            );
+                            ui.add_space(12.0);
+                            if ui
+                                .checkbox(
+                                    &mut self.poster_labels_enabled,
+                                    RichText::new("Etichette informative sui poster")
+                                        .size(13.0)
+                                        .color(Color32::WHITE),
+                                )
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        } else {
+                            if ui
+                                .checkbox(
+                                    &mut self.auto_play_first_stream,
+                                    RichText::new("Riproduci direttamente il primo flusso")
+                                        .size(13.0)
+                                        .color(Color32::WHITE),
+                                )
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                            ui.add_space(14.0);
+                            ui.label(
+                                RichText::new(format!("Volume iniziale: {}%", self.default_volume))
+                                    .size(13.0)
+                                    .color(TEXT_MUTED),
+                            );
+                            if ui
+                                .add(egui::Slider::new(&mut self.default_volume, 0..=100))
+                                .changed()
+                            {
+                                self.volume = self.default_volume as f32;
+                                self.player.set_volume(self.volume as f64);
+                                changed = true;
                             }
                         }
 
@@ -3331,9 +3466,26 @@ impl StreamFastApp {
                                                                     Vec2::new(134.0, 76.0),
                                                                     egui::Sense::hover(),
                                                                 );
-                                                            if let Some(tex) =
-                                                                self.episode_textures.get(&ep.id)
+                                                            if let Some(tex) = self
+                                                                .episode_textures
+                                                                .get(&ep.id)
+                                                                .or_else(|| {
+                                                                    self.backdrop_textures
+                                                                        .get(&item.id)
+                                                                })
+                                                                .or_else(|| {
+                                                                    self.poster_textures
+                                                                        .get(&item.id)
+                                                                })
                                                             {
+                                                                let tint = if self
+                                                                    .episode_textures
+                                                                    .contains_key(&ep.id)
+                                                                {
+                                                                    Color32::WHITE
+                                                                } else {
+                                                                    Color32::from_gray(165)
+                                                                };
                                                                 ui.painter().image(
                                                                     tex.id(),
                                                                     thumb_rect,
@@ -3341,13 +3493,46 @@ impl StreamFastApp {
                                                                         tex.size_vec2(),
                                                                         thumb_rect.size(),
                                                                     ),
-                                                                    Color32::WHITE,
+                                                                    tint,
                                                                 );
                                                             } else {
                                                                 ui.painter().rect_filled(
                                                                     thumb_rect,
-                                                                    Rounding::ZERO,
+                                                                    ROUND_SM,
                                                                     Color32::from_gray(30),
+                                                                );
+                                                            }
+                                                            let row_hovered = ui
+                                                                .ctx()
+                                                                .pointer_hover_pos()
+                                                                .map(|p| {
+                                                                    thumb_rect
+                                                                        .expand2(Vec2::new(
+                                                                            content_w, 12.0,
+                                                                        ))
+                                                                        .contains(p)
+                                                                })
+                                                                .unwrap_or(false);
+                                                            if row_hovered {
+                                                                ui.painter().rect_filled(
+                                                                    thumb_rect,
+                                                                    Rounding::ZERO,
+                                                                    Color32::from_rgba_unmultiplied(
+                                                                        0, 0, 0, 110,
+                                                                    ),
+                                                                );
+                                                                ui.painter().circle_filled(
+                                                                    thumb_rect.center(),
+                                                                    18.0,
+                                                                    Color32::from_rgba_unmultiplied(
+                                                                        18, 21, 28, 210,
+                                                                    ),
+                                                                );
+                                                                draw_icon_play(
+                                                                    ui.painter(),
+                                                                    thumb_rect.center()
+                                                                        + Vec2::new(1.0, 0.0),
+                                                                    Color32::WHITE,
                                                                 );
                                                             }
 
@@ -3384,73 +3569,91 @@ impl StreamFastApp {
                                                                 } else {
                                                                     text_w
                                                                 };
-                                                                let mut rt_pos_rect = Rect::NOTHING;
+                                                                let mut title_center_y = 0.0_f32;
+                                                                let mut rt_right = 0.0_f32;
                                                                 ui.horizontal(|ui| {
                                                                     ui.spacing_mut()
                                                                         .item_spacing
                                                                         .x = 6.0;
-                                                                    ui.allocate_ui_with_layout(
-                                                                        Vec2::new(title_w, 0.0),
-                                                                        Layout::top_down(
-                                                                            Align::LEFT,
-                                                                        ),
-                                                                        |ui| {
-                                                                            ui.set_max_width(
-                                                                                title_w,
-                                                                            );
-                                                                            ui.add(
-                                                                                egui::Label::new(
-                                                                                    RichText::new(
-                                                                                        truncate_text(
-                                                                                            &ep.name,
-                                                                                            72,
+                                                                    let title_out = ui
+                                                                        .allocate_ui_with_layout(
+                                                                            Vec2::new(title_w, 0.0),
+                                                                            Layout::top_down(
+                                                                                Align::LEFT,
+                                                                            ),
+                                                                            |ui| {
+                                                                                ui.set_max_width(
+                                                                                    title_w,
+                                                                                );
+                                                                                ui.add(
+                                                                                    egui::Label::new(
+                                                                                        RichText::new(
+                                                                                            truncate_text(
+                                                                                                &ep.name,
+                                                                                                72,
+                                                                                            ),
+                                                                                        )
+                                                                                        .family(
+                                                                                            title_font_family(ui.ctx()),
+                                                                                        )
+                                                                                        .size(14.5)
+                                                                                        .color(
+                                                                                            Color32::WHITE,
                                                                                         ),
                                                                                     )
-                                                                                    .size(14.5)
-                                                                                    .strong()
-                                                                                    .color(
-                                                                                        Color32::WHITE,
-                                                                                    ),
-                                                                                )
-                                                                                .wrap(),
-                                                                            );
-                                                                        },
-                                                                    );
+                                                                                    .wrap(),
+                                                                                );
+                                                                            },
+                                                                        );
+                                                                    title_center_y =
+                                                                        title_out.response.rect.top()
+                                                                            + 9.5;
                                                                     if runtime_w > 0.0 {
                                                                         let (r, _) = ui
                                                                             .allocate_exact_size(
                                                                                 Vec2::new(
-                                                                                    runtime_w, 18.0,
+                                                                                    runtime_w, 19.0,
                                                                                 ),
                                                                                 egui::Sense::hover(),
                                                                             );
-                                                                        rt_pos_rect = r;
+                                                                        rt_right = r.right();
                                                                     }
                                                                 });
                                                                 if let Some(ref rt) = runtime_text {
                                                                     ui.painter().text(
                                                                         Pos2::new(
-                                                                            rt_pos_rect.right(),
-                                                                            rt_pos_rect.top() + 1.0,
+                                                                            rt_right,
+                                                                            title_center_y,
                                                                         ),
-                                                                        egui::Align2::RIGHT_TOP,
+                                                                        egui::Align2::RIGHT_CENTER,
                                                                         rt,
                                                                         FontId::proportional(12.5),
                                                                         TEXT_MUTED,
                                                                     );
                                                                 }
-                                                                if let Some(ref d) = ep.description
-                                                                {
+                                                                let desc_text = ep
+                                                                    .description
+                                                                    .as_deref()
+                                                                    .filter(|s| {
+                                                                        !s.trim().is_empty()
+                                                                    })
+                                                                    .map(|s| truncate_text(s, 175))
+                                                                    .or_else(|| {
+                                                                        ep.premiere_date
+                                                                            .as_deref()
+                                                                            .map(|d| {
+                                                                                format!(
+                                                                                    "In arrivo: {d}"
+                                                                                )
+                                                                            })
+                                                                    });
+                                                                if let Some(d) = desc_text {
                                                                     ui.add_space(4.0);
                                                                     ui.add(
                                                                         egui::Label::new(
-                                                                            RichText::new(
-                                                                                truncate_text(
-                                                                                    d, 175,
-                                                                                ),
-                                                                            )
-                                                                            .size(12.5)
-                                                                            .color(TEXT_MUTED),
+                                                                            RichText::new(d)
+                                                                                .size(12.5)
+                                                                                .color(TEXT_MUTED),
                                                                         )
                                                                         .wrap(),
                                                                     );
@@ -4719,6 +4922,41 @@ impl eframe::App for StreamFastApp {
         self.render_detail_modal(ctx);
         self.render_versions_modal(ctx);
         self.render_settings_modal(ctx);
+
+        let pending_action = ctx.data_mut(|d| {
+            let id = egui::Id::new("pending_item_action");
+            let val = d.get_temp::<(String, ItemAction)>(id);
+            if val.is_some() {
+                d.remove::<(String, ItemAction)>(id);
+            }
+            val
+        });
+        if let Some((item_id, action)) = pending_action {
+            if matches!(action, ItemAction::RemoveResume) {
+                self.resume_items.retain(|it| it.id != item_id);
+                if let Some(it) = self.items_by_id.get_mut(&item_id) {
+                    it.progress_percent = None;
+                }
+            }
+            if let Some(ref client) = self.client {
+                let c = Arc::clone(client);
+                let pid = self.active_profile_id.clone();
+                thread::spawn(move || match action {
+                    ItemAction::Favorite(v) => {
+                        let _ = c.set_favorite(pid.as_deref(), &item_id, v);
+                    }
+                    ItemAction::Played(v) => {
+                        let _ = c.set_played(pid.as_deref(), &item_id, v);
+                    }
+                    ItemAction::Like(v) => {
+                        let _ = c.set_rating_likes(pid.as_deref(), &item_id, v);
+                    }
+                    ItemAction::RemoveResume => {
+                        let _ = c.remove_from_continue_watching(pid.as_deref(), &item_id);
+                    }
+                });
+            }
+        }
     }
 
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
@@ -4866,6 +5104,9 @@ fn should_show_top10(
     catalog_id: &str,
     catalog_name: &str,
 ) -> bool {
+    if mode == "off" {
+        return false;
+    }
     if mode == "manual" {
         return manual_ids.iter().any(|id| id == catalog_id);
     }
@@ -4892,7 +5133,7 @@ fn draw_catalog_row(
         let header_resp = ui
             .add(
                 egui::Label::new(
-                    RichText::new(format!("{title}  >"))
+                    RichText::new(title)
                         .size(21.0)
                         .strong()
                         .color(TEXT_PRIMARY),
@@ -5140,7 +5381,67 @@ fn draw_poster_card(
         FontId::proportional(13.5),
         if hovered { Color32::WHITE } else { TEXT_MUTED },
     );
+    let item_id_ctx = item.id.clone();
+    let has_progress = item.progress_percent.is_some();
+    resp.context_menu(|ui| {
+        let mut chosen: Option<ItemAction> = None;
+        if ui.button("Aggiungi ai preferiti").clicked() {
+            chosen = Some(ItemAction::Favorite(true));
+        }
+        if ui.button("Rimuovi dai preferiti").clicked() {
+            chosen = Some(ItemAction::Favorite(false));
+        }
+        ui.separator();
+        if ui.button("Mi piace").clicked() {
+            chosen = Some(ItemAction::Like(Some(true)));
+        }
+        if ui.button("Non mi piace").clicked() {
+            chosen = Some(ItemAction::Like(Some(false)));
+        }
+        if ui.button("Rimuovi voto").clicked() {
+            chosen = Some(ItemAction::Like(None));
+        }
+        ui.separator();
+        if ui.button("Segna come visto").clicked() {
+            chosen = Some(ItemAction::Played(true));
+        }
+        if ui.button("Segna come non visto").clicked() {
+            chosen = Some(ItemAction::Played(false));
+        }
+        if has_progress {
+            ui.separator();
+            if ui.button("Rimuovi da Continua a guardare").clicked() {
+                chosen = Some(ItemAction::RemoveResume);
+            }
+        }
+        if let Some(action) = chosen {
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(
+                    egui::Id::new("pending_item_action"),
+                    (item_id_ctx.clone(), action),
+                );
+            });
+            ui.close_menu();
+        }
+    });
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+#[derive(Clone, Debug)]
+enum ItemAction {
+    Favorite(bool),
+    Played(bool),
+    Like(Option<bool>),
+    RemoveResume,
+}
+
+fn title_font_family(ctx: &egui::Context) -> egui::FontFamily {
+    let inter_bold = egui::FontFamily::Name("inter_bold".into());
+    if ctx.fonts(|f| f.families().iter().any(|fam| *fam == inter_bold)) {
+        inter_bold
+    } else {
+        egui::FontFamily::Proportional
+    }
 }
 
 fn select_similar_movies(
@@ -5993,6 +6294,10 @@ mod tests {
             auto_play_first_stream: false,
             top10_mode: "auto".into(),
             top10_catalog_ids: Vec::new(),
+            tmdb_api_key: String::new(),
+            default_volume: 100,
+            poster_labels_enabled: true,
+            settings_tab: 0,
             catalog_modal: None,
             selected_instance_idx: 0,
             base_url: String::new(),
@@ -6191,6 +6496,7 @@ mod tests {
                 description: Some(long_desc.clone()),
                 runtime_minutes: Some(58),
                 image_url: None,
+            premiere_date: None,
             },
             Episode {
                 id: "ep2".into(),
@@ -6200,6 +6506,7 @@ mod tests {
                 description: Some(long_desc.clone()),
                 runtime_minutes: Some(52),
                 image_url: None,
+            premiere_date: None,
             },
             Episode {
                 id: "ep3".into(),
@@ -6209,6 +6516,7 @@ mod tests {
                 description: Some(long_desc),
                 runtime_minutes: Some(49),
                 image_url: None,
+            premiere_date: None,
             },
         ];
 
@@ -7077,6 +7385,7 @@ mod tests {
             description: None,
             runtime_minutes: None,
             image_url: None,
+            premiere_date: None,
         }];
         let _ = app.tx.send(WorkerMsg::EpisodesLoaded {
             gen: app.generation,
@@ -7090,6 +7399,7 @@ mod tests {
                 description: None,
                 runtime_minutes: None,
                 image_url: None,
+            premiere_date: None,
             }]),
         });
         app.process_messages(&ctx);

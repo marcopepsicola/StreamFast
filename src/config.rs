@@ -97,6 +97,9 @@ mod tests {
             auto_play_first_stream: false,
             top10_mode: None,
             top10_catalog_ids: Vec::new(),
+            tmdb_api_key: None,
+            default_volume: None,
+            poster_labels_enabled: None,
         };
         save_config_at(&path, &cfg).unwrap();
         assert_eq!(load_config_at(&path), Some(cfg.clone()));

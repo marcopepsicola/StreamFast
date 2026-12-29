@@ -109,6 +109,9 @@ fn returns_401_on_invalid_credentials() {
         auto_play_first_stream: false,
             top10_mode: None,
             top10_catalog_ids: Vec::new(),
+            tmdb_api_key: None,
+            default_volume: None,
+            poster_labels_enabled: None,
     };
     let client = AioStreamsClient::new(bad_cfg);
 
@@ -248,6 +251,9 @@ fn profiles_404_falls_back_to_user_and_manifest() {
         auto_play_first_stream: false,
             top10_mode: None,
             top10_catalog_ids: Vec::new(),
+            tmdb_api_key: None,
+            default_volume: None,
+            poster_labels_enabled: None,
             default_sub_lang: None,
     });
     let profiles = client.fetch_profiles().expect("fallback profile");

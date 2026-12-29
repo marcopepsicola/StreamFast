@@ -222,6 +222,8 @@ struct JfItem {
     series_name: Option<String>,
     #[serde(default, rename = "RunTimeTicks")]
     run_time_ticks: Option<u64>,
+    #[serde(default, rename = "PremiereDate")]
+    premiere_date: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -383,6 +385,123 @@ impl AioStreamsClient {
                 .header("X-Emby-Token", &sess.access_token)
                 .send(&body[..]);
         }
+    }
+
+    pub fn set_favorite(
+        &self,
+        profile_id: Option<&str>,
+        item_id: &str,
+        favorite: bool,
+    ) -> Result<(), String> {
+        if !self.is_jellyfin {
+            return Ok(());
+        }
+        let sess = self.jf_session_for_profile(profile_id)?;
+        let url = format!(
+            "{}/UserFavoriteItems/{}",
+            self.config.base_url,
+            percent_encode(item_id),
+        );
+        self.jf_empty_action(&url, &sess.access_token, favorite)
+    }
+
+    pub fn set_played(
+        &self,
+        profile_id: Option<&str>,
+        item_id: &str,
+        played: bool,
+    ) -> Result<(), String> {
+        if !self.is_jellyfin {
+            return Ok(());
+        }
+        let sess = self.jf_session_for_profile(profile_id)?;
+        let url = format!(
+            "{}/UserPlayedItems/{}",
+            self.config.base_url,
+            percent_encode(item_id),
+        );
+        self.jf_empty_action(&url, &sess.access_token, played)
+    }
+
+    pub fn set_rating_likes(
+        &self,
+        profile_id: Option<&str>,
+        item_id: &str,
+        likes: Option<bool>,
+    ) -> Result<(), String> {
+        if !self.is_jellyfin {
+            return Ok(());
+        }
+        let sess = self.jf_session_for_profile(profile_id)?;
+        match likes {
+            Some(v) => {
+                let url = format!(
+                    "{}/UserItems/{}/Rating?Likes={}",
+                    self.config.base_url,
+                    percent_encode(item_id),
+                    if v { "true" } else { "false" },
+                );
+                self.jf_empty_action(&url, &sess.access_token, true)
+            }
+            None => {
+                let url = format!(
+                    "{}/UserItems/{}/Rating",
+                    self.config.base_url,
+                    percent_encode(item_id),
+                );
+                self.jf_empty_action(&url, &sess.access_token, false)
+            }
+        }
+    }
+
+    pub fn remove_from_continue_watching(
+        &self,
+        profile_id: Option<&str>,
+        item_id: &str,
+    ) -> Result<(), String> {
+        if !self.is_jellyfin {
+            return Ok(());
+        }
+        let sess = self.jf_session_for_profile(profile_id)?;
+        let url = format!(
+            "{}/UserItems/{}/UserData",
+            self.config.base_url,
+            percent_encode(item_id),
+        );
+        let payload = serde_json::json!({
+            "PlaybackPositionTicks": 0,
+            "Played": false,
+        });
+        let body = serde_json::to_vec(&payload).map_err(|e| format!("JSON encode error: {e}"))?;
+        self.agent
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .header("Authorization", JF_AUTH_HEADER)
+            .header("X-Emby-Authorization", JF_AUTH_HEADER)
+            .header("X-Emby-Token", &sess.access_token)
+            .send(&body[..])
+            .map(|_| ())
+            .map_err(|e| format!("Errore rimozione da Continua a guardare: {e}"))
+    }
+
+    fn jf_empty_action(&self, url: &str, token: &str, is_post: bool) -> Result<(), String> {
+        let res = if is_post {
+            self.agent
+                .post(url)
+                .header("Authorization", JF_AUTH_HEADER)
+                .header("X-Emby-Authorization", JF_AUTH_HEADER)
+                .header("X-Emby-Token", token)
+                .send(b"" as &[u8])
+        } else {
+            self.agent
+                .delete(url)
+                .header("Authorization", JF_AUTH_HEADER)
+                .header("X-Emby-Authorization", JF_AUTH_HEADER)
+                .header("X-Emby-Token", token)
+                .call()
+        };
+        res.map(|_| ())
+            .map_err(|e| format!("Errore sincronizzazione AIOStreams: {e}"))
     }
 
     pub fn fetch_continue_watching(&self, profile_id: Option<&str>) -> Result<Vec<CatalogItem>, String> {
@@ -668,6 +787,7 @@ impl AioStreamsClient {
                 description: v.overview.or(v.description),
                 runtime_minutes: None,
                 image_url: v.thumbnail,
+                premiere_date: None,
             })
             .collect())
     }
@@ -725,7 +845,7 @@ impl AioStreamsClient {
     ) -> Result<Vec<Episode>, String> {
         let sess = self.jf_ensure_session()?;
         let url = format!(
-            "{}/Shows/{}/Episodes?SeasonId={}&UserId={}&Fields=Overview,RunTimeTicks,ImageTags",
+            "{}/Shows/{}/Episodes?SeasonId={}&UserId={}&Fields=Overview,RunTimeTicks,ImageTags,PremiereDate",
             self.config.base_url,
             percent_encode(series_id),
             percent_encode(season_id),
@@ -754,6 +874,7 @@ impl AioStreamsClient {
                     percent_encode(&it.id),
                     percent_encode(&sess.access_token),
                 ));
+                let premiere_date = it.premiere_date.as_deref().and_then(format_iso_date_it);
                 Episode {
                     id: it.id,
                     season_number: s_num,
@@ -766,6 +887,7 @@ impl AioStreamsClient {
                     description: it.overview,
                     runtime_minutes,
                     image_url,
+                    premiere_date,
                 }
             })
             .collect())
@@ -1980,4 +2102,17 @@ fn is_numeric_size(s: &str) -> bool {
     !s.is_empty()
         && s.bytes().all(|b| b.is_ascii_digit() || b == b'.')
         && s.bytes().any(|b| b.is_ascii_digit())
+}
+
+fn format_iso_date_it(raw: &str) -> Option<String> {
+    let date = raw.trim().get(..10)?;
+    let mut parts = date.split('-');
+    let y = parts.next()?;
+    let m = parts.next()?;
+    let d = parts.next()?;
+    if y.len() == 4 && m.len() == 2 && d.len() == 2 {
+        Some(format!("{d}/{m}/{y}"))
+    } else {
+        None
+    }
 }

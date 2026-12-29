@@ -16,6 +16,12 @@ pub struct AioConfig {
     pub top10_mode: Option<String>,
     #[serde(default)]
     pub top10_catalog_ids: Vec<String>,
+    #[serde(default)]
+    pub tmdb_api_key: Option<String>,
+    #[serde(default)]
+    pub default_volume: Option<u8>,
+    #[serde(default)]
+    pub poster_labels_enabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +78,7 @@ pub struct Episode {
     pub description: Option<String>,
     pub runtime_minutes: Option<u32>,
     pub image_url: Option<String>,
+    pub premiere_date: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

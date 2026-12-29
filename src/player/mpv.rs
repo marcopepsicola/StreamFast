@@ -759,9 +759,9 @@ impl GlShared {
                 h,
                 internal_format: glow::RGBA8 as c_int,
             };
-            // Target is our own RGBA8 FBO texture (same bottom-left origin as OpenGL
-            // default framebuffer after glBlitFramebuffer): do not flip vertically.
-            let mut flip_y: c_int = 0;
+            // The target FBO texture uses bottom-left origin: mpv must flip Y so the
+            // frame is upright before the 1:1 glBlitFramebuffer to the default FBO.
+            let mut flip_y: c_int = 1;
             let mut no_block: c_int = 0;
             let mut params = [
                 MpvRenderParam {
@@ -782,41 +782,6 @@ impl GlShared {
                 },
             ];
             let rc = unsafe { (self.render_context_render)(self.gl_ctx, params.as_mut_ptr()) };
-            if self.rendered_frames % 15 == 0 {
-                eprintln!("DBG pre frame={} has_update={has_update} resized={resized}", self.rendered_frames);
-                unsafe { gl.finish(); }
-                let mut all = vec![0u8; (w as usize) * (h as usize) * 4];
-                let gl_err = unsafe {
-                    gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(fbo));
-                    gl.read_pixels(0, 0, w, h, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(&mut all));
-                    gl.get_error()
-                };
-                let mut max_rgb = 0u8;
-                let mut sum_rgb = 0u64;
-                let mut lit = 0usize;
-                let (mut minx, mut miny, mut maxx, mut maxy) = (w, h, -1i32, -1i32);
-                for (i, px) in all.chunks_exact(4).enumerate() {
-                    let mx = px[0].max(px[1]).max(px[2]);
-                    max_rgb = max_rgb.max(mx);
-                    sum_rgb += (px[0] as u64) + (px[1] as u64) + (px[2] as u64);
-                    if mx > 20 {
-                        lit += 1;
-                        let x = (i % w as usize) as i32;
-                        let y = (i / w as usize) as i32;
-                        minx = minx.min(x);
-                        miny = miny.min(y);
-                        maxx = maxx.max(x);
-                        maxy = maxy.max(y);
-                    }
-                }
-                let idx = |x: i32, y: i32| {
-                    (((y as usize) * (w as usize) + (x as usize)) * 4)
-                };
-                let p0 = &all[idx(0, 0)..idx(0, 0) + 4];
-                let p2 = &all[idx(w / 2, h / 2)..idx(w / 2, h / 2) + 4];
-                let p3 = &all[idx(w / 4, h / 2)..idx(w / 4, h / 2) + 4];
-                eprintln!("DBG render rc={rc} fbo={:?} size=({w},{h}) err={gl_err:?} max={max_rgb} avg={} lit={lit} bbox=({minx},{miny})-({maxx},{maxy}) p0={p0:?} mid={p2:?} q={p3:?}", fbo.0, sum_rgb / (all.len() / 4 * 3) as u64);
-            }
             if rc < 0 {
                 self.last_render_err = Some(rc);
             } else {
@@ -849,12 +814,6 @@ impl GlShared {
                     glow::COLOR_BUFFER_BIT,
                     glow::NEAREST,
                 );
-                if self.rendered_frames % 15 == 0 {
-                    let mut dpx = [0u8; 4];
-                    gl.bind_framebuffer(glow::READ_FRAMEBUFFER, prev_draw);
-                    gl.read_pixels(vp.left_px + 100, vp.from_bottom_px + 100, 1, 1, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(&mut dpx));
-                    eprintln!("DBG blit prev_draw={:?} was_scissor={was_scissor} prev_scissor={prev_scissor:?} vp=({},{},{},{}) err={:?} dpx={:?}", prev_draw.map(|f| format!("{f:?}")), vp.left_px, vp.top_px, vp.width_px, vp.height_px, gl.get_error(), dpx);
-                }
             }
         }
         restore_fbo();

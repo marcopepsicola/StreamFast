@@ -61,6 +61,9 @@ impl MockJellyfinServer {
             auto_play_first_stream: false,
             top10_mode: None,
             top10_catalog_ids: Vec::new(),
+            tmdb_api_key: None,
+            default_volume: None,
+            poster_labels_enabled: None,
         })
     }
 }
@@ -395,6 +398,9 @@ fn test_stremio_behavior_hints_and_description() {
         auto_play_first_stream: false,
             top10_mode: None,
             top10_catalog_ids: Vec::new(),
+            tmdb_api_key: None,
+            default_volume: None,
+            poster_labels_enabled: None,
     });
     let streams = client.fetch_streams("movie", "tt123").expect("stremio streams");
     handle.join().unwrap();
@@ -526,6 +532,9 @@ fn test_m2_cover_art_only_m3_ddp_boundaries_and_m4_audio_codec_channel_pairing()
         auto_play_first_stream: false,
             top10_mode: None,
             top10_catalog_ids: Vec::new(),
+            tmdb_api_key: None,
+            default_volume: None,
+            poster_labels_enabled: None,
     });
     let streams = client.fetch_streams("movie", "m_edge").expect("PlaybackInfo");
     stop.store(true, Ordering::Relaxed);
