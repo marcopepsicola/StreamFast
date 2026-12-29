@@ -6,8 +6,13 @@ Built by `tools/phaseend_index.py history` from the PhaseEnds and rebuilt at eac
 
 - 1.1 | 2026-12-29 | Controllo di base: un solo comando prova tutta l'app su questo PC, player compreso | Fase 1.1 (Controllo di base) chiusa su conferma dello sviluppatore.
 - 1.2 | 2026-12-29 | Ultima versione: ricordare la versione scelta per ogni film o episodio e riusarla | Fase 1.2 (Ultima versione) chiusa su conferma dello sviluppatore.
+- 1.3 | 2026-12-29 | Pezzi scollegati: togliere ciò che non fa nulla e mostrare gli errori nascosti | Fase 1.3 (Pezzi scollegati) chiusa su conferma dello sviluppatore.
 
 ## This generation's recaps (1, newest first)
+
+### 1.3: Pezzi scollegati: togliere ciò che non fa nulla e mostrare gli errori nascosti (2026-12-29)
+
+Fase 1.3 (Pezzi scollegati) chiusa su conferma dello sviluppatore. Casella "Etichette sui poster" nascosta (codice TMDB e config restano); volume salvato applicato; errori del server in frasi italiane fisse senza indirizzi né password, mostrati in cataloghi, Continua a guardare, scheda, versioni e azioni sui titoli; posizione salvata sull'episodio giusto; "Aggiorna" scarica davvero; dieci lingue preferite riconosciute. `cargo test`: 117 passati, nessun avviso. Codice di opencode-go/deepseek. Non provato su server vero né guardato in finestra. Fuori ambito, da valutare: su indirizzi non /jellyfin preferito/visto/voto/rimozione riportano successo senza chiamare il server; righe catalogo identificate dal solo id; lingue indicate solo nel titolo non elencate.
 
 ### 1.2: Ultima versione: ricordare la versione scelta per ogni film o episodio e riusarla (2026-12-29)
 

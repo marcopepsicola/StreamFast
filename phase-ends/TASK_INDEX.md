@@ -11,3 +11,11 @@
 1.2 | T4 | done | Elenco e avvio automatico: evidenziare e usare l'ultima versione invece della prima | - | phase-1.2/tasks/T4.md | phase-1.2/logs/T4.md | R0-003,R1.2-003
 1.2 | T5 | done | Continua a guardare: far partire subito il video con l'ultima versione usata | - | phase-1.2/tasks/T5.md | phase-1.2/logs/T5.md | R0-003,R1.2-001
 1.2 | T6 | done | Pulizia della fase: spostare ciò che serve ancora fuori da .run/1.2/ | - | phase-1.2/tasks/T6.md | phase-1.2/logs/T6.md | -
+1.3 | T1 | done | Impostazioni oneste: nascondere le etichette, applicare il volume salvato, correggere versione e avvisi | - | phase-1.3/tasks/T1.md | phase-1.3/logs/T1.md | R1.3-001,R0-003
+1.3 | T2 | done | Elenco versioni: salvare la posizione sull'episodio giusto e far scaricare davvero "Aggiorna" | - | phase-1.3/tasks/T2.md | phase-1.3/logs/T2.md | R1.3-001
+1.3 | T3 | done | Testo degli errori: messaggi del server in italiano, senza indirizzi né password | - | phase-1.3/tasks/T3.md | phase-1.3/logs/T3.md | R1.3-002
+1.3 | T4 | done | Scheda e versioni: mostrare l'errore quando stagioni, episodi o versioni non arrivano | - | phase-1.3/tasks/T4.md | phase-1.3/logs/T4.md | R1.3-002
+1.3 | T5 | done | Cataloghi: dire quali non si sono caricati, anche per Continua a guardare | - | phase-1.3/tasks/T5.md | phase-1.3/logs/T5.md | R1.3-002
+1.3 | T6 | done | Azioni sui titoli: avvisare quando preferito, visto, voto o rimozione falliscono | - | phase-1.3/tasks/T6.md | phase-1.3/logs/T6.md | R1.3-002
+1.3 | T7 | done | Pulizia della fase: spostare ciò che serve ancora fuori da .run/1.3/ | - | phase-1.3/tasks/T7.md | phase-1.3/logs/T7.md | -
+1.3 | T8 | done | Lingue preferite: riconoscere le tracce con codice a tre lettere | - | phase-1.3/tasks/T8.md | phase-1.3/logs/T8.md | -
