@@ -84,7 +84,7 @@ libmpv e avvio su Windows:
 
 ## Tasks
 
-- T1 | queued | title: Versione 1.2.0: aggiornare il numero nei quattro punti e scrivere le note di rilascio | coder: opencode-go/deepseek | files: Cargo.toml, Cargo.lock, .github/workflows/build.yml, RELEASE_NOTES.md, HOW_WE_WORK.md | verify: "$HOME/.cargo/bin/cargo.exe" test | reads: R1.4-001, R1.4-002 | done-when: i quattro punti dicono 1.2.0 e una ricerca di `1.1.7` in quei file non trova la versione dell'app, il passo della release usa `body_path: RELEASE_NOTES.md`, le note descrivono in italiano semplice le novità dalla 1.1.7 e `cargo test` è verde
+- T1 | next   | title: Versione 1.2.0: aggiornare il numero nei quattro punti e scrivere le note di rilascio | coder: opencode-go/deepseek | files: Cargo.toml, Cargo.lock, .github/workflows/build.yml, RELEASE_NOTES.md, HOW_WE_WORK.md | verify: "$HOME/.cargo/bin/cargo.exe" test | reads: R1.4-001, R1.4-002 | done-when: i quattro punti dicono 1.2.0 e una ricerca di `1.1.7` in quei file non trova la versione dell'app, il passo della release usa `body_path: RELEASE_NOTES.md`, le note descrivono in italiano semplice le novità dalla 1.1.7 e `cargo test` è verde
   note: modifiche piccole e meccaniche in punti già noti: adatta a DeepSeek.
   Il testo delle note lo decide l'expert e lo dà nel brief: 8-10 righe per chi usa l'app, dalla sezione 1 di R1.4-002, senza parole tecniche né id di task. Ogni riga descrive un comportamento che l'expert ha ritrovato nel codice o nel riassunto del task.
   In `HOW_WE_WORK.md`: `RELEASE_NOTES.md` fra i file scritti a mano e, accanto alla versione, che le note si riscrivono a ogni release.
