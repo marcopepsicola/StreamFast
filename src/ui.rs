@@ -7647,6 +7647,109 @@ mod tests {
     }
 
     #[test]
+    fn test_preferred_language_matches_three_letter_track_codes() {
+        let table: [(&str, &[&str], &[&str]); 10] = [
+            ("SV", &["swe"], &["swedish", "svedese"]),
+            ("DA", &["dan"], &["danish", "danese"]),
+            ("FI", &["fin"], &["finnish", "finlandese"]),
+            ("NO", &["nor", "nob", "nno"], &["norwegian", "norvegese"]),
+            ("EL", &["ell", "gre"], &["greek", "greco"]),
+            ("HE", &["heb"], &["hebrew", "ebraico"]),
+            ("UK", &["ukr"], &["ukrainian", "ucraino"]),
+            ("CS", &["ces", "cze"], &["czech", "ceco"]),
+            ("RO", &["ron", "rum"], &["romanian", "rumeno"]),
+            ("HU", &["hun"], &["hungarian", "ungherese"]),
+        ];
+        for (option, codes, names) in table {
+            assert!(
+                AUDIO_LANG_OPTIONS.contains(&option),
+                "audio options missing {option}"
+            );
+            assert!(
+                SUB_LANG_OPTIONS.contains(&option),
+                "subtitle options missing {option}"
+            );
+            assert_eq!(
+                crate::aiostreams::normalize_lang_code(option),
+                option,
+                "option {option} must normalize to itself"
+            );
+            for code in codes {
+                assert_eq!(
+                    crate::aiostreams::normalize_lang_code(code),
+                    option,
+                    "code {code} must normalize to {option}"
+                );
+                assert_eq!(
+                    crate::aiostreams::normalize_lang_code(&code.to_uppercase()),
+                    option,
+                    "code {} must normalize to {option}",
+                    code.to_uppercase()
+                );
+            }
+            for name in names {
+                let capital = format!("{}{}", &name[..1].to_uppercase(), &name[1..]);
+                for spelling in [*name, capital.as_str()] {
+                    assert_eq!(
+                        crate::aiostreams::normalize_lang_code(spelling),
+                        option,
+                        "name {spelling} must normalize to {option}"
+                    );
+                }
+            }
+            let only_english_audio = vec![TrackOption {
+                id: 1,
+                label: "ENG · Stereo · aac".into(),
+                selected: false,
+            }];
+            assert_eq!(
+                find_matching_track_id(&only_english_audio, option),
+                None,
+                "no {option} audio track must yield None"
+            );
+            let only_english_sub = vec![TrackOption {
+                id: 1,
+                label: "ENG · Forced · subrip".into(),
+                selected: false,
+            }];
+            assert_eq!(
+                find_matching_track_id(&only_english_sub, option),
+                None,
+                "no {option} subtitle track must yield None"
+            );
+            for code in codes {
+                let upper = code.to_uppercase();
+                let audio = vec![
+                    TrackOption { id: 1, label: "ENG · Stereo · aac".into(), selected: false },
+                    TrackOption {
+                        id: 2,
+                        label: format!("{upper} · Stereo · aac"),
+                        selected: false,
+                    },
+                ];
+                assert_eq!(
+                    find_matching_track_id(&audio, option),
+                    Some(2),
+                    "audio code {upper} must match {option}"
+                );
+                let subs = vec![
+                    TrackOption { id: 1, label: "ENG · Forced · subrip".into(), selected: false },
+                    TrackOption {
+                        id: 2,
+                        label: format!("{upper} · Forced · subrip"),
+                        selected: false,
+                    },
+                ];
+                assert_eq!(
+                    find_matching_track_id(&subs, option),
+                    Some(2),
+                    "subtitle code {upper} must match {option}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn test_player_ui_safety_order_guard_and_shortcuts() {
         let log = MockLog::default();
         let status = Arc::new(Mutex::new(PlayerStatus {

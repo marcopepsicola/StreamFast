@@ -1954,6 +1954,16 @@ pub fn normalize_lang_code(raw: &str) -> String {
         "tur" | "tr" | "turkish" | "turco" => "TR".to_string(),
         "ara" | "ar" | "arabic" | "arabo" => "AR".to_string(),
         "hin" | "hi" | "hindi" => "HI".to_string(),
+        "swe" | "sv" | "swedish" | "svedese" => "SV".to_string(),
+        "dan" | "da" | "danish" | "danese" => "DA".to_string(),
+        "fin" | "fi" | "finnish" | "finlandese" => "FI".to_string(),
+        "nor" | "nob" | "nno" | "no" | "nb" | "nn" | "norwegian" | "norvegese" => "NO".to_string(),
+        "ell" | "gre" | "el" | "greek" | "greco" => "EL".to_string(),
+        "heb" | "he" | "iw" | "hebrew" | "ebraico" => "HE".to_string(),
+        "ukr" | "uk" | "ukrainian" | "ucraino" => "UK".to_string(),
+        "ces" | "cze" | "cs" | "czech" | "ceco" => "CS".to_string(),
+        "ron" | "rum" | "ro" | "romanian" | "rumeno" => "RO".to_string(),
+        "hun" | "hu" | "hungarian" | "ungherese" => "HU".to_string(),
         "und" | "unk" | "unknown" | "none" | "n/a" | "na" | "zxx" | "mis" | "mul" | "" => {
             String::new()
         }
