@@ -282,6 +282,44 @@ fn handle_jf_conn(stream: &mut TcpStream, stopped_reports: &Arc<Mutex<Vec<String
         );
         return;
     }
+    // Invented values following the format described in research report R1.2-002
+    // (32 hex chars, id starting with a6); they do not come from a real AIOStreams server.
+    if method == "POST" && path == "/jellyfin/Items/m_ids/PlaybackInfo" {
+        send_json(
+            stream,
+            "200 OK",
+            r#"{"MediaSources":[
+                {
+                    "Id":"a61f0c9d2b7e4a5830c6d1e8f7b29405",
+                    "Name":"Stream A",
+                    "Container":"mkv",
+                    "Size":1073741824,
+                    "aiostreams":{"id":"a61f0c9d2b7e4a5830c6d1e8f7b29405","release":"3c9e7a10b5d24f6881e2c07d9ab4f356"}
+                },
+                {
+                    "Id":"a6d48b03e95f7c1264ab30f8c5e17d92",
+                    "Name":"Stream B",
+                    "Container":"mkv",
+                    "Size":1073741824,
+                    "aiostreams":{"id":"a6d48b03e95f7c1264ab30f8c5e17d92","release":"3c9e7a10b5d24f6881e2c07d9ab4f356"}
+                },
+                {
+                    "Id":"ms_empty_ids",
+                    "Name":"Stream C",
+                    "Container":"mkv",
+                    "Size":1073741824,
+                    "aiostreams":{"id":"","release":""}
+                },
+                {
+                    "Id":"ms_no_block",
+                    "Name":"Stream D",
+                    "Container":"mkv",
+                    "Size":1073741824
+                }
+            ]}"#,
+        );
+        return;
+    }
     if method == "POST" && path == "/jellyfin/Sessions/Playing/Stopped" {
         stopped_reports.lock().unwrap().push(body);
         send_json(stream, "204 No Content", "");
@@ -365,6 +403,62 @@ fn test_jellyfin_full_flow_and_mediastreams_fidelity() {
     let reports = srv.stopped_reports.lock().unwrap();
     assert_eq!(reports.len(), 1);
     assert!(reports[0].contains("\"ItemId\":\"m1\""));
+}
+
+#[test]
+fn test_fetch_streams_reads_aiostreams_version_id_and_release() {
+    let srv = MockJellyfinServer::start();
+    let client = srv.client();
+
+    let first = client
+        .fetch_streams("movie", "m_ids")
+        .expect("first fetch_streams");
+    assert_eq!(first.len(), 4);
+
+    assert_eq!(
+        first[0].version_id.as_deref(),
+        Some("a61f0c9d2b7e4a5830c6d1e8f7b29405")
+    );
+    assert_eq!(
+        first[0].release.as_deref(),
+        Some("3c9e7a10b5d24f6881e2c07d9ab4f356")
+    );
+    assert_eq!(
+        first[1].version_id.as_deref(),
+        Some("a6d48b03e95f7c1264ab30f8c5e17d92")
+    );
+    assert_eq!(
+        first[1].release.as_deref(),
+        Some("3c9e7a10b5d24f6881e2c07d9ab4f356")
+    );
+    assert_eq!(
+        first[2].version_id, None,
+        "case C (empty id/release) must yield None version_id"
+    );
+    assert_eq!(
+        first[2].release, None,
+        "case C (empty id/release) must yield None release"
+    );
+    assert_eq!(
+        first[3].version_id, None,
+        "case D (no aiostreams block) must yield None version_id"
+    );
+    assert_eq!(
+        first[3].release, None,
+        "case D (no aiostreams block) must yield None release"
+    );
+
+    let second = client
+        .fetch_streams("movie", "m_ids")
+        .expect("second fetch_streams");
+    assert_eq!(second.len(), 4);
+    let pairs = |streams: &[streamfast::types::StreamVersion]| -> Vec<(Option<String>, Option<String>)> {
+        streams
+            .iter()
+            .map(|s| (s.version_id.clone(), s.release.clone()))
+            .collect()
+    };
+    assert_eq!(pairs(&second), pairs(&first));
 }
 
 #[test]
