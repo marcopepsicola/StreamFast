@@ -130,6 +130,98 @@ fn send_json(stream: &mut TcpStream, status: &str, body: &str) {
     let _ = stream.write_all(resp.as_bytes());
 }
 
+struct ScriptedJellyfinServer {
+    base_url: String,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl ScriptedJellyfinServer {
+    fn start(views_json: &str, items_json: &str) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind scripted jellyfin");
+        listener.set_nonblocking(true).expect("set nonblocking");
+        let port = listener.local_addr().unwrap().port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_c = Arc::clone(&stop);
+        let views = views_json.to_string();
+        let items = items_json.to_string();
+
+        let thread = thread::spawn(move || {
+            while !stop_c.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        // Windows: accepted sockets inherit the listener's non-blocking mode.
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        handle_scripted_jf_conn(&mut stream, &views, &items);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        Self {
+            base_url: format!("http://127.0.0.1:{port}/jellyfin"),
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    fn client(&self) -> AioStreamsClient {
+        AioStreamsClient::new(AioConfig {
+            base_url: self.base_url.clone(),
+            uuid: "demo_user".into(),
+            password: "demo_pass".into(),
+            active_profile_id: None,
+            default_audio_lang: None,
+            default_sub_lang: None,
+            auto_play_first_stream: false,
+            top10_mode: None,
+            top10_catalog_ids: Vec::new(),
+            tmdb_api_key: None,
+            default_volume: None,
+            poster_labels_enabled: None,
+        })
+    }
+}
+
+impl Drop for ScriptedJellyfinServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = self.thread.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn handle_scripted_jf_conn(stream: &mut TcpStream, views_json: &str, items_json: &str) {
+    let Some((method, full_path, _body)) = read_http_request(stream) else {
+        return;
+    };
+    let path = full_path.split('?').next().unwrap_or(&full_path);
+
+    if method == "POST" && path == "/jellyfin/Users/AuthenticateByName" {
+        send_json(
+            stream,
+            "200 OK",
+            r#"{"AccessToken":"tok-123","User":{"Id":"u1","Name":"Marco"}}"#,
+        );
+        return;
+    }
+    if method == "GET" && path == "/jellyfin/Users/u1/Views" {
+        send_json(stream, "200 OK", views_json);
+        return;
+    }
+    if method == "GET" && path == "/jellyfin/Users/u1/Items" {
+        send_json(stream, "200 OK", items_json);
+        return;
+    }
+    send_json(stream, "404 Not Found", r#"{"error":"not found"}"#);
+}
+
 fn handle_jf_conn(stream: &mut TcpStream, stopped_reports: &Arc<Mutex<Vec<String>>>) {
     let Some((method, full_path, body)) = read_http_request(stream) else {
         return;
@@ -762,4 +854,96 @@ fn test_jellyfin_resume_position_ticks_for_movie_and_episode() {
 
     stop.store(true, Ordering::Relaxed);
     handle.join().unwrap();
+}
+
+#[test]
+fn jellyfin_manifest_leaves_out_livetv_views() {
+    let srv = ScriptedJellyfinServer::start(
+        r#"{"Items":[
+            {"Id":"v_live","Name":"Live TV","CollectionType":"livetv"},
+            {"Id":"v_movies","Name":"Film","CollectionType":"movies"}
+        ]}"#,
+        r#"{"Items":[]}"#,
+    );
+    let manifest = srv.client().fetch_manifest().expect("fetch_manifest");
+    assert_eq!(manifest.catalogs.len(), 1);
+    assert_eq!(manifest.catalogs[0].id, "v_movies");
+    assert_eq!(manifest.catalogs[0].media_type, "movie");
+    assert!(manifest.search_catalogs.is_empty());
+}
+
+#[test]
+fn jellyfin_manifest_skips_genre_required_views_and_keeps_false_and_absent() {
+    let srv = ScriptedJellyfinServer::start(
+        r#"{"Items":[
+            {"Id":"v_skip","Name":"Per genere","CollectionType":"movies","aiostreams":{"genreRequired":true}},
+            {"Id":"v_false","Name":"Non richiesto","CollectionType":"movies","aiostreams":{"genreRequired":false}},
+            {"Id":"v_empty","Name":"Senza campo","CollectionType":"movies","aiostreams":{}},
+            {"Id":"v_absent","Name":"Senza blocco","CollectionType":"movies"}
+        ]}"#,
+        r#"{"Items":[]}"#,
+    );
+    let manifest = srv.client().fetch_manifest().expect("fetch_manifest");
+    let ids: Vec<&str> = manifest.catalogs.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, vec!["v_false", "v_empty", "v_absent"]);
+}
+
+#[test]
+fn jellyfin_manifest_absent_null_and_boxsets_types_give_mixed() {
+    let srv = ScriptedJellyfinServer::start(
+        r#"{"Items":[
+            {"Id":"v_absent","Name":"Senza tipo"},
+            {"Id":"v_null","Name":"Tipo nullo","CollectionType":null},
+            {"Id":"v_boxsets","Name":"Collezioni","CollectionType":"boxsets"}
+        ]}"#,
+        r#"{"Items":[]}"#,
+    );
+    let manifest = srv.client().fetch_manifest().expect("fetch_manifest");
+    let types: Vec<&str> = manifest.catalogs.iter().map(|c| c.media_type.as_str()).collect();
+    assert_eq!(types, vec!["mixed", "mixed", "mixed"]);
+    for c in &manifest.catalogs {
+        assert_ne!(c.media_type, "movie");
+        assert_ne!(c.media_type, "series");
+    }
+}
+
+#[test]
+fn jellyfin_manifest_keeps_server_order_with_skipped_view_in_middle() {
+    let srv = ScriptedJellyfinServer::start(
+        r#"{"Items":[
+            {"Id":"v_zulu","Name":"Zeta","CollectionType":"movies"},
+            {"Id":"v_alpha","Name":"Alpha","CollectionType":"livetv"},
+            {"Id":"v_mike","Name":"Mike","CollectionType":"tvshows"},
+            {"Id":"v_bravo","Name":"Bravo","CollectionType":"boxsets"}
+        ]}"#,
+        r#"{"Items":[]}"#,
+    );
+    let manifest = srv.client().fetch_manifest().expect("fetch_manifest");
+    let ids: Vec<&str> = manifest.catalogs.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, vec!["v_zulu", "v_mike", "v_bravo"]);
+    let names: Vec<&str> = manifest.catalogs.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, vec!["Zeta", "Mike", "Bravo"]);
+    let types: Vec<&str> = manifest.catalogs.iter().map(|c| c.media_type.as_str()).collect();
+    assert_eq!(types, vec!["movie", "series", "mixed"]);
+}
+
+#[test]
+fn jellyfin_mixed_catalog_maps_untyped_item_to_movie_and_series_item_to_series() {
+    let srv = ScriptedJellyfinServer::start(
+        r#"{"Items":[
+            {"Id":"v_mixed","Name":"Tutto"}
+        ]}"#,
+        r#"{"Items":[
+            {"Id":"i1","Name":"Senza tipo"},
+            {"Id":"i2","Name":"Show","Type":"Series"}
+        ]}"#,
+    );
+    let client = srv.client();
+    let manifest = client.fetch_manifest().expect("fetch_manifest");
+    assert_eq!(manifest.catalogs[0].media_type, "mixed");
+    let items = client.fetch_catalog("mixed", "v_mixed").expect("fetch_catalog");
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].media_type, "movie");
+    assert_eq!(items[1].media_type, "series");
+    assert!(items.iter().all(|it| it.media_type != "mixed"));
 }

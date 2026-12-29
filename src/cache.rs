@@ -418,6 +418,7 @@ mod tests {
                 id: "movies".into(),
                 name: "Film".into(),
             }],
+            search_catalogs: Vec::new(),
         };
         save_catalogs_in(&dir, &manifest, &rows);
         let (back_manifest, back_rows) = load_catalogs_in(&dir).expect("catalogs roundtrip");
@@ -438,6 +439,46 @@ mod tests {
             Some(&b"PNGDATA"[..])
         );
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_load_catalogs_old_shape_without_search_catalogs_yields_empty_search_catalogs() {
+        let dir = temp_dir("old_shape");
+        let old_shape = r#"{
+            "manifest": {
+                "id": "m",
+                "name": "AIO",
+                "version": "1.0",
+                "description": null,
+                "logo": null,
+                "types": ["movie"],
+                "catalogs": [{"type": "movie", "id": "movies", "name": "Film"}]
+            },
+            "rows": {
+                "movies": [{
+                    "id": "m1",
+                    "media_type": "movie",
+                    "name": "Film 1",
+                    "poster": null,
+                    "backdrop": null,
+                    "poster_shape": null,
+                    "description": null,
+                    "release_info": null,
+                    "imdb_rating": null,
+                    "progress_percent": null,
+                    "genres": [],
+                    "cast": []
+                }]
+            }
+        }"#;
+        fs::write(dir.join("catalogs.json"), old_shape).unwrap();
+        let (manifest, rows) = load_catalogs_in(&dir).expect("old-shape catalogs load");
+        assert_eq!(manifest.catalogs.len(), 1);
+        assert_eq!(manifest.catalogs[0].id, "movies");
+        assert!(manifest.search_catalogs.is_empty());
+        assert_eq!(rows["movies"].len(), 1);
+        assert_eq!(rows["movies"][0].name, "Film 1");
         let _ = fs::remove_dir_all(&dir);
     }
 

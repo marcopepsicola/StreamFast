@@ -8160,6 +8160,7 @@ mod tests {
                 id: "movies".into(),
                 name: "Film".into(),
             }],
+            search_catalogs: Vec::new(),
         });
         app.view = View::Browse;
         app.selected_episode_id = Some("ep_stale".into());
@@ -9194,6 +9195,7 @@ mod tests {
                 id: "movies".into(),
                 name: "Film".into(),
             }],
+            search_catalogs: Vec::new(),
         });
         (app, log)
     }
@@ -10170,6 +10172,7 @@ mod tests {
                     name: "Serie popolari".into(),
                 },
             ],
+            search_catalogs: Vec::new(),
         });
         app
     }

@@ -41,6 +41,9 @@ pub struct Profile {
     pub avatar_rgba: Option<ImageRgba>,
 }
 
+// Catalog holding both films and series.
+pub const MIXED_MEDIA_TYPE: &str = "mixed";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogRef {
     #[serde(rename = "type")]
@@ -60,6 +63,9 @@ pub struct Manifest {
     pub types: Vec<String>,
     #[serde(default)]
     pub catalogs: Vec<CatalogRef>,
+    // Catalogs that answer a text search (Stremio only; Jellyfin searches the whole server).
+    #[serde(default)]
+    pub search_catalogs: Vec<CatalogRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

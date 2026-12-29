@@ -264,6 +264,174 @@ fn profiles_404_falls_back_to_user_and_manifest() {
     let _ = handle.join();
 }
 
+fn serve_manifest_once(body: &'static str) -> (AioStreamsClient, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind manifest server");
+    let addr = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        {
+            let mut reader = BufReader::new(&stream);
+            let mut req_line = String::new();
+            let _ = reader.read_line(&mut req_line);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                    break;
+                }
+            }
+        }
+        let hdr = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = stream.write_all(hdr.as_bytes());
+        let _ = stream.write_all(body.as_bytes());
+    });
+    let client = AioStreamsClient::new(AioConfig {
+        base_url: format!("http://{addr}"),
+        uuid: "u1".to_string(),
+        password: "p1".to_string(),
+        active_profile_id: None,
+        default_audio_lang: None,
+        default_sub_lang: None,
+        auto_play_first_stream: false,
+        top10_mode: None,
+        top10_catalog_ids: Vec::new(),
+        tmdb_api_key: None,
+        default_volume: None,
+        poster_labels_enabled: None,
+    });
+    (client, handle)
+}
+
+#[test]
+fn manifest_excludes_tv_and_channel_types_even_with_search_extra() {
+    let (client, handle) = serve_manifest_once(
+        r#"{"id":"m","name":"M","version":"1","catalogs":[
+            {"type":"tv","id":"tv_cat","name":"TV Roma","extra":[{"name":"search"}]},
+            {"type":"channel","id":"ch_cat","name":"Canale","extraSupported":["search"]},
+            {"type":"TV","id":"tv_upper","name":"TV Maiuscolo","extra":[{"name":"search","isRequired":false}]},
+            {"type":"Channel","id":"ch_mixed","name":"Canale Maiuscolo"},
+            {"type":"movie","id":"keep","name":"Film"}
+        ]}"#,
+    );
+    let manifest = client.fetch_manifest().expect("fetch manifest");
+    let catalog_ids: Vec<&str> = manifest.catalogs.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(catalog_ids, vec!["keep"]);
+    assert!(manifest.search_catalogs.is_empty());
+    handle.join().expect("join manifest server");
+}
+
+#[test]
+fn manifest_excludes_catalog_with_required_genre_even_when_search_is_accepted() {
+    let (client, handle) = serve_manifest_once(
+        r#"{"id":"m","name":"M","version":"1","catalogs":[
+            {"type":"movie","id":"genre_req","name":"Per genere","extra":[
+                {"name":"genre","isRequired":true},{"name":"search"}
+            ]},
+            {"type":"movie","id":"genre_req_legacy","name":"Legacy","extra":[
+                {"name":"search"}
+            ],"extraRequired":["genre"]},
+            {"type":"movie","id":"keep","name":"Film"}
+        ]}"#,
+    );
+    let manifest = client.fetch_manifest().expect("fetch manifest");
+    let catalog_ids: Vec<&str> = manifest.catalogs.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(catalog_ids, vec!["keep"]);
+    assert!(manifest.search_catalogs.is_empty());
+    handle.join().expect("join manifest server");
+}
+
+#[test]
+fn manifest_keeps_catalog_with_optional_genre_in_catalogs_only() {
+    let (client, handle) = serve_manifest_once(
+        r#"{"id":"m","name":"M","version":"1","catalogs":[
+            {"type":"movie","id":"opt","name":"Genere opzionale","extra":[
+                {"name":"genre","isRequired":false}
+            ]},
+            {"type":"movie","id":"genre_absent_req","name":"Genere senza flag","extra":[{"name":"genre"}]}
+        ]}"#,
+    );
+    let manifest = client.fetch_manifest().expect("fetch manifest");
+    let catalog_ids: Vec<&str> = manifest.catalogs.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(catalog_ids, vec!["opt", "genre_absent_req"]);
+    assert!(manifest.search_catalogs.is_empty());
+    handle.join().expect("join manifest server");
+}
+
+#[test]
+fn manifest_puts_required_search_catalog_only_in_search_catalogs() {
+    let (client, handle) = serve_manifest_once(
+        r#"{"id":"m","name":"M","version":"1","catalogs":[
+            {"type":"movie","id":"search_req","name":"Solo ricerca","extra":[
+                {"name":"search","isRequired":true}
+            ]}
+        ]}"#,
+    );
+    let manifest = client.fetch_manifest().expect("fetch manifest");
+    assert!(manifest.catalogs.is_empty());
+    let search_ids: Vec<&str> = manifest.search_catalogs.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(search_ids, vec!["search_req"]);
+    handle.join().expect("join manifest server");
+}
+
+#[test]
+fn manifest_puts_optional_search_catalog_in_both_lists() {
+    let (client, handle) = serve_manifest_once(
+        r#"{"id":"m","name":"M","version":"1","catalogs":[
+            {"type":"series","id":"search_opt","name":"Ricerca opzionale","extra":[
+                {"name":"search","isRequired":false}
+            ]},
+            {"type":"movie","id":"search_plain","name":"Ricerca senza flag","extra":[{"name":"search","isRequired":null}]}
+        ]}"#,
+    );
+    let manifest = client.fetch_manifest().expect("fetch manifest");
+    let catalog_ids: Vec<&str> = manifest.catalogs.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(catalog_ids, vec!["search_opt", "search_plain"]);
+    let search_ids: Vec<&str> = manifest.search_catalogs.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(search_ids, vec!["search_opt", "search_plain"]);
+    handle.join().expect("join manifest server");
+}
+
+#[test]
+fn manifest_older_notation_follows_the_same_search_and_required_rules() {
+    let (client, handle) = serve_manifest_once(
+        r#"{"id":"m","name":"M","version":"1","catalogs":[
+            {"type":"movie","id":"legacy_req","name":"Legacy richiesta","extraRequired":["search"]},
+            {"type":"movie","id":"legacy_opt","name":"Legacy opzionale","extraSupported":["genre","search"]},
+            {"type":"movie","id":"legacy_genre","name":"Legacy genere","extraSupported":["genre"],"extraRequired":["genre"]},
+            {"type":"movie","id":"legacy_supported_only","name":"Legacy base","extraSupported":["genre"]}
+        ]}"#,
+    );
+    let manifest = client.fetch_manifest().expect("fetch manifest");
+    let catalog_ids: Vec<&str> = manifest.catalogs.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(catalog_ids, vec!["legacy_opt", "legacy_supported_only"]);
+    let search_ids: Vec<&str> = manifest.search_catalogs.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(search_ids, vec!["legacy_req", "legacy_opt"]);
+    handle.join().expect("join manifest server");
+}
+
+#[test]
+fn manifest_keeps_server_order_in_both_search_and_catalogs() {
+    let (client, handle) = serve_manifest_once(
+        r#"{"id":"m","name":"M","version":"1","catalogs":[
+            {"type":"movie","id":"z_catalog","name":"Zeta"},
+            {"type":"tv","id":"a_skipped","name":"Alpha"},
+            {"type":"series","id":"m_search_only","name":"Mike","extra":[{"name":"search","isRequired":true}]},
+            {"type":"movie","id":"b_both","name":"Bravo","extra":[{"name":"search","isRequired":false}]},
+            {"type":"movie","id":"y_catalog","name":"Yankee","extra":null,"extraSupported":null,"extraRequired":null}
+        ]}"#,
+    );
+    let manifest = client.fetch_manifest().expect("fetch manifest");
+    let catalog_ids: Vec<&str> = manifest.catalogs.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(catalog_ids, vec!["z_catalog", "b_both", "y_catalog"]);
+    let search_ids: Vec<&str> = manifest.search_catalogs.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(search_ids, vec!["m_search_only", "b_both"]);
+    handle.join().expect("join manifest server");
+}
+
 #[test]
 fn parse_stream_metadata_handles_edge_cases() {
     let v = parse_stream_metadata(

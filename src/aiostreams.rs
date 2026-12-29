@@ -7,7 +7,7 @@ use ureq::Agent;
 
 use crate::types::{
     AioConfig, AudioCodec, CatalogItem, CatalogRef, DynamicRange, Episode, ImageRgba, Manifest,
-    Profile, Season, StreamVersion, VideoCodec,
+    Profile, Season, StreamVersion, VideoCodec, MIXED_MEDIA_TYPE,
 };
 
 #[derive(Debug, Clone)]
@@ -65,6 +65,40 @@ struct UserDto {
     username: Option<String>,
     #[serde(default, alias = "avatarUrl", alias = "avatar")]
     avatar_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ManifestDto {
+    id: String,
+    name: String,
+    version: String,
+    description: Option<String>,
+    logo: Option<String>,
+    #[serde(default)]
+    types: Vec<String>,
+    #[serde(default)]
+    catalogs: Vec<CatalogDto>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CatalogDto {
+    #[serde(rename = "type")]
+    media_type: String,
+    id: String,
+    name: String,
+    #[serde(default)]
+    extra: Option<Vec<ExtraDto>>,
+    #[serde(default, rename = "extraSupported")]
+    extra_supported: Option<Vec<String>>,
+    #[serde(default, rename = "extraRequired")]
+    extra_required: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ExtraDto {
+    name: String,
+    #[serde(default, rename = "isRequired")]
+    is_required: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -228,6 +262,9 @@ struct JfItem {
     run_time_ticks: Option<u64>,
     #[serde(default, rename = "PremiereDate")]
     premiere_date: Option<String>,
+    // A Value on purpose: JfItem is used for every item, and an unexpected shape must not break the list.
+    #[serde(default)]
+    aiostreams: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -370,7 +407,58 @@ impl AioStreamsClient {
         }
         let url = format!("{}{}/manifest.json", self.config.base_url, self.stremio_prefix());
         let body = self.get_bytes(&url, false).map_err(HttpError::into_string)?;
-        parse_json::<Manifest>(&body)
+        let dto: ManifestDto = parse_json(&body)?;
+        let mut catalogs = Vec::new();
+        let mut search_catalogs = Vec::new();
+        for cat in dto.catalogs {
+            let media_type_lower = cat.media_type.to_ascii_lowercase();
+            if media_type_lower == "tv" || media_type_lower == "channel" {
+                continue;
+            }
+            let extra = cat.extra.unwrap_or_default();
+            let accepts_search = extra.iter().any(|e| e.name == "search")
+                || cat
+                    .extra_supported
+                    .as_deref()
+                    .unwrap_or(&[])
+                    .iter()
+                    .any(|n| n == "search")
+                || cat
+                    .extra_required
+                    .as_deref()
+                    .unwrap_or(&[])
+                    .iter()
+                    .any(|n| n == "search");
+            let mut required: Vec<String> = extra
+                .iter()
+                .filter(|e| e.is_required == Some(true))
+                .map(|e| e.name.clone())
+                .collect();
+            if let Some(req) = cat.extra_required.as_deref() {
+                required.extend(req.iter().cloned());
+            }
+            let catalog_ref = CatalogRef {
+                media_type: cat.media_type,
+                id: cat.id,
+                name: cat.name,
+            };
+            if required.is_empty() {
+                catalogs.push(catalog_ref.clone());
+            }
+            if accepts_search && required.iter().all(|r| r == "search") {
+                search_catalogs.push(catalog_ref);
+            }
+        }
+        Ok(Manifest {
+            id: dto.id,
+            name: dto.name,
+            version: dto.version,
+            description: dto.description,
+            logo: dto.logo,
+            types: dto.types,
+            catalogs,
+            search_catalogs,
+        })
     }
 
     pub fn report_playback_stopped(
@@ -1126,16 +1214,26 @@ impl AioStreamsClient {
         let catalogs = env
             .items
             .into_iter()
-            .map(|it| {
-                let media_type = match it.collection_type.as_deref().unwrap_or("") {
-                    "tvshows" | "series" => "series",
-                    _ => "movie",
+            .filter(|it| {
+                it.aiostreams
+                    .as_ref()
+                    .and_then(|v| v.get("genreRequired"))
+                    .and_then(|v| v.as_bool())
+                    != Some(true)
+            })
+            .filter_map(|it| {
+                let collection_type = it.collection_type.as_deref().map(str::to_ascii_lowercase);
+                let media_type = match collection_type.as_deref() {
+                    Some("livetv") => return None,
+                    Some("tvshows") | Some("series") => "series",
+                    Some("movies") | Some("movie") => "movie",
+                    _ => MIXED_MEDIA_TYPE,
                 };
-                CatalogRef {
+                Some(CatalogRef {
                     media_type: media_type.to_string(),
                     id: it.id,
                     name: it.name,
-                }
+                })
             })
             .collect();
         Ok(Manifest {
@@ -1146,6 +1244,7 @@ impl AioStreamsClient {
             logo: None,
             types: vec!["movie".to_string(), "series".to_string()],
             catalogs,
+            search_catalogs: Vec::new(),
         })
     }
 
@@ -1254,10 +1353,15 @@ impl AioStreamsClient {
             .jf_get_bytes(&url, Some(&sess.access_token))
             .map_err(HttpError::into_string)?;
         let env: JfItemsEnvelope = parse_json(&body)?;
+        let fallback_type = if media_type == MIXED_MEDIA_TYPE {
+            "movie"
+        } else {
+            media_type
+        };
         Ok(env
             .items
             .into_iter()
-            .map(|it| self.jf_map_item(it, &sess.access_token, media_type))
+            .map(|it| self.jf_map_item(it, &sess.access_token, fallback_type))
             .collect())
     }
 
