@@ -304,7 +304,11 @@ struct JfMediaStream {
     display_title: Option<String>,
 }
 
-const JF_AUTH_HEADER: &str = "MediaBrowser Client=\"StreamFast\", Device=\"Desktop\", DeviceId=\"streamfast-desktop\", Version=\"0.3.0\"";
+const JF_AUTH_HEADER: &str = concat!(
+    "MediaBrowser Client=\"StreamFast\", Device=\"Desktop\", DeviceId=\"streamfast-desktop\", Version=\"",
+    env!("CARGO_PKG_VERSION"),
+    "\""
+);
 
 impl AioStreamsClient {
     pub fn new(mut config: AioConfig) -> Self {

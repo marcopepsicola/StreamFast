@@ -511,7 +511,7 @@ impl StreamFastApp {
             selected_audio: default_audio_lang,
             selected_sub: default_sub_lang,
             applied_default_tracks: false,
-            volume: 100.0,
+            volume: f32::from(default_volume),
             muted: false,
             is_fullscreen: false,
             last_pointer_pos: None,
@@ -2130,7 +2130,7 @@ impl StreamFastApp {
             .show(ctx, |ui| {
                 egui::Frame::none()
                     .fill(BG_SURFACE)
-                    .stroke(egui::Stroke::new(1.0, BORDER_SUBTLE))
+                    .stroke(egui::Stroke::new(1.0_f32, BORDER_SUBTLE))
                     .rounding(ROUND_LG)
                     .inner_margin(16.0)
                     .show(ui, |ui| {
@@ -2239,7 +2239,7 @@ impl StreamFastApp {
                                                             RichText::new(" X ").strong(),
                                                         )
                                                         .fill(BG_CARD)
-                                                        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                                                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
                                                         .rounding(ROUND_SM),
                                                     )
                                                     .on_hover_cursor(CursorIcon::PointingHand)
@@ -2424,14 +2424,10 @@ impl StreamFastApp {
                         }
                     }
                 }
-                ui.add_space(12.0);
-                if ui
-                    .checkbox(&mut self.poster_labels_enabled, "Etichette sui poster")
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .changed()
-                {
-                    *changed = true;
-                }
+                // DISABLED: "Etichette sui poster" checkbox — phase 1.3
+                // Original intent: turn labels on the posters ("Nuova uscita", "Con X", ...) on and off.
+                // Why disabled: nothing draws the labels, so the option had no effect.
+                // Re-enable if: the poster labels are drawn and read `poster_labels_enabled`.
             }
             5 => {
                 if let Some(p) = self

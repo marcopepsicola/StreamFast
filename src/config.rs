@@ -115,4 +115,46 @@ mod tests {
         assert_eq!(load_config_at(&path), None);
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn test_config_keeps_poster_labels_and_tmdb_key_when_resaved() {
+        let base = std::env::var_os("STREAMFAST_TEST_TMPDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = base.join(format!(
+            "sf_cfg_{}_{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let path = dir.join("config.json");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            &path,
+            r#"{
+                "base_url": "https://example.com/jellyfin",
+                "uuid": "user2",
+                "password": "pw2",
+                "active_profile_id": "prof2",
+                "tmdb_api_key": "tmdb-test",
+                "default_volume": 35,
+                "poster_labels_enabled": false
+            }"#,
+        )
+        .unwrap();
+
+        let first = load_config_at(&path).expect("config should load");
+        assert_eq!(first.tmdb_api_key, Some("tmdb-test".to_string()));
+        assert_eq!(first.poster_labels_enabled, Some(false));
+        assert_eq!(first.default_volume, Some(35));
+
+        save_config_at(&path, &first).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["tmdb_api_key"], serde_json::json!("tmdb-test"));
+        assert_eq!(saved["poster_labels_enabled"], serde_json::json!(false));
+        assert_eq!(saved["default_volume"], serde_json::json!(35));
+
+        assert_eq!(load_config_at(&path), Some(first));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
