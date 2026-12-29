@@ -464,17 +464,72 @@ impl AioStreamsClient {
         })
     }
 
+    // Shorter than the 5 s the app waits at exit, because the closing report waits for the open one.
+    const PROGRESS_TIMEOUT: Duration = Duration::from_secs(4);
+
     pub fn report_playback_stopped(
         &self,
         item_id: &str,
         position_secs: f64,
         duration_secs: f64,
     ) -> Result<(), String> {
+        self.report_playback(
+            "/Sessions/Playing/Stopped",
+            item_id,
+            position_secs,
+            duration_secs,
+            None,
+            None,
+        )
+    }
+
+    pub fn report_playback_started(
+        &self,
+        item_id: &str,
+        position_secs: f64,
+        duration_secs: f64,
+    ) -> Result<(), String> {
+        self.report_playback(
+            "/Sessions/Playing",
+            item_id,
+            position_secs,
+            duration_secs,
+            Some(false),
+            Some(Self::PROGRESS_TIMEOUT),
+        )
+    }
+
+    pub fn report_playback_progress(
+        &self,
+        item_id: &str,
+        position_secs: f64,
+        duration_secs: f64,
+        paused: bool,
+    ) -> Result<(), String> {
+        self.report_playback(
+            "/Sessions/Playing/Progress",
+            item_id,
+            position_secs,
+            duration_secs,
+            Some(paused),
+            Some(Self::PROGRESS_TIMEOUT),
+        )
+    }
+
+    fn report_playback(
+        &self,
+        route: &str,
+        item_id: &str,
+        position_secs: f64,
+        duration_secs: f64,
+        paused: Option<bool>,
+        timeout: Option<Duration>,
+    ) -> Result<(), String> {
         if !self.is_jellyfin || !position_secs.is_finite() || position_secs < 1.0 {
             return Ok(());
         }
         let sess = self.jf_session_for_profile(self.config.active_profile_id.as_deref())?;
-        let url = format!("{}/Sessions/Playing/Stopped", self.config.base_url);
+        let url = format!("{}{}", self.config.base_url, route);
         let ticks = (position_secs.max(0.0) * 10_000_000.0) as u64;
         let mut payload = serde_json::json!({
             "ItemId": item_id,
@@ -486,11 +541,18 @@ impl AioStreamsClient {
                 obj.insert("RunTimeTicks".to_string(), serde_json::json!(runtime_ticks));
             }
         }
+        if let Some(paused) = paused {
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("IsPaused".to_string(), serde_json::json!(paused));
+            }
+        }
         let body = serde_json::to_vec(&payload)
             .map_err(|_| "Impossibile preparare la richiesta.".to_string())?;
-        self.agent
-            .post(&url)
-            .header("Content-Type", "application/json")
+        let mut req = self.agent.post(&url);
+        if let Some(t) = timeout {
+            req = req.config().timeout_global(Some(t)).build();
+        }
+        req.header("Content-Type", "application/json")
             .header("Authorization", JF_AUTH_HEADER)
             .header("X-Emby-Authorization", JF_AUTH_HEADER)
             .header("X-Emby-Token", &sess.access_token)

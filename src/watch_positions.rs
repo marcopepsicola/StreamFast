@@ -171,6 +171,30 @@ impl WatchStore {
         }
     }
 
+    /// The server accepted this progress position.
+    pub fn confirm_progress(&self, profile: &str, title: &str, position_secs: f64) {
+        let mut state = self.lock();
+        state
+            .server
+            .entry(profile.to_string())
+            .or_default()
+            .insert(title.to_string(), position_secs);
+        let mut changed = false;
+        if let Some(entry) = state
+            .points
+            .get_mut(profile)
+            .and_then(|titles| titles.get_mut(title))
+        {
+            if entry.server_secs != Some(position_secs) {
+                entry.server_secs = Some(position_secs);
+                changed = true;
+            }
+        }
+        if changed {
+            queue_save(&self.shared, &mut state);
+        }
+    }
+
     pub fn clear(&self) {
         let mut state = self.lock();
         state.points.clear();
@@ -652,6 +676,40 @@ mod tests {
         assert!(store.get("p2", "t1").is_none());
         assert!(store.flush(Duration::from_secs(5)));
         assert!(!dir.join("watch_positions.json").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_confirm_progress_rules() {
+        let dir = temp_dir("confirm_progress");
+        let store = WatchStore::open(dir.clone());
+
+        // No entry: nothing written, but the server value is carried by a later record.
+        store.confirm_progress("p1", "t1", 42.0);
+        assert!(store.flush(Duration::from_secs(5)));
+        assert!(!dir.join("watch_positions.json").exists());
+        store.record("p1", "t1", 30.0, 100.0);
+        let point = store.get("p1", "t1").unwrap();
+        assert_eq!(point.position_secs, 30.0);
+        assert_eq!(point.server_secs, Some(42.0));
+
+        // Existing entry: updates server_secs on disk, leaves position_secs alone.
+        assert!(store.flush(Duration::from_secs(5)));
+        store.confirm_progress("p1", "t1", 55.0);
+        assert!(store.flush(Duration::from_secs(5)));
+        let reopened = WatchStore::open(dir.clone());
+        let point = reopened.get("p1", "t1").unwrap();
+        assert_eq!(point.position_secs, 30.0);
+        assert_eq!(point.duration_secs, 100.0);
+        assert_eq!(point.server_secs, Some(55.0));
+        assert_eq!(read_points(&dir)["p1"]["t1"].server_secs, Some(55.0));
+
+        // Same value again: entry stays as it is.
+        reopened.confirm_progress("p1", "t1", 55.0);
+        assert!(reopened.flush(Duration::from_secs(5)));
+        let point = WatchStore::open(dir.clone()).get("p1", "t1").unwrap();
+        assert_eq!(point.position_secs, 30.0);
+        assert_eq!(point.server_secs, Some(55.0));
         let _ = fs::remove_dir_all(&dir);
     }
 

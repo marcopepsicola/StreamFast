@@ -2,6 +2,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::sync::{Arc, OnceLock};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use streamfast::aiostreams::{percent_encode, AioStreamsClient};
 use streamfast::types::{AioConfig, CatalogRef, Season};
@@ -263,12 +264,30 @@ fn jellyfin_action_errors(client: &AioStreamsClient) -> Vec<(&'static str, Strin
                     .expect_err("remove_from_continue_watching must fail"),
             )
         });
+        let started = scope.spawn(|| {
+            (
+                "report_playback_started",
+                client
+                    .report_playback_started("item", 10.0, 100.0)
+                    .expect_err("report_playback_started must fail"),
+            )
+        });
+        let progress = scope.spawn(|| {
+            (
+                "report_playback_progress",
+                client
+                    .report_playback_progress("item", 20.0, 100.0, false)
+                    .expect_err("report_playback_progress must fail"),
+            )
+        });
         vec![
             favorite.join().expect("join"),
             played.join().expect("join"),
             likes.join().expect("join"),
             no_likes.join().expect("join"),
             resume.join().expect("join"),
+            started.join().expect("join"),
+            progress.join().expect("join"),
         ]
     })
 }
@@ -488,6 +507,75 @@ fn test_fallback_profile_reports_one_cause() {
             .expect_err("fallback profile must fail");
         check(&[("fetch_profiles", err)], addr, expected);
     }
+}
+
+#[test]
+fn test_progress_report_timeout_gives_an_italian_message_without_address() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("local addr");
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else {
+                break;
+            };
+            let Ok(read_half) = stream.try_clone() else {
+                continue;
+            };
+            let mut reader = BufReader::new(read_half);
+            let mut req_line = String::new();
+            if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                continue;
+            }
+            let path = req_line
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("/")
+                .to_string();
+            let mut content_length = 0usize;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        content_length = value.trim().parse().unwrap_or(0);
+                    }
+                }
+            }
+            if content_length > 0 {
+                let mut body = vec![0u8; content_length];
+                let _ = reader.read_exact(&mut body);
+            }
+            if path.ends_with("/Users/AuthenticateByName") {
+                let body = r#"{"AccessToken":"tok","User":{"Id":"u1","Name":"Prova"}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            } else {
+                // Accept the request and never answer until the client gives up.
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+                let mut buf = [0u8; 64];
+                while matches!(stream.read(&mut buf), Ok(n) if n > 0) {}
+            }
+        }
+    });
+
+    let client = jellyfin_client(addr);
+    let start = Instant::now();
+    let err = client
+        .report_playback_progress("item", 10.0, 100.0, true)
+        .expect_err("progress report must time out");
+    let elapsed = start.elapsed();
+    assert!(elapsed < Duration::from_secs(7), "took {elapsed:?}");
+    check(
+        &[("report_playback_progress", err)],
+        addr,
+        "Il server non risponde. Controlla l'indirizzo, la connessione e che il server sia acceso.",
+    );
 }
 
 #[test]

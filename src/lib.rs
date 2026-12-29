@@ -12,3 +12,4 @@ pub mod load_queue;
 pub mod posters;
 pub mod start_screen;
 pub mod watch_positions;
+pub mod server_reports;

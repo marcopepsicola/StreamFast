@@ -12,6 +12,8 @@ struct MockJellyfinServer {
     base_url: String,
     stop: Arc<AtomicBool>,
     stopped_reports: Arc<Mutex<Vec<String>>>,
+    started_reports: Arc<Mutex<Vec<String>>>,
+    progress_reports: Arc<Mutex<Vec<String>>>,
     paths: Arc<Mutex<Vec<String>>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -23,9 +25,13 @@ impl MockJellyfinServer {
         let port = listener.local_addr().unwrap().port();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped_reports = Arc::new(Mutex::new(Vec::new()));
+        let started_reports = Arc::new(Mutex::new(Vec::new()));
+        let progress_reports = Arc::new(Mutex::new(Vec::new()));
         let paths = Arc::new(Mutex::new(Vec::new()));
         let stop_c = Arc::clone(&stop);
         let reports_c = Arc::clone(&stopped_reports);
+        let started_c = Arc::clone(&started_reports);
+        let progress_c = Arc::clone(&progress_reports);
         let paths_c = Arc::clone(&paths);
 
         let thread = thread::spawn(move || {
@@ -35,7 +41,7 @@ impl MockJellyfinServer {
                         // Windows: accepted sockets inherit the listener's non-blocking mode.
                         let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                        handle_jf_conn(&mut stream, &reports_c, &paths_c);
+                        handle_jf_conn(&mut stream, &reports_c, &started_c, &progress_c, &paths_c);
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(5));
@@ -49,6 +55,8 @@ impl MockJellyfinServer {
             base_url: format!("http://127.0.0.1:{port}/jellyfin"),
             stop,
             stopped_reports,
+            started_reports,
+            progress_reports,
             paths,
             thread: Some(thread),
         }
@@ -229,6 +237,8 @@ fn handle_scripted_jf_conn(stream: &mut TcpStream, views_json: &str, items_json:
 fn handle_jf_conn(
     stream: &mut TcpStream,
     stopped_reports: &Arc<Mutex<Vec<String>>>,
+    started_reports: &Arc<Mutex<Vec<String>>>,
+    progress_reports: &Arc<Mutex<Vec<String>>>,
     paths: &Arc<Mutex<Vec<String>>>,
 ) {
     let Some((method, full_path, body)) = read_http_request(stream) else {
@@ -419,6 +429,16 @@ fn handle_jf_conn(
                 }
             ]}"#,
         );
+        return;
+    }
+    if method == "POST" && path == "/jellyfin/Sessions/Playing" {
+        started_reports.lock().unwrap().push(body);
+        send_json(stream, "204 No Content", "");
+        return;
+    }
+    if method == "POST" && path == "/jellyfin/Sessions/Playing/Progress" {
+        progress_reports.lock().unwrap().push(body);
+        send_json(stream, "204 No Content", "");
         return;
     }
     if method == "POST" && path == "/jellyfin/Sessions/Playing/Stopped" {
@@ -971,4 +991,141 @@ fn jellyfin_mixed_catalog_maps_untyped_item_to_movie_and_series_item_to_series()
     assert_eq!(items[0].media_type, "movie");
     assert_eq!(items[1].media_type, "series");
     assert!(items.iter().all(|it| it.media_type != "mixed"));
+}
+
+#[test]
+fn test_playback_started_progress_and_stopped_reports() {
+    let srv = MockJellyfinServer::start();
+    let client = srv.client();
+
+    // Position below 1 or NaN: Ok and no request at all, not even the login.
+    assert!(client.report_playback_started("m1", 0.5, 100.0).is_ok());
+    assert!(client.report_playback_progress("m1", f64::NAN, 100.0, false).is_ok());
+    assert!(client.report_playback_stopped("m1", 0.0, 100.0).is_ok());
+    assert!(client.report_playback_progress("m1", 0.99, 100.0, true).is_ok());
+    assert!(
+        srv.paths.lock().unwrap().is_empty(),
+        "invalid positions must send nothing"
+    );
+
+    assert!(client.report_playback_started("m1", 12.5, 7200.0).is_ok());
+    assert!(client.report_playback_progress("m1", 30.0, 7200.0, true).is_ok());
+    assert!(client.report_playback_progress("m1", 60.0, 7200.0, false).is_ok());
+    assert!(client.report_playback_started("m1", 12.5, 0.0).is_ok());
+    assert!(client.report_playback_progress("m1", 30.0, f64::NAN, true).is_ok());
+    assert!(client.report_playback_stopped("m1", 90.0, 7200.0).is_ok());
+
+    let paths = srv.paths.lock().unwrap().clone();
+    let playback_paths: Vec<&str> = paths
+        .iter()
+        .map(|p| p.as_str())
+        .filter(|p| p.starts_with("/jellyfin/Sessions/"))
+        .collect();
+    assert_eq!(
+        playback_paths,
+        vec![
+            "/jellyfin/Sessions/Playing",
+            "/jellyfin/Sessions/Playing/Progress",
+            "/jellyfin/Sessions/Playing/Progress",
+            "/jellyfin/Sessions/Playing",
+            "/jellyfin/Sessions/Playing/Progress",
+            "/jellyfin/Sessions/Playing/Stopped",
+        ]
+    );
+
+    let started = srv.started_reports.lock().unwrap();
+    assert_eq!(started.len(), 2);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&started[0]).unwrap(),
+        serde_json::json!({
+            "ItemId": "m1",
+            "PositionTicks": 125_000_000u64,
+            "RunTimeTicks": 72_000_000_000u64,
+            "IsPaused": false,
+        })
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&started[1]).unwrap(),
+        serde_json::json!({
+            "ItemId": "m1",
+            "PositionTicks": 125_000_000u64,
+            "IsPaused": false,
+        })
+    );
+
+    let progress = srv.progress_reports.lock().unwrap();
+    assert_eq!(progress.len(), 3);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&progress[0]).unwrap(),
+        serde_json::json!({
+            "ItemId": "m1",
+            "PositionTicks": 300_000_000u64,
+            "RunTimeTicks": 72_000_000_000u64,
+            "IsPaused": true,
+        })
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&progress[1]).unwrap(),
+        serde_json::json!({
+            "ItemId": "m1",
+            "PositionTicks": 600_000_000u64,
+            "RunTimeTicks": 72_000_000_000u64,
+            "IsPaused": false,
+        })
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&progress[2]).unwrap(),
+        serde_json::json!({
+            "ItemId": "m1",
+            "PositionTicks": 300_000_000u64,
+            "IsPaused": true,
+        })
+    );
+
+    let stopped = srv.stopped_reports.lock().unwrap();
+    assert_eq!(stopped.len(), 1);
+    assert!(
+        !stopped[0].contains("IsPaused"),
+        "stopped body must have no IsPaused: {}",
+        stopped[0]
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&stopped[0]).unwrap(),
+        serde_json::json!({
+            "ItemId": "m1",
+            "PositionTicks": 900_000_000u64,
+            "RunTimeTicks": 72_000_000_000u64,
+        })
+    );
+}
+
+#[test]
+fn test_playback_reports_on_stremio_address_connect_nowhere() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let addr = listener.local_addr().expect("local addr");
+    let client = AioStreamsClient::new(AioConfig {
+        base_url: format!("http://{addr}"),
+        uuid: "demo_user".into(),
+        password: "demo_pass".into(),
+        active_profile_id: None,
+        default_audio_lang: None,
+        default_sub_lang: None,
+        auto_play_first_stream: false,
+        top10_mode: None,
+        top10_catalog_ids: Vec::new(),
+        tmdb_api_key: None,
+        default_volume: None,
+        poster_labels_enabled: None,
+    });
+    assert!(client.report_playback_started("m1", 10.0, 100.0).is_ok());
+    assert!(client.report_playback_progress("m1", 20.0, 100.0, false).is_ok());
+    assert!(client.report_playback_stopped("m1", 30.0, 100.0).is_ok());
+    assert!(
+        matches!(
+            listener.accept(),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock
+        ),
+        "a Stremio address must get no playback report connection"
+    );
 }
