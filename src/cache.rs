@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::types::Profile;
+use crate::types::{LastVersion, Profile};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CachedProfile {
@@ -284,23 +284,48 @@ pub fn clear_catalogs() {
     }
 }
 
-pub fn load_last_versions() -> std::collections::HashMap<String, String> {
-    let Some(dir) = cache_dir() else {
-        return std::collections::HashMap::new();
+/// Profile id, then title id (movie or episode), to last-used version.
+pub type LastVersions =
+    std::collections::BTreeMap<String, std::collections::BTreeMap<String, LastVersion>>;
+
+pub fn load_last_versions_in(dir: &Path) -> LastVersions {
+    let path = dir.join("last_versions.json");
+    let Ok(bytes) = fs::read(path) else {
+        return LastVersions::new();
     };
-    fs::read_to_string(dir.join("last_versions.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    serde_json::from_slice::<LastVersions>(&bytes).unwrap_or_default()
 }
 
-pub fn save_last_versions(map: &std::collections::HashMap<String, String>) {
+pub fn load_last_versions() -> LastVersions {
     let Some(dir) = cache_dir() else {
-        return;
+        return LastVersions::new();
     };
-    let _ = fs::create_dir_all(&dir);
-    if let Ok(s) = serde_json::to_string(map) {
-        let _ = fs::write(dir.join("last_versions.json"), s);
+    load_last_versions_in(&dir)
+}
+
+pub fn save_last_versions_in(dir: &Path, map: &LastVersions) {
+    let path = dir.join("last_versions.json");
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_vec(map) {
+        let _ = fs::write(path, json);
+    }
+}
+
+pub fn save_last_versions(map: &LastVersions) {
+    if let Some(dir) = cache_dir() {
+        save_last_versions_in(&dir, map);
+    }
+}
+
+pub fn clear_last_versions_in(dir: &Path) {
+    let _ = fs::remove_file(dir.join("last_versions.json"));
+}
+
+pub fn clear_last_versions() {
+    if let Some(dir) = cache_dir() {
+        clear_last_versions_in(&dir);
     }
 }
 
@@ -410,6 +435,101 @@ mod tests {
             load_image_bytes_in(&dir, "https://example.com/poster.png").as_deref(),
             Some(&b"PNGDATA"[..])
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_last_versions_are_separate_per_profile() {
+        let dir = temp_dir("last_versions_profiles");
+        let mut map = LastVersions::new();
+        let mut p1 = std::collections::BTreeMap::new();
+        p1.insert(
+            "movie-1".to_string(),
+            LastVersion {
+                version_id: Some("v-a".to_string()),
+                release: Some("REL-A".to_string()),
+            },
+        );
+        p1.insert(
+            "episode-2".to_string(),
+            LastVersion {
+                version_id: None,
+                release: Some("REL-EP".to_string()),
+            },
+        );
+        let mut p2 = std::collections::BTreeMap::new();
+        p2.insert(
+            "movie-1".to_string(),
+            LastVersion {
+                version_id: Some("v-b".to_string()),
+                release: Some("REL-B".to_string()),
+            },
+        );
+        map.insert("profile-1".to_string(), p1);
+        map.insert("profile-2".to_string(), p2);
+
+        save_last_versions_in(&dir, &map);
+        let loaded = load_last_versions_in(&dir);
+        assert_eq!(loaded, map);
+        assert_eq!(
+            loaded["profile-1"]["movie-1"].version_id.as_deref(),
+            Some("v-a")
+        );
+        assert_eq!(
+            loaded["profile-2"]["movie-1"].version_id.as_deref(),
+            Some("v-b")
+        );
+        assert_eq!(
+            loaded["profile-1"]["episode-2"],
+            LastVersion {
+                version_id: None,
+                release: Some("REL-EP".to_string()),
+            }
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_last_versions_missing_or_corrupt_file_is_empty() {
+        let dir = temp_dir("last_versions_corrupt");
+        assert!(load_last_versions_in(&dir).is_empty());
+
+        fs::write(dir.join("last_versions.json"), b"{not json").unwrap();
+        assert!(load_last_versions_in(&dir).is_empty());
+
+        fs::write(dir.join("last_versions.json"), br#"{"title":"version"}"#).unwrap();
+        assert!(load_last_versions_in(&dir).is_empty());
+
+        fs::write(dir.join("last_versions.json"), b"").unwrap();
+        assert!(load_last_versions_in(&dir).is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_clear_last_versions_removes_memory() {
+        let dir = temp_dir("last_versions_clear");
+        let mut map = LastVersions::new();
+        let mut titles = std::collections::BTreeMap::new();
+        titles.insert(
+            "movie-1".to_string(),
+            LastVersion {
+                version_id: Some("v-a".to_string()),
+                release: None,
+            },
+        );
+        map.insert("profile-1".to_string(), titles);
+
+        save_last_versions_in(&dir, &map);
+        assert!(!load_last_versions_in(&dir).is_empty());
+
+        clear_last_versions_in(&dir);
+        assert!(!dir.join("last_versions.json").exists());
+        assert!(load_last_versions_in(&dir).is_empty());
+
+        clear_last_versions_in(&dir);
 
         let _ = fs::remove_dir_all(&dir);
     }

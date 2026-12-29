@@ -152,6 +152,15 @@ pub struct StreamVersion {
     pub release: Option<String>,
 }
 
+/// Last-used version identity remembered for a profile and title.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct LastVersion {
+    #[serde(default)]
+    pub version_id: Option<String>,
+    #[serde(default)]
+    pub release: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CodecCapabilities {
     pub backend_name: &'static str,
