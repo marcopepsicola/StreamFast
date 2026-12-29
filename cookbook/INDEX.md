@@ -2,3 +2,4 @@
 <!-- C<nnnn> | <title> | <tags> | <date> | <phase>/<task> | origin: <source section or report id> -->
 C0001 | Simulate missing libmpv or ffmpeg for the player tests | test,libmpv,ffmpeg,windows | 2026-12-29 | 1.1/T2 | -
 C0002 | Test a versions list still loading without network | test,ui,streams,async | 2026-12-29 | 1.2/T3 | -
+C0003 | Position a scrolling list once and test the row is visible | test,ui,egui,scroll | 2026-12-29 | 1.2/T4 | -

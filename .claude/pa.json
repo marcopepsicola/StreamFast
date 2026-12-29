@@ -55,5 +55,5 @@
   "bench": {
     "window_max_pct": 80
   },
-  "external": {"remind": false, "coder": "opencode-go/deepseek", "lanes": {"opencode-go": 1}, "escalate": ["opencode-go/deepseek", "opencode-go/deepseek"]}
+  "external": {"remind": false, "coder": "opencode-go/deepseek", "lanes": {"opencode-go": 1}, "escalate": ["opencode-go/deepseek", "opencode-go/deepseek"], "notes": ["The cargo registry (~/.cargo/registry) is outside the project and refused: use the egui 0.29.1 signatures given in the brief, or let cargo check them (T4.c1, 2026-12-29)"]}
 }
