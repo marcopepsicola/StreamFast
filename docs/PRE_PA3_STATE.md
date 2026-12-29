@@ -56,7 +56,8 @@ Player (`src/player/mpv.rs`), each a fix for black video, freezes or crashes:
 
 Client and UI:
 - Continue Watching is per profile, using tokens from `/AIOStreams/Token` (v1.1.4 and v1.1.5 fixes).
-- Badges: green = probed from MediaStreams, yellow = guessed from the title.
+- Badges: probed data (from MediaStreams) and data guessed from the title stay distinguishable. Green/yellow until
+  phase 2.6, which uses the developer's gist style and marks guessed data with "?" (approved 2026-12-29).
 - Top 10 is off by default (v1.1.6). Inter Regular/SemiBold/Bold are bundled. Settings use a sidebar styled on AIOStreams.
 - Modal scrims sit below the modal layer (`Middle` < `Foreground`), or clicks stop working.
 - Update check every 90 s; the updater download limit is 250 MB because the exe embeds libmpv.
