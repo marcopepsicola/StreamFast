@@ -16,6 +16,7 @@ use crate::cache;
 use crate::config;
 use crate::load_queue::LoadQueue;
 use crate::mock_server::MockAioStreamsServer;
+use crate::page_titles::PageTitles;
 use crate::player::{create_player, MediaPlayer};
 use crate::posters::PosterShelf;
 use crate::types::{
@@ -258,6 +259,8 @@ pub struct StreamFastApp {
     resume_removing: HashSet<(Option<String>, String)>, // (profile id, item id) of cards hidden while removal is asked
     notice: Option<(String, Instant)>, // failed-action message and when it goes away
     catalog_rows: HashMap<String, Vec<CatalogItem>>,
+    page_titles: PageTitles,
+    page_errors_h: HashMap<NavFilter, f32>,
     // Where catalogs.json is written; None outside Normal mode and in tests.
     catalogs_dir: Option<PathBuf>,
     catalogs_dirty: bool, // rows arrived since the last save started
@@ -452,6 +455,14 @@ impl StreamFastApp {
                 initial_items.insert(it.id.clone(), it.clone());
             }
         }
+        let mut page_titles = PageTitles::default();
+        if let Some(ref manifest) = cached_manifest {
+            for cat in &manifest.catalogs {
+                if let Some(items) = cached_rows.get(&cat.id) {
+                    page_titles.add(items);
+                }
+            }
+        }
 
         Self {
             mode,
@@ -515,6 +526,8 @@ impl StreamFastApp {
             resume_removing: HashSet::new(),
             notice: None,
             catalog_rows: cached_rows,
+            page_titles,
+            page_errors_h: HashMap::new(),
             catalogs_dir,
             catalogs_dirty: false,
             catalogs_saver: None,
@@ -762,6 +775,8 @@ impl StreamFastApp {
         self.resume_items.clear();
         self.resume_positions.clear();
         self.catalog_rows.clear();
+        self.page_titles.clear();
+        self.page_errors_h.clear();
         self.catalogs_dirty = false;
         self.resume_error = None;
         self.catalog_errors.clear();
@@ -1568,6 +1583,7 @@ impl StreamFastApp {
                     self.catalog_queue.finish(&catalog_id);
                     match res {
                         Ok(items) => {
+                            self.page_titles.add(&items);
                             self.catalog_errors.remove(&catalog_id);
                             for it in &items {
                                 self.items_by_id.insert(it.id.clone(), it.clone());
@@ -3072,6 +3088,24 @@ impl StreamFastApp {
             .collect()
     }
 
+    fn page_catalogs(&self, want_series: bool) -> Vec<crate::types::CatalogRef> {
+        let Some(ref manifest) = self.manifest else {
+            return Vec::new();
+        };
+        manifest
+            .catalogs
+            .iter()
+            .filter(|c| {
+                if want_series {
+                    !c.media_type.eq_ignore_ascii_case("movie")
+                } else {
+                    !is_series(&c.media_type)
+                }
+            })
+            .cloned()
+            .collect()
+    }
+
     fn common_catalog_error(&self, catalogs: &[crate::types::CatalogRef]) -> Option<String> {
         if catalogs
             .iter()
@@ -3100,6 +3134,7 @@ impl StreamFastApp {
     fn catalog_error_texts(
         &self,
         catalogs: &[crate::types::CatalogRef],
+        loading: bool,
     ) -> Vec<(String, String)> {
         let none_loaded = catalogs
             .iter()
@@ -3108,7 +3143,7 @@ impl StreamFastApp {
             .iter()
             .filter(|c| self.catalog_errors.contains_key(&c.id))
             .collect();
-        if none_loaded && failed.len() < FIRST_CATALOGS && self.is_loading() {
+        if none_loaded && failed.len() < FIRST_CATALOGS && loading {
             // The spinner is shown while the outcome is not known yet.
             return Vec::new();
         }
@@ -3146,12 +3181,26 @@ impl StreamFastApp {
         let mut play_item: Option<CatalogItem> = None;
         let mut play_from_resume = false;
         let mut near: Vec<String> = Vec::new();
+        let page_catalogs = if self.nav == NavFilter::Home {
+            Vec::new()
+        } else {
+            self.page_catalogs(self.nav == NavFilter::Series)
+        };
+        let page_loading = self.manifest_loading
+            || page_catalogs.iter().any(|c| {
+                !self.catalog_rows.contains_key(&c.id)
+                    && !self.catalog_errors.contains_key(&c.id)
+            });
+        let old_page_errors_h = self.page_errors_h.get(&self.nav).copied().unwrap_or(0.0);
+        let mut page_errors_h_now = old_page_errors_h;
+        let mut page_errors_top_rel = 0.0_f32;
 
-        egui::ScrollArea::vertical()
+        let out = egui::ScrollArea::vertical()
             .id_salt(("browse_scroll", self.nav, search_active))
             .auto_shrink([false, false])
             .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
             .show(ui, |ui| {
+                let content_top = ui.cursor().top();
                 ui.add_space(12.0);
 
                 // Remote search results
@@ -3409,21 +3458,6 @@ impl StreamFastApp {
                 // Film / Serie page: full grid; Home: big horizontal rows with hidden scrollbars + arrows
                 if self.nav != NavFilter::Home {
                     let want_series = self.nav == NavFilter::Series;
-                    let mut all_items: Vec<CatalogItem> = Vec::new();
-                    let mut seen = HashSet::new();
-                    if let Some(ref manifest) = self.manifest {
-                        for cat in &manifest.catalogs {
-                            if let Some(items) = self.catalog_rows.get(&cat.id) {
-                                for it in items {
-                                    if is_series(&it.media_type) == want_series
-                                        && seen.insert(it.id.clone())
-                                    {
-                                        all_items.push(it.clone());
-                                    }
-                                }
-                            }
-                        }
-                    }
                     ui.horizontal(|ui| {
                         ui.add_space(24.0);
                         ui.label(
@@ -3440,40 +3474,33 @@ impl StreamFastApp {
                     ui.add_space(16.0);
                     // Do not use filtered_catalogs here: it drops catalogs of any other
                     // media type, even though they may hold titles for this page.
-                    let error_texts: Vec<String> = if let Some(ref manifest) = self.manifest {
-                        let page_catalogs: Vec<crate::types::CatalogRef> = manifest
-                            .catalogs
-                            .iter()
-                            .filter(|c| {
-                                if want_series {
-                                    !c.media_type.eq_ignore_ascii_case("movie")
-                                } else {
-                                    !is_series(&c.media_type)
-                                }
-                            })
-                            .cloned()
-                            .collect();
-                        self.catalog_error_texts(&page_catalogs)
-                            .into_iter()
-                            .map(|(_, text)| text)
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
+                    let errors_top = ui.cursor().top();
+                    page_errors_top_rel = errors_top - content_top;
+                    let error_texts: Vec<String> = self
+                        .catalog_error_texts(&page_catalogs, page_loading)
+                        .into_iter()
+                        .map(|(_, text)| text)
+                        .collect();
                     for text in &error_texts {
                         draw_load_error(ui, text);
                     }
                     if !error_texts.is_empty() {
                         ui.add_space(16.0);
                     }
-                    if all_items.is_empty() && self.is_loading() {
+                    page_errors_h_now = if error_texts.is_empty() {
+                        0.0
+                    } else {
+                        ui.cursor().top() - errors_top
+                    };
+                    let grid_empty = self.page_titles.titles(want_series).is_empty();
+                    if grid_empty && page_loading {
                         ui.vertical_centered(|ui| {
                             ui.add_space(60.0);
                             ui.spinner();
                             ui.label(RichText::new("Caricamento cataloghi...").color(TEXT_MUTED));
                         });
-                    } else if all_items.is_empty() {
-                        if error_texts.is_empty() {
+                    } else if grid_empty {
+                        if error_texts.is_empty() && self.manifest.is_some() {
                             ui.horizontal(|ui| {
                                 ui.add_space(24.0);
                                 ui.label(
@@ -3486,12 +3513,37 @@ impl StreamFastApp {
                                 );
                             });
                         }
-                    } else if let Some(id) = draw_poster_grid(ui, &all_items, &mut self.posters) {
+                    } else if let Some(id) =
+                        draw_poster_grid(ui, self.page_titles.titles(want_series), &mut self.posters)
+                    {
                         open_detail_id = Some(id);
+                    }
+                    let clip = ui.clip_rect();
+                    let end_near =
+                        grid_empty || ui.cursor().top() < clip.bottom() + clip.height();
+                    if end_near {
+                        for cat in page_catalogs
+                            .iter()
+                            .filter(|c| {
+                                !self.catalog_rows.contains_key(&c.id)
+                                    && !self.catalog_errors.contains_key(&c.id)
+                            })
+                            .take(FIRST_CATALOGS)
+                        {
+                            near.push(cat.id.clone());
+                        }
+                    }
+                    if !grid_empty && !near.is_empty() {
+                        ui.vertical_centered(|ui| {
+                            ui.spinner();
+                            ui.label(
+                                RichText::new("Caricamento altri titoli...").color(TEXT_MUTED),
+                            );
+                        });
                     }
                     ui.add_space(24.0);
                 } else {
-                    let error_texts = self.catalog_error_texts(&catalogs);
+                    let error_texts = self.catalog_error_texts(&catalogs, self.is_loading());
                     let common_error = self
                         .common_catalog_error(&catalogs)
                         .filter(|text| error_texts.iter().any(|(_, t)| t == text));
@@ -3588,20 +3640,22 @@ impl StreamFastApp {
                     }
                 }
 
-                if self.nav != NavFilter::Home && self.catalog_rows.is_empty() && self.is_loading() {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(80.0);
-                        ui.spinner();
-                        ui.label(RichText::new("Caricamento cataloghi...").color(TEXT_MUTED));
-                    });
-                }
             });
 
-        if self.nav == NavFilter::Home
-            && !search_active
-            && self.client.is_some()
-            && self.manifest.is_some()
-        {
+        if self.nav != NavFilter::Home {
+            if (page_errors_h_now - old_page_errors_h).abs() > 0.5
+                && out.state.offset.y > page_errors_top_rel + old_page_errors_h
+            {
+                let delta = page_errors_h_now - old_page_errors_h;
+                let mut state = out.state;
+                state.offset.y = (state.offset.y + delta).max(0.0);
+                state.store(ctx, out.id);
+                ctx.request_discard("errors above the grid changed height");
+            }
+            self.page_errors_h.insert(self.nav, page_errors_h_now);
+        }
+
+        if !search_active && self.client.is_some() && self.manifest.is_some() {
             self.catalog_queue.keep_waiting(|id| near.contains(id));
             for id in &near {
                 self.catalog_queue.request(id.clone());
@@ -6900,7 +6954,7 @@ fn paint_vertical_gradient(painter: &egui::Painter, rect: Rect, top: Color32, bo
     painter.add(egui::Shape::mesh(mesh));
 }
 
-fn is_series(media_type: &str) -> bool {
+pub(crate) fn is_series(media_type: &str) -> bool {
     media_type.eq_ignore_ascii_case("series") || media_type.eq_ignore_ascii_case("tv")
 }
 
@@ -7333,6 +7387,8 @@ mod tests {
             resume_removing: HashSet::new(),
             notice: None,
             catalog_rows: HashMap::new(),
+            page_titles: PageTitles::default(),
+            page_errors_h: HashMap::new(),
             catalogs_dir: None,
             catalogs_dirty: false,
             catalogs_saver: None,
@@ -11083,6 +11139,19 @@ mod tests {
         for (id, items) in rows {
             app.catalog_rows.insert(id.into(), items);
         }
+        let catalog_ids: Vec<String> = app
+            .manifest
+            .as_ref()
+            .unwrap()
+            .catalogs
+            .iter()
+            .map(|c| c.id.clone())
+            .collect();
+        for id in catalog_ids {
+            if let Some(items) = app.catalog_rows.get(&id) {
+                app.page_titles.add(items);
+            }
+        }
         app
     }
 
@@ -13109,6 +13178,7 @@ mod tests {
                     )
                 })
                 .collect();
+            app.page_titles.add(&items);
             app.catalog_rows.insert(format!("c{c}"), items);
         }
     }
@@ -13661,6 +13731,7 @@ mod tests {
                     )
                 })
                 .collect();
+            app.page_titles.add(&items);
             app.catalog_rows.insert(cat_id, items);
         }
         app.manifest = Some(manifest);
@@ -13856,6 +13927,616 @@ mod tests {
         assert!(
             wanted.is_empty(),
             "arrival of an off-screen catalog asked posters: {wanted:?}"
+        );
+    }
+
+    fn test_catalog_ref(media_type: &str, id: &str, name: &str) -> crate::types::CatalogRef {
+        crate::types::CatalogRef {
+            media_type: media_type.into(),
+            id: id.into(),
+            name: name.into(),
+        }
+    }
+
+    fn test_manifest(catalogs: Vec<crate::types::CatalogRef>) -> Manifest {
+        Manifest {
+            id: "m".into(),
+            name: "AIO".into(),
+            version: "1.0".into(),
+            description: None,
+            logo: None,
+            types: vec!["movie".into(), "series".into()],
+            catalogs,
+            search_catalogs: Vec::new(),
+        }
+    }
+
+    fn scroll_page_until_idle(
+        app: &mut StreamFastApp,
+        ctx: &egui::Context,
+        size: Vec2,
+        is_complete: impl Fn(&StreamFastApp) -> bool,
+    ) {
+        let _ = browse_frame_with_events(
+            app,
+            ctx,
+            size,
+            vec![egui::Event::PointerMoved(Pos2::new(500.0, 350.0))],
+        );
+        let deadline = Instant::now() + Duration::from_secs(45);
+        let mut steps = 0;
+        let mut last = app.catalog_rows.len();
+        loop {
+            assert!(
+                Instant::now() < deadline && steps < 300,
+                "did not finish scrolling: rows {}, errors {:?}",
+                app.catalog_rows.len(),
+                app.catalog_errors.keys().collect::<Vec<_>>()
+            );
+            let _ = browse_frame_with_events(
+                app,
+                ctx,
+                size,
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, -300.0),
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            let _ =
+                settle_browse(app, ctx, Duration::from_secs(10)).expect("settle after scroll");
+            let count = app.catalog_rows.len();
+            if is_complete(app) && count == last {
+                return;
+            }
+            last = count;
+            steps += 1;
+        }
+    }
+
+    fn visible_film_pos(out: &egui::FullOutput) -> Option<(String, f32)> {
+        let mut texts = visible_texts_with_pos(out);
+        texts.retain(|(t, _)| t.starts_with("Film "));
+        texts.sort_by(|a, b| {
+            a.1.y.partial_cmp(&b.1.y)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        texts.into_iter().next().map(|(t, p)| (t, p.y))
+    }
+
+    #[test]
+    fn test_a_movie_page_loads_its_catalogs_while_scrolling() {
+        let server = MockAioStreamsServer::start().expect("mock server");
+        let mut app = mock_server_test_app(&server);
+        let ctx = egui::Context::default();
+        app.connect(&ctx);
+        app.nav = NavFilter::Movies;
+        let out = settle_browse(&mut app, &ctx, Duration::from_secs(10)).expect("initial settle");
+        let first_film = app
+            .page_titles
+            .titles(false)
+            .first()
+            .map(|t| t.name.clone())
+            .expect("no films on the page after settle");
+        let (_, texts) = collect_output(&out);
+        assert!(
+            texts.iter().any(|t| t.text == first_film),
+            "first film {first_film:?} not painted: {:?}",
+            texts.iter().map(|t| t.text.clone()).collect::<Vec<_>>()
+        );
+        let catalogs = app.manifest.as_ref().unwrap().catalogs.clone();
+        let movie_ids: Vec<String> = catalogs
+            .iter()
+            .filter(|c| c.media_type.eq_ignore_ascii_case("movie"))
+            .map(|c| c.id.clone())
+            .collect();
+        assert!(movie_ids.len() > FIRST_CATALOGS);
+        let size = Vec2::new(1000.0, 700.0);
+        scroll_page_until_idle(&mut app, &ctx, size, |a| {
+            movie_ids.iter().all(|id| a.catalog_rows.contains_key(id))
+        });
+        for id in &movie_ids {
+            assert!(
+                app.catalog_rows.contains_key(id),
+                "movie catalog {id} did not load"
+            );
+        }
+        let far_series = catalogs
+            .iter()
+            .filter(|c| is_series(&c.media_type))
+            .last()
+            .expect("series catalog");
+        assert!(
+            !app.catalog_rows.contains_key(&far_series.id)
+                && !app.catalog_errors.contains_key(&far_series.id),
+            "far series catalog {} was asked",
+            far_series.id
+        );
+        assert!(
+            server.max_open_catalog_requests() <= 4,
+            "more than 4 open: {}",
+            server.max_open_catalog_requests()
+        );
+    }
+
+    #[test]
+    fn test_a_series_page_loads_its_catalogs_while_scrolling() {
+        let server = MockAioStreamsServer::start().expect("mock server");
+        let mut app = mock_server_test_app(&server);
+        let ctx = egui::Context::default();
+        app.connect(&ctx);
+        app.nav = NavFilter::Series;
+        let out = settle_browse(&mut app, &ctx, Duration::from_secs(10)).expect("initial settle");
+        let first_series = app
+            .page_titles
+            .titles(true)
+            .first()
+            .map(|t| t.name.clone())
+            .expect("no series on the page after settle");
+        let (_, texts) = collect_output(&out);
+        assert!(
+            texts.iter().any(|t| t.text == first_series),
+            "first series {first_series:?} not painted: {:?}",
+            texts.iter().map(|t| t.text.clone()).collect::<Vec<_>>()
+        );
+        let catalogs = app.manifest.as_ref().unwrap().catalogs.clone();
+        let series_ids: Vec<String> = catalogs
+            .iter()
+            .filter(|c| is_series(&c.media_type))
+            .map(|c| c.id.clone())
+            .collect();
+        assert!(series_ids.len() > FIRST_CATALOGS);
+        let size = Vec2::new(1000.0, 700.0);
+        scroll_page_until_idle(&mut app, &ctx, size, |a| {
+            series_ids.iter().all(|id| a.catalog_rows.contains_key(id))
+        });
+        for id in &series_ids {
+            assert!(
+                app.catalog_rows.contains_key(id),
+                "series catalog {id} did not load"
+            );
+        }
+        let far_movie = catalogs
+            .iter()
+            .filter(|c| c.media_type.eq_ignore_ascii_case("movie"))
+            .last()
+            .expect("movie catalog");
+        assert!(
+            !app.catalog_rows.contains_key(&far_movie.id)
+                && !app.catalog_errors.contains_key(&far_movie.id),
+            "far movie catalog {} was asked",
+            far_movie.id
+        );
+        assert!(
+            server.max_open_catalog_requests() <= 4,
+            "more than 4 open: {}",
+            server.max_open_catalog_requests()
+        );
+    }
+
+    #[test]
+    fn test_b_movie_page_without_scrolling_does_not_ask_the_last_movie_catalog() {
+        let server = MockAioStreamsServer::start().expect("mock server");
+        let mut app = mock_server_test_app(&server);
+        let ctx = egui::Context::default();
+        app.connect(&ctx);
+        app.nav = NavFilter::Movies;
+        assert!(settle_browse(&mut app, &ctx, Duration::from_secs(10)).is_some());
+        let catalogs = app.manifest.as_ref().unwrap().catalogs.clone();
+        let last_movie = catalogs
+            .iter()
+            .filter(|c| c.media_type.eq_ignore_ascii_case("movie"))
+            .last()
+            .expect("movie catalog");
+        assert!(!app.catalog_rows.contains_key(&last_movie.id));
+        assert!(!app.catalog_errors.contains_key(&last_movie.id));
+    }
+
+    #[test]
+    fn test_c_movie_page_keeps_arrival_order_and_first_card_position() {
+        let mut app = make_catalogs_app();
+        app.nav = NavFilter::Movies;
+        let ctx = egui::Context::default();
+        send_catalog(
+            &mut app,
+            &ctx,
+            "new",
+            Ok(vec![
+                make_resume_card_item("a", "movie", "Film Alfa"),
+                make_resume_card_item("b", "movie", "Film Beta"),
+                make_resume_card_item("shared", "movie", "Film Condiviso"),
+            ]),
+        );
+        let before_ids: Vec<String> = app
+            .page_titles
+            .titles(false)
+            .iter()
+            .map(|t| t.id.clone())
+            .collect();
+        assert_eq!(
+            before_ids.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["a", "b", "shared"]
+        );
+        let painted_before = browse_painted_texts(&mut app, &ctx, Vec2::new(1000.0, 2000.0));
+        let first_before = painted_before
+            .iter()
+            .find(|t| t.text == "Film Alfa")
+            .expect("first card not painted before the second answer");
+        let first_before_pos = first_before.rect.min;
+        send_catalog(
+            &mut app,
+            &ctx,
+            "movies",
+            Ok(vec![
+                make_resume_card_item("shared", "movie", "Film Condiviso"),
+                make_resume_card_item("c", "movie", "Film Gamma"),
+            ]),
+        );
+        let after_ids: Vec<String> = app
+            .page_titles
+            .titles(false)
+            .iter()
+            .map(|t| t.id.clone())
+            .collect();
+        assert_eq!(
+            after_ids.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["a", "b", "shared", "c"]
+        );
+        assert!(after_ids.starts_with(&before_ids));
+        assert_eq!(
+            after_ids.iter().filter(|id| *id == "shared").count(),
+            1,
+            "duplicate title kept: {after_ids:?}"
+        );
+        let painted_after = browse_painted_texts(&mut app, &ctx, Vec2::new(1000.0, 2000.0));
+        let first_after = painted_after
+            .iter()
+            .find(|t| t.text == "Film Alfa")
+            .expect("first card not painted after the second answer");
+        assert!(
+            (first_before_pos - first_after.rect.min).length() <= 1.0,
+            "first card moved: before {:?} after {:?}",
+            first_before_pos,
+            first_after.rect.min
+        );
+    }
+
+    #[test]
+    fn test_d_mixed_catalog_is_asked_on_both_pages() {
+        for nav in [NavFilter::Movies, NavFilter::Series] {
+            let server = MockAioStreamsServer::start().expect("mock server");
+            let mut app = mock_server_test_app(&server);
+            app.client = Some(Arc::new(AioStreamsClient::new(app.current_config())));
+            app.manifest_loading = false;
+            app.catalog_queue = LoadQueue::new(MAX_OPEN_CATALOGS);
+            app.manifest = Some(test_manifest(vec![
+                test_catalog_ref("movie", "popular_movies", "Popular Movies"),
+                test_catalog_ref("series", "top_series", "Top Series"),
+                test_catalog_ref(
+                    crate::types::MIXED_MEDIA_TYPE,
+                    "mixed_missing",
+                    "Misti",
+                ),
+            ]));
+            app.nav = nav;
+            let ctx = egui::Context::default();
+            assert!(
+                settle_browse(&mut app, &ctx, Duration::from_secs(10)).is_some(),
+                "settle failed on {nav:?}"
+            );
+            assert!(
+                app.catalog_errors.contains_key("mixed_missing"),
+                "mixed catalog not asked on {nav:?}: rows {:?} errors {:?}",
+                app.catalog_rows.keys().collect::<Vec<_>>(),
+                app.catalog_errors.keys().collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn test_d_mixed_catalog_titles_split_between_the_two_pages() {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        app.active_profile_id = Some("p1".into());
+        app.manifest_loading = false;
+        app.catalog_queue = LoadQueue::new(MAX_OPEN_CATALOGS);
+        app.manifest = Some(test_manifest(vec![test_catalog_ref(
+            crate::types::MIXED_MEDIA_TYPE,
+            "mixed",
+            "Misti",
+        )]));
+        let ctx = egui::Context::default();
+        send_catalog(
+            &mut app,
+            &ctx,
+            "mixed",
+            Ok(vec![
+                make_resume_card_item("fm", "movie", "Film Misto"),
+                make_resume_card_item("sm", "series", "Serie Mista"),
+            ]),
+        );
+        let film_ids: Vec<&str> = app
+            .page_titles
+            .titles(false)
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect();
+        let series_ids: Vec<&str> = app
+            .page_titles
+            .titles(true)
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect();
+        assert_eq!(film_ids, ["fm"]);
+        assert_eq!(series_ids, ["sm"]);
+        app.nav = NavFilter::Movies;
+        let movie_texts: Vec<String> = browse_painted_texts(&mut app, &ctx, Vec2::new(1000.0, 2000.0))
+            .into_iter()
+            .map(|t| t.text)
+            .collect();
+        assert!(movie_texts.iter().any(|t| t == "Film Misto"));
+        assert!(!movie_texts.iter().any(|t| t == "Serie Mista"));
+        app.nav = NavFilter::Series;
+        let series_texts: Vec<String> = browse_painted_texts(&mut app, &ctx, Vec2::new(1000.0, 2000.0))
+            .into_iter()
+            .map(|t| t.text)
+            .collect();
+        assert!(series_texts.iter().any(|t| t == "Serie Mista"));
+        assert!(!series_texts.iter().any(|t| t == "Film Misto"));
+    }
+
+    #[test]
+    fn test_e_loading_more_indicator_shows_at_the_end_while_catalogs_are_unanswered() {
+        let mut app = make_catalogs_app();
+        app.nav = NavFilter::Movies;
+        let ctx = egui::Context::default();
+        let size = Vec2::new(1000.0, 700.0);
+        let films: Vec<CatalogItem> = (0..4)
+            .map(|i| make_resume_card_item(&format!("m{i}"), "movie", &format!("Film {i}")))
+            .collect();
+        send_catalog(&mut app, &ctx, "movies", Ok(films));
+        let painted = browse_painted_texts(&mut app, &ctx, size);
+        let indicator = painted
+            .iter()
+            .find(|t| t.text == "Caricamento altri titoli...")
+            .expect("loading-more indicator missing while new is unanswered");
+        let last_title = painted
+            .iter()
+            .find(|t| t.text == "Film 3")
+            .expect("last film title missing");
+        assert!(
+            indicator.rect.top() > last_title.rect.top(),
+            "indicator not below the grid: indicator {:?}, title {:?}",
+            indicator.rect,
+            last_title.rect
+        );
+        send_catalog(&mut app, &ctx, "new", Ok(vec![]));
+        let texts: Vec<String> = browse_painted_texts(&mut app, &ctx, size)
+            .into_iter()
+            .map(|t| t.text)
+            .collect();
+        assert!(
+            !texts.iter().any(|t| t == "Caricamento altri titoli..."),
+            "loading-more indicator did not disappear: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn test_e_loading_more_indicator_is_not_painted_when_the_end_is_far() {
+        let mut app = make_catalogs_app();
+        app.nav = NavFilter::Movies;
+        let ctx = egui::Context::default();
+        let size = Vec2::new(1000.0, 700.0);
+        let films: Vec<CatalogItem> = (0..60)
+            .map(|i| make_resume_card_item(&format!("m{i:02}"), "movie", &format!("Film {i:02}")))
+            .collect();
+        send_catalog(&mut app, &ctx, "movies", Ok(films));
+        let texts: Vec<String> = browse_painted_texts(&mut app, &ctx, size)
+            .into_iter()
+            .map(|t| t.text)
+            .collect();
+        assert!(
+            !texts.iter().any(|t| t == "Caricamento altri titoli..."),
+            "indicator painted while the end is far: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn test_f_empty_text_waits_for_every_page_catalog() {
+        let ctx = egui::Context::default();
+        let mut app = make_catalogs_app();
+        app.nav = NavFilter::Movies;
+        send_catalog(&mut app, &ctx, "movies", Ok(vec![]));
+        let texts = browse_texts(&mut app, &ctx);
+        assert!(
+            texts.iter().any(|t| t == "Caricamento cataloghi..."),
+            "spinner missing: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t.contains("Nessun film disponibile")),
+            "empty text drawn while new is unanswered: {texts:?}"
+        );
+        send_catalog(&mut app, &ctx, "new", Ok(vec![]));
+        let texts = browse_texts(&mut app, &ctx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "Nessun film disponibile nei cataloghi caricati."),
+            "empty text missing: {texts:?}"
+        );
+
+        let mut app = make_catalogs_app();
+        app.nav = NavFilter::Movies;
+        let r1 = "Il server non risponde.";
+        send_catalog(&mut app, &ctx, "movies", Err(r1.into()));
+        send_catalog(&mut app, &ctx, "new", Ok(vec![]));
+        let texts = browse_texts(&mut app, &ctx);
+        assert!(
+            texts.iter().any(|t| {
+                t == "Impossibile caricare il catalogo \"Film popolari\". Il server non risponde."
+            }),
+            "error missing: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t.contains("Nessun film disponibile")),
+            "empty text drawn next to the error: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn test_g_error_above_grid_keeps_a_scrolled_title_in_place() {
+        let mut app = make_catalogs_app();
+        app.nav = NavFilter::Movies;
+        let ctx = egui::Context::default();
+        let size = Vec2::new(1000.0, 700.0);
+        let films: Vec<CatalogItem> = (0..60)
+            .map(|i| make_resume_card_item(&format!("m{i:02}"), "movie", &format!("Film {i:02}")))
+            .collect();
+        send_catalog(&mut app, &ctx, "movies", Ok(films));
+        let _ = browse_frame_with_events(&mut app, &ctx, size, vec![]);
+        let _ = browse_frame_with_events(&mut app, &ctx, size, vec![]);
+        assert_eq!(
+            app.page_errors_h
+                .get(&NavFilter::Movies)
+                .copied()
+                .unwrap_or(0.0),
+            0.0
+        );
+        let _ = browse_frame_with_events(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::PointerMoved(Pos2::new(500.0, 350.0))],
+        );
+        let _ = browse_frame_with_events(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -1500.0),
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let mut before = None;
+        let mut last_pos = None;
+        for _ in 0..20 {
+            let out = browse_frame_with_events(&mut app, &ctx, size, vec![]);
+            let pos = visible_film_pos(&out);
+            if pos.is_some() && pos == last_pos {
+                before = pos;
+                break;
+            }
+            last_pos = pos;
+        }
+        let (title, y_before) = before.expect("no stable visible film after scrolling");
+        send_catalog(&mut app, &ctx, "new", Err("Il server non risponde.".into()));
+        let _ = browse_frame_with_events(&mut app, &ctx, size, vec![]);
+        let out = browse_frame_with_events(&mut app, &ctx, size, vec![]);
+        let texts = visible_texts_with_pos(&out);
+        let y_after = texts
+            .iter()
+            .find(|(t, _)| t == &title)
+            .unwrap_or_else(|| panic!("title {title:?} not visible after error: {texts:?}"))
+            .1
+            .y;
+        assert!(
+            (y_after - y_before).abs() <= 1.0,
+            "title {title:?} moved: before {y_before}, after {y_after}"
+        );
+    }
+
+    #[test]
+    fn test_g_error_at_the_top_is_painted_above_the_first_title() {
+        let mut app = make_catalogs_app();
+        app.nav = NavFilter::Movies;
+        let ctx = egui::Context::default();
+        let size = Vec2::new(1000.0, 700.0);
+        let films: Vec<CatalogItem> = (0..30)
+            .map(|i| make_resume_card_item(&format!("m{i:02}"), "movie", &format!("Film {i:02}")))
+            .collect();
+        send_catalog(&mut app, &ctx, "movies", Ok(films));
+        let _ = browse_frame_with_events(&mut app, &ctx, size, vec![]);
+        let _ = browse_frame_with_events(&mut app, &ctx, size, vec![]);
+        send_catalog(&mut app, &ctx, "new", Err("Il server non risponde.".into()));
+        let _ = browse_frame_with_events(&mut app, &ctx, size, vec![]);
+        let out = browse_frame_with_events(&mut app, &ctx, size, vec![]);
+        let texts = visible_texts_with_pos(&out);
+        let error = "Impossibile caricare il catalogo \"Film nuovi\". Il server non risponde.";
+        let error_pos = texts
+            .iter()
+            .find(|(t, _)| t == error)
+            .unwrap_or_else(|| panic!("error not painted: {texts:?}"))
+            .1;
+        let first_pos = texts
+            .iter()
+            .find(|(t, _)| t == "Film 00")
+            .unwrap_or_else(|| panic!("first title not painted: {texts:?}"))
+            .1;
+        assert!(
+            error_pos.y < first_pos.y,
+            "error not above first title: error {error_pos:?}, title {first_pos:?}"
+        );
+    }
+
+    #[test]
+    fn test_h_duplicate_only_catalog_does_not_stop_the_next_request() {
+        let server = MockAioStreamsServer::start().expect("mock server");
+        let mut app = mock_server_test_app(&server);
+        app.client = Some(Arc::new(AioStreamsClient::new(app.current_config())));
+        app.manifest_loading = false;
+        app.catalog_queue = LoadQueue::new(MAX_OPEN_CATALOGS);
+        for i in 0..MAX_OPEN_CATALOGS {
+            let id = format!("dummy{i}");
+            app.catalog_queue.request(id);
+            app.catalog_queue.next();
+        }
+        app.manifest = Some(test_manifest(vec![
+            test_catalog_ref("movie", "movies", "Film popolari"),
+            test_catalog_ref("movie", "a", "A"),
+            test_catalog_ref("movie", "b", "B"),
+            test_catalog_ref("movie", "c", "C"),
+            test_catalog_ref("movie", "dup", "Duplicati"),
+            test_catalog_ref("movie", "mock_azione", "Azione"),
+        ]));
+        app.nav = NavFilter::Movies;
+        let ctx = egui::Context::default();
+        let size = Vec2::new(1000.0, 700.0);
+        send_catalog(
+            &mut app,
+            &ctx,
+            "movies",
+            Ok(vec![make_resume_card_item("film", "movie", "Film Base")]),
+        );
+        let _ = browse_frame_with_events(&mut app, &ctx, size, vec![]);
+        for id in ["a", "b", "c"] {
+            send_catalog(&mut app, &ctx, id, Ok(vec![]));
+        }
+        send_catalog(
+            &mut app,
+            &ctx,
+            "dup",
+            Ok(vec![make_resume_card_item("film", "movie", "Film Base")]),
+        );
+        assert_eq!(app.page_titles.titles(false).len(), 1);
+        let out = browse_frame_with_events(&mut app, &ctx, size, vec![]);
+        let (_, texts) = collect_output(&out);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.text == "Caricamento altri titoli..."),
+            "loading stopped after a duplicate-only catalog: {:?}",
+            texts.iter().map(|t| t.text.clone()).collect::<Vec<_>>()
+        );
+        app.catalog_queue.finish(&"dummy0".to_string());
+        let _ = browse_frame_with_events(&mut app, &ctx, size, vec![]);
+        assert!(
+            pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
+                a.catalog_rows.contains_key("mock_azione")
+            }),
+            "next catalog was not asked after the duplicate-only one"
         );
     }
 }

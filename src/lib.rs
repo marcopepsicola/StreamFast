@@ -7,5 +7,6 @@ pub mod aiostreams;
 pub mod mock_server;
 pub mod player;
 pub mod ui;
+pub mod page_titles;
 pub mod load_queue;
 pub mod posters;
