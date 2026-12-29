@@ -16,6 +16,7 @@ use crate::config;
 use crate::load_queue::LoadQueue;
 use crate::mock_server::MockAioStreamsServer;
 use crate::player::{create_player, MediaPlayer};
+use crate::posters::PosterShelf;
 use crate::types::{
     AioConfig, AudioCodec, CatalogItem, DynamicRange, Episode, ImageRgba, LastVersion, Manifest,
     PlaybackState, PlayerStatus, Profile, Season, StreamVersion, VideoCodec,
@@ -41,6 +42,8 @@ const MAX_OPEN_CATALOGS: usize = 4;
 const FIRST_CATALOGS: usize = 4;
 const LANDSCAPE_W: f32 = 304.0;
 const LANDSCAPE_H: f32 = 171.0;
+// One arrow step of a catalog row: how far left/right of the clip a poster is asked in advance.
+const NEAR_CARDS_W: f32 = 680.0;
 const HERO_H: f32 = 460.0;
 const ROUND_SM: Rounding = Rounding::same(6.0);
 const ROUND_MD: Rounding = Rounding::same(10.0);
@@ -138,6 +141,11 @@ enum WorkerMsg {
         gen: u64,
         item_id: String,
         image: ImageRgba,
+    },
+    // The error text is not sent: it may hold an address.
+    PosterFailed {
+        gen: u64,
+        item_id: String,
     },
     BackdropLoaded {
         gen: u64,
@@ -250,8 +258,7 @@ pub struct StreamFastApp {
     catalog_errors: HashMap<String, String>, // why a catalog is missing, by catalog id
     row_scroll_offsets: HashMap<String, f32>,
     items_by_id: HashMap<String, CatalogItem>,
-    poster_textures: HashMap<String, TextureHandle>,
-    posters_requested: HashSet<String>,
+    posters: PosterShelf,
     backdrop_textures: HashMap<String, TextureHandle>,
     backdrops_requested: HashSet<String>,
 
@@ -498,8 +505,7 @@ impl StreamFastApp {
             catalog_errors: HashMap::new(),
             row_scroll_offsets: HashMap::new(),
             items_by_id: initial_items,
-            poster_textures: HashMap::new(),
-            posters_requested: HashSet::new(),
+            posters: PosterShelf::new(),
             backdrop_textures: HashMap::new(),
             backdrops_requested: HashSet::new(),
             seasons: Vec::new(),
@@ -742,8 +748,7 @@ impl StreamFastApp {
         self.resume_error = None;
         self.catalog_errors.clear();
         self.items_by_id.clear();
-        self.poster_textures.clear();
-        self.posters_requested.clear();
+        self.posters.clear();
         self.backdrop_textures.clear();
         self.backdrops_requested.clear();
         self.search_results.clear();
@@ -1060,7 +1065,7 @@ impl StreamFastApp {
                 }
             })
             .collect();
-        spawn_parallel_image_jobs(jobs, Arc::clone(client), self.tx.clone(), ctx.clone(), self.generation, false);
+        spawn_parallel_image_jobs(jobs, Arc::clone(client), self.tx.clone(), ctx.clone(), self.generation);
     }
 
     fn reload_for_profile(&mut self, profile: Profile, ctx: &egui::Context) {
@@ -1087,22 +1092,32 @@ impl StreamFastApp {
         }
     }
 
-    fn load_posters(&mut self, items: &[CatalogItem], ctx: &egui::Context) {
+    fn load_wanted_posters(&mut self, ctx: &egui::Context) {
+        let jobs = self.posters.end_frame(self.client.is_some());
         let Some(ref client) = self.client else {
             return;
         };
-        let jobs: Vec<(String, String)> = items
-            .iter()
-            .filter_map(|item| {
-                let url = item.poster.as_ref()?.clone();
-                if self.posters_requested.insert(item.id.clone()) {
-                    Some((item.id.clone(), url))
-                } else {
-                    None
+        let gen = self.generation;
+        for (item_id, url) in jobs {
+            let client = Arc::clone(client);
+            let tx = self.tx.clone();
+            let ctx = ctx.clone();
+            thread::spawn(move || {
+                match client.fetch_image(&url) {
+                    Ok(image) => {
+                        let _ = tx.send(WorkerMsg::PosterLoaded {
+                            gen,
+                            item_id,
+                            image,
+                        });
+                    }
+                    Err(_) => {
+                        let _ = tx.send(WorkerMsg::PosterFailed { gen, item_id });
+                    }
                 }
-            })
-            .collect();
-        spawn_parallel_image_jobs(jobs, Arc::clone(client), self.tx.clone(), ctx.clone(), self.generation, true);
+                ctx.request_repaint();
+            });
+        }
     }
 
     fn load_backdrop(&mut self, item: &CatalogItem, ctx: &egui::Context) {
@@ -1486,7 +1501,6 @@ impl StreamFastApp {
                                 }
                                 self.items_by_id.insert(it.id.clone(), it.clone());
                             }
-                            self.load_posters(&items, ctx);
                             self.resume_items = items;
                             self.resume_error = None;
                         }
@@ -1508,7 +1522,6 @@ impl StreamFastApp {
                             for it in &items {
                                 self.items_by_id.insert(it.id.clone(), it.clone());
                             }
-                            self.load_posters(&items, ctx);
                             self.catalog_rows.insert(catalog_id, items);
                             if let Some(hero) = self.hero_item() {
                                 self.load_backdrop(&hero, ctx);
@@ -1538,7 +1551,6 @@ impl StreamFastApp {
                                     self.search_results.push(it.clone());
                                 }
                             }
-                            self.load_posters(&items, ctx);
                             self.search_error = None;
                         }
                         Err(e) => {
@@ -1550,9 +1562,20 @@ impl StreamFastApp {
                     gen,
                     item_id,
                     image,
-                } if gen == self.generation => {
-                    let tex = texture_from_rgba(ctx, &format!("poster_{item_id}"), &image);
-                    self.poster_textures.insert(item_id, tex);
+                } => {
+                    if gen == self.generation {
+                        let tex = texture_from_rgba(ctx, &format!("poster_{item_id}"), &image);
+                        self.posters.arrived(item_id, tex);
+                    } else {
+                        self.posters.ended_for_old_connection();
+                    }
+                }
+                WorkerMsg::PosterFailed { gen, item_id } => {
+                    if gen == self.generation {
+                        self.posters.failed(&item_id);
+                    } else {
+                        self.posters.ended_for_old_connection();
+                    }
                 }
                 WorkerMsg::BackdropLoaded {
                     gen,
@@ -1818,7 +1841,7 @@ impl StreamFastApp {
                 self.profiles.len(),
                 self.profile_textures.len(),
                 item_count,
-                self.poster_textures.len(),
+                self.posters.len(),
                 self.streams.len(),
                 status.state,
                 self.video_frames_received,
@@ -1872,7 +1895,7 @@ impl StreamFastApp {
         if self.profiles.len() >= 2
             && avatars_ready >= 2
             && item_count > 0
-            && !self.poster_textures.is_empty()
+            && !self.posters.is_empty()
             && !self.streams.is_empty()
             && playback_ready
         {
@@ -1882,7 +1905,7 @@ impl StreamFastApp {
                 self.profiles.len(),
                 avatars_ready,
                 item_count,
-                self.poster_textures.len(),
+                self.posters.len(),
                 self.streams.len(),
                 status.state,
                 self.video_frames_received,
@@ -3109,7 +3132,7 @@ impl StreamFastApp {
                         });
                     } else {
                         let results = self.search_results.clone();
-                        if let Some(id) = draw_poster_grid(ui, &results, &self.poster_textures) {
+                        if let Some(id) = draw_poster_grid(ui, &results, &mut self.posters) {
                             open_detail_id = Some(id);
                         }
                     }
@@ -3153,40 +3176,45 @@ impl StreamFastApp {
                                 Color32::from_rgba_unmultiplied(BG_HERO.r(), BG_HERO.g(), BG_HERO.b(), 0),
                                 BG_HERO,
                             );
-                        } else if let Some(tex) = self.poster_textures.get(&hero.id) {
-                            // Fit full poster without cropping faces until backdrop arrives
-                            let ts = tex.size_vec2();
-                            let aspect = if ts.y > 0.0 { ts.x / ts.y } else { 0.67 };
-                            let draw_h = HERO_H;
-                            let draw_w = (draw_h * aspect).min(w * 0.52);
-                            let art_rect = Rect::from_min_max(
-                                Pos2::new(rect.right() - draw_w - 28.0, rect.top()),
-                                Pos2::new(rect.right() - 28.0, rect.bottom()),
-                            );
-                            p.image(
-                                tex.id(),
-                                art_rect,
-                                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                                Color32::WHITE,
-                            );
-                            paint_horizontal_gradient(
-                                p,
-                                Rect::from_min_max(
-                                    art_rect.left_top(),
-                                    Pos2::new(art_rect.left() + draw_w * 0.45, rect.bottom()),
-                                ),
-                                BG_HERO,
-                                Color32::from_rgba_unmultiplied(BG_HERO.r(), BG_HERO.g(), BG_HERO.b(), 0),
-                            );
-                            paint_vertical_gradient(
-                                p,
-                                Rect::from_min_max(
-                                    Pos2::new(art_rect.left(), rect.bottom() - 120.0),
-                                    art_rect.right_bottom(),
-                                ),
-                                Color32::from_rgba_unmultiplied(BG_HERO.r(), BG_HERO.g(), BG_HERO.b(), 0),
-                                BG_HERO,
-                            );
+                        } else {
+                            if rect.intersects(ui.clip_rect()) {
+                                self.posters.want(&hero.id, hero.poster.as_deref(), true);
+                            }
+                            if let Some(tex) = self.posters.get(&hero.id) {
+                                // Fit full poster without cropping faces until backdrop arrives
+                                let ts = tex.size_vec2();
+                                let aspect = if ts.y > 0.0 { ts.x / ts.y } else { 0.67 };
+                                let draw_h = HERO_H;
+                                let draw_w = (draw_h * aspect).min(w * 0.52);
+                                let art_rect = Rect::from_min_max(
+                                    Pos2::new(rect.right() - draw_w - 28.0, rect.top()),
+                                    Pos2::new(rect.right() - 28.0, rect.bottom()),
+                                );
+                                p.image(
+                                    tex.id(),
+                                    art_rect,
+                                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                    Color32::WHITE,
+                                );
+                                paint_horizontal_gradient(
+                                    p,
+                                    Rect::from_min_max(
+                                        art_rect.left_top(),
+                                        Pos2::new(art_rect.left() + draw_w * 0.45, rect.bottom()),
+                                    ),
+                                    BG_HERO,
+                                    Color32::from_rgba_unmultiplied(BG_HERO.r(), BG_HERO.g(), BG_HERO.b(), 0),
+                                );
+                                paint_vertical_gradient(
+                                    p,
+                                    Rect::from_min_max(
+                                        Pos2::new(art_rect.left(), rect.bottom() - 120.0),
+                                        art_rect.right_bottom(),
+                                    ),
+                                    Color32::from_rgba_unmultiplied(BG_HERO.r(), BG_HERO.g(), BG_HERO.b(), 0),
+                                    BG_HERO,
+                                );
+                            }
                         }
 
                         p.rect_stroke(rect, Rounding::ZERO, Stroke::new(1.0_f32, BORDER_SUBTLE));
@@ -3308,7 +3336,7 @@ impl StreamFastApp {
                             "resume_row",
                             "Continua a guardare",
                             &resume_copy,
-                            &self.poster_textures,
+                            &mut self.posters,
                             &self.backdrop_textures,
                             &mut self.row_scroll_offsets,
                         ) {
@@ -3401,8 +3429,7 @@ impl StreamFastApp {
                                 );
                             });
                         }
-                    } else if let Some(id) = draw_poster_grid(ui, &all_items, &self.poster_textures)
-                    {
+                    } else if let Some(id) = draw_poster_grid(ui, &all_items, &mut self.posters) {
                         open_detail_id = Some(id);
                     }
                     ui.add_space(24.0);
@@ -3460,7 +3487,7 @@ impl StreamFastApp {
                                     &cat.id,
                                     &cat.name,
                                     Some(items),
-                                    &self.poster_textures,
+                                    &mut self.posters,
                                     &mut self.row_scroll_offsets,
                                     show_top10,
                                     &mut open_catalog,
@@ -3493,7 +3520,7 @@ impl StreamFastApp {
                                     &cat.id,
                                     &cat.name,
                                     None,
-                                    &self.poster_textures,
+                                    &mut self.posters,
                                     &mut self.row_scroll_offsets,
                                     show_top10,
                                     &mut open_catalog,
@@ -3637,7 +3664,7 @@ impl StreamFastApp {
                             .max_height((modal_h - 84.0).max(160.0))
                             .show(ui, |ui| {
                                 if let Some(id) =
-                                    draw_poster_grid(ui, &items, &self.poster_textures)
+                                    draw_poster_grid(ui, &items, &mut self.posters)
                                 {
                                     open_detail_id = Some(id);
                                 }
@@ -3724,10 +3751,13 @@ impl StreamFastApp {
                                 let p = ui.painter();
                                 p.rect_filled(top_rect, Rounding::ZERO, BG_HERO);
 
+                                if !self.backdrop_textures.contains_key(&item.id) {
+                                    self.posters.want(&item.id, item.poster.as_deref(), true);
+                                }
                                 if let Some(tex) = self
                                     .backdrop_textures
                                     .get(&item.id)
-                                    .or_else(|| self.poster_textures.get(&item.id))
+                                    .or_else(|| self.posters.get(&item.id))
                                 {
                                     // Bias vertical crop upward (0.20) so actors' faces are never clipped.
                                     let uv = cover_uv_biased(tex.size_vec2(), top_rect.size(), 0.20);
@@ -4029,8 +4059,7 @@ impl StreamFastApp {
                                                                         .get(&item.id)
                                                                 })
                                                                 .or_else(|| {
-                                                                    self.poster_textures
-                                                                        .get(&item.id)
+                                                                    self.posters.get(&item.id)
                                                                 })
                                                             {
                                                                 let tint = if self
@@ -4344,6 +4373,7 @@ impl StreamFastApp {
                                             let sim_w =
                                                 ((avail_w - gap * 3.0) / 4.0).floor().max(96.0);
                                             let sim_h = (sim_w / aspect).round();
+                                            let near = near_rect(ui);
                                             for chunk in similar.chunks(4) {
                                                 ui.horizontal(|ui| {
                                                     ui.spacing_mut().item_spacing.x = gap;
@@ -4351,7 +4381,9 @@ impl StreamFastApp {
                                                         if draw_poster_card(
                                                             ui,
                                                             sim,
-                                                            self.poster_textures.get(&sim.id),
+                                                            &mut self.posters,
+                                                            None,
+                                                            near,
                                                             sim_w,
                                                             sim_h,
                                                         ) {
@@ -5695,6 +5727,7 @@ impl eframe::App for StreamFastApp {
         self.render_settings_modal(ctx);
         self.render_notice(ctx);
         self.run_pending_item_action(ctx);
+        self.load_wanted_posters(ctx);
     }
 
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
@@ -5722,7 +5755,6 @@ fn spawn_parallel_image_jobs(
     tx: Sender<WorkerMsg>,
     ctx: egui::Context,
     gen: u64,
-    is_poster: bool,
 ) {
     if jobs.is_empty() {
         return;
@@ -5740,20 +5772,11 @@ fn spawn_parallel_image_jobs(
                 break;
             };
             if let Ok(image) = c.fetch_image(&url) {
-                let msg = if is_poster {
-                    WorkerMsg::PosterLoaded {
-                        gen,
-                        item_id: id,
-                        image,
-                    }
-                } else {
-                    WorkerMsg::EpisodeThumbLoaded {
-                        gen,
-                        episode_id: id,
-                        image,
-                    }
-                };
-                let _ = tx.send(msg);
+                let _ = tx.send(WorkerMsg::EpisodeThumbLoaded {
+                    gen,
+                    episode_id: id,
+                    image,
+                });
                 ctx.request_repaint();
             }
         });
@@ -5772,12 +5795,17 @@ fn draw_load_error(ui: &mut egui::Ui, text: &str) {
     });
 }
 
+fn near_rect(ui: &egui::Ui) -> Rect {
+    let clip = ui.clip_rect();
+    clip.expand2(Vec2::new(NEAR_CARDS_W, clip.height() * 0.5))
+}
+
 fn draw_landscape_row(
     ui: &mut egui::Ui,
     row_id: &str,
     title: &str,
     items: &[CatalogItem],
-    poster_textures: &HashMap<String, TextureHandle>,
+    posters: &mut PosterShelf,
     backdrop_textures: &HashMap<String, TextureHandle>,
     offsets: &mut HashMap<String, f32>,
 ) -> Option<String> {
@@ -5833,6 +5861,7 @@ fn draw_landscape_row(
         offsets.insert(row_id.to_string(), new_offset);
     }
 
+    let near = near_rect(ui);
     let mut sa = egui::ScrollArea::horizontal()
         .id_salt(format!("row_{row_id}"))
         .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden);
@@ -5843,10 +5872,8 @@ fn draw_landscape_row(
         ui.horizontal(|ui| {
             ui.add_space(24.0);
             for item in items {
-                let tex = backdrop_textures
-                    .get(&item.id)
-                    .or_else(|| poster_textures.get(&item.id));
-                if draw_poster_card(ui, item, tex, LANDSCAPE_W, LANDSCAPE_H) {
+                let backdrop = backdrop_textures.get(&item.id);
+                if draw_poster_card(ui, item, posters, backdrop, near, LANDSCAPE_W, LANDSCAPE_H) {
                     clicked = Some(item.id.clone());
                 }
                 ui.add_space(14.0);
@@ -5882,7 +5909,7 @@ fn draw_catalog_row(
     row_id: &str,
     title: &str,
     items: Option<&[CatalogItem]>,
-    textures: &HashMap<String, TextureHandle>,
+    posters: &mut PosterShelf,
     offsets: &mut HashMap<String, f32>,
     show_top10: bool,
     open_catalog: &mut bool,
@@ -5949,134 +5976,168 @@ fn draw_catalog_row(
     });
     ui.add_space(12.0);
 
-    let Some(items) = items else {
-        let (rect, _) = ui.allocate_exact_size(
-            Vec2::new(ui.available_width(), POSTER_H + 28.0),
-            egui::Sense::hover(),
-        );
-        let painter = ui.painter();
-        let mut x = rect.left() + 24.0;
-        while x + POSTER_W <= rect.right() {
-            let card_rect =
-                Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(POSTER_W, POSTER_H));
-            painter.rect_filled(card_rect, Rounding::ZERO, BG_CARD);
-            x += POSTER_W + 14.0;
+    ui.scope(|ui| {
+        let block_size = Vec2::new(ui.available_width(), POSTER_H + 28.0);
+        let body_top = ui.cursor().top();
+        let body_left = ui.cursor().left();
+        let body_rect = Rect::from_min_size(Pos2::new(body_left, body_top), block_size);
+        let near = near_rect(ui);
+        let near_body = body_rect.intersects(near);
+        let Some(items) = items else {
+            let (rect, _) = ui.allocate_exact_size(block_size, egui::Sense::hover());
+            if !near_body {
+                return;
+            }
+            let painter = ui.painter();
+            let mut x = rect.left() + 24.0;
+            while x + POSTER_W <= rect.right() {
+                let card_rect =
+                    Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(POSTER_W, POSTER_H));
+                painter.rect_filled(card_rect, Rounding::ZERO, BG_CARD);
+                x += POSTER_W + 14.0;
+            }
+            return;
+        };
+        if !near_body {
+            let _ = ui.allocate_exact_size(block_size, egui::Sense::hover());
+            return;
         }
-        return None;
-    };
 
-    let rank_pad = if show_top10 { 76.0_f32 } else { 0.0_f32 };
-    let shown_items = if show_top10 {
-        &items[..items.len().min(10)]
-    } else {
-        items
-    };
-    let step_offset = offsets.get(row_id).copied().unwrap_or(0.0);
-    let max_offset = ((shown_items.len() as f32 * (POSTER_W + rank_pad + 14.0))
-        - (ui.available_width() - 48.0))
-        .max(0.0);
-    let new_offset = (step_offset + delta).clamp(0.0, max_offset);
-    if delta != 0.0 {
-        offsets.insert(row_id.to_string(), new_offset);
-    }
+        let rank_pad = if show_top10 { 76.0_f32 } else { 0.0_f32 };
+        let shown_items = if show_top10 {
+            &items[..items.len().min(10)]
+        } else {
+            items
+        };
+        let step_offset = offsets.get(row_id).copied().unwrap_or(0.0);
+        let max_offset = ((shown_items.len() as f32 * (POSTER_W + rank_pad + 14.0))
+            - (ui.available_width() - 48.0))
+            .max(0.0);
+        let new_offset = (step_offset + delta).clamp(0.0, max_offset);
+        if delta != 0.0 {
+            offsets.insert(row_id.to_string(), new_offset);
+        }
 
-    let mut sa = egui::ScrollArea::horizontal()
-        .id_salt(format!("row_{row_id}"))
-        .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden);
-    if delta != 0.0 {
-        sa = sa.horizontal_scroll_offset(new_offset);
-    }
-    let out = sa.show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.add_space(24.0);
-            for (idx, item) in shown_items.iter().enumerate() {
-                if show_top10 {
-                    let (slot_rect, _) = ui.allocate_exact_size(
-                        Vec2::new(POSTER_W + rank_pad, POSTER_H + 28.0),
-                        egui::Sense::hover(),
-                    );
-                    let rank_str = (idx + 1).to_string();
-                    let rank_size = if idx >= 9 { 155.0_f32 } else { 205.0_f32 };
-                    let num_pos = Pos2::new(slot_rect.left() - 6.0, slot_rect.top() + POSTER_H + 4.0);
-                    // Hollow outline effect using tiny painter offsets + dark interior fill.
-                    {
-                        let outline = Color32::from_rgb(108, 114, 128);
-                        let p = ui.painter();
-                        for (dx, dy) in [
-                            (-2.0, 0.0),
-                            (2.0, 0.0),
-                            (0.0, -2.0),
-                            (0.0, 2.0),
-                            (-1.5, -1.5),
-                            (1.5, -1.5),
-                            (-1.5, 1.5),
-                            (1.5, 1.5),
-                        ] {
+        let mut sa = egui::ScrollArea::horizontal()
+            .id_salt(format!("row_{row_id}"))
+            .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden);
+        if delta != 0.0 {
+            sa = sa.horizontal_scroll_offset(new_offset);
+        }
+        let out = sa.show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.add_space(24.0);
+                for (idx, item) in shown_items.iter().enumerate() {
+                    if show_top10 {
+                        let (slot_rect, _) = ui.allocate_exact_size(
+                            Vec2::new(POSTER_W + rank_pad, POSTER_H + 28.0),
+                            egui::Sense::hover(),
+                        );
+                        let slot_near = slot_rect.intersects(near);
+                        if slot_near {
+                            let rank_str = (idx + 1).to_string();
+                            let rank_size = if idx >= 9 { 155.0_f32 } else { 205.0_f32 };
+                            let num_pos =
+                                Pos2::new(slot_rect.left() - 6.0, slot_rect.top() + POSTER_H + 4.0);
+                            // Hollow outline effect using tiny painter offsets + dark interior fill.
+                            {
+                                let outline = Color32::from_rgb(108, 114, 128);
+                                let p = ui.painter();
+                                for (dx, dy) in [
+                                    (-2.0, 0.0),
+                                    (2.0, 0.0),
+                                    (0.0, -2.0),
+                                    (0.0, 2.0),
+                                    (-1.5, -1.5),
+                                    (1.5, -1.5),
+                                    (-1.5, 1.5),
+                                    (1.5, 1.5),
+                                ] {
+                                    p.text(
+                                        Pos2::new(num_pos.x + dx, num_pos.y + dy),
+                                        egui::Align2::LEFT_BOTTOM,
+                                        &rank_str,
+                                        FontId::proportional(rank_size),
+                                        outline,
+                                    );
+                                }
+                                p.text(
+                                    num_pos,
+                                    egui::Align2::LEFT_BOTTOM,
+                                    &rank_str,
+                                    FontId::proportional(rank_size),
+                                    BG_DARK,
+                                );
+                            }
+                        }
+                        let poster_rect = Rect::from_min_size(
+                            Pos2::new(slot_rect.left() + rank_pad, slot_rect.top()),
+                            Vec2::new(POSTER_W, POSTER_H + 28.0),
+                        );
+                        #[allow(deprecated)]
+                        ui.allocate_ui_at_rect(poster_rect, |ui| {
+                            if draw_poster_card(
+                                ui,
+                                item,
+                                posters,
+                                None,
+                                near,
+                                POSTER_W,
+                                POSTER_H,
+                            ) {
+                                clicked = Some(item.id.clone());
+                            }
+                        });
+                        if slot_near {
+                            // Crisp red "TOP 10" badge on top-right corner of the poster.
+                            let badge_rect = Rect::from_min_size(
+                                Pos2::new(poster_rect.right() - 40.0, poster_rect.top() + 8.0),
+                                Vec2::new(32.0, 32.0),
+                            );
+                            let p = ui.painter();
+                            p.rect_filled(badge_rect, Rounding::same(4.0), ACCENT_RED);
                             p.text(
-                                Pos2::new(num_pos.x + dx, num_pos.y + dy),
-                                egui::Align2::LEFT_BOTTOM,
-                                &rank_str,
-                                FontId::proportional(rank_size),
-                                outline,
+                                Pos2::new(badge_rect.center().x, badge_rect.top() + 10.0),
+                                egui::Align2::CENTER_CENTER,
+                                "TOP",
+                                FontId::proportional(9.5),
+                                Color32::WHITE,
+                            );
+                            p.text(
+                                Pos2::new(badge_rect.center().x, badge_rect.top() + 22.0),
+                                egui::Align2::CENTER_CENTER,
+                                "10",
+                                FontId::proportional(11.5),
+                                Color32::WHITE,
                             );
                         }
-                        p.text(
-                            num_pos,
-                            egui::Align2::LEFT_BOTTOM,
-                            &rank_str,
-                            FontId::proportional(rank_size),
-                            BG_DARK,
-                        );
+                    } else if draw_poster_card(
+                        ui,
+                        item,
+                        posters,
+                        None,
+                        near,
+                        POSTER_W,
+                        POSTER_H,
+                    ) {
+                        clicked = Some(item.id.clone());
                     }
-                    let poster_rect = Rect::from_min_size(
-                        Pos2::new(slot_rect.left() + rank_pad, slot_rect.top()),
-                        Vec2::new(POSTER_W, POSTER_H + 28.0),
-                    );
-                    #[allow(deprecated)]
-                    ui.allocate_ui_at_rect(poster_rect, |ui| {
-                        if draw_poster_card(ui, item, textures.get(&item.id), POSTER_W, POSTER_H) {
-                            clicked = Some(item.id.clone());
-                        }
-                    });
-                    // Crisp red "TOP 10" badge on top-right corner of the poster.
-                    let badge_rect = Rect::from_min_size(
-                        Pos2::new(poster_rect.right() - 40.0, poster_rect.top() + 8.0),
-                        Vec2::new(32.0, 32.0),
-                    );
-                    let p = ui.painter();
-                    p.rect_filled(badge_rect, Rounding::same(4.0), ACCENT_RED);
-                    p.text(
-                        Pos2::new(badge_rect.center().x, badge_rect.top() + 10.0),
-                        egui::Align2::CENTER_CENTER,
-                        "TOP",
-                        FontId::proportional(9.5),
-                        Color32::WHITE,
-                    );
-                    p.text(
-                        Pos2::new(badge_rect.center().x, badge_rect.top() + 22.0),
-                        egui::Align2::CENTER_CENTER,
-                        "10",
-                        FontId::proportional(11.5),
-                        Color32::WHITE,
-                    );
-                } else if draw_poster_card(ui, item, textures.get(&item.id), POSTER_W, POSTER_H) {
-                    clicked = Some(item.id.clone());
+                    ui.add_space(14.0);
                 }
-                ui.add_space(14.0);
-            }
-            ui.add_space(18.0);
+                ui.add_space(18.0);
+            });
         });
+        if delta == 0.0 {
+            offsets.insert(row_id.to_string(), out.state.offset.x);
+        }
     });
-    if delta == 0.0 {
-        offsets.insert(row_id.to_string(), out.state.offset.x);
-    }
     clicked
 }
 
 fn draw_poster_grid(
     ui: &mut egui::Ui,
     items: &[CatalogItem],
-    textures: &HashMap<String, TextureHandle>,
+    posters: &mut PosterShelf,
 ) -> Option<String> {
     let mut clicked = None;
     let pad_x = 24.0_f32;
@@ -6088,14 +6149,24 @@ fn draw_poster_grid(
         .clamp(140.0, 260.0);
     let poster_h = (card_w * (POSTER_H / POSTER_W)).round();
     for chunk in items.chunks(cols) {
+        let line_w = pad_x
+            + chunk.len() as f32 * card_w
+            + gap * (chunk.len().saturating_sub(1) as f32);
+        let near = near_rect(ui);
+        let line_rect = Rect::from_min_size(ui.cursor().min, Vec2::new(line_w, poster_h + 28.0));
+        let line_near = line_rect.intersects(near);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
+            if !line_near {
+                let _ = ui.allocate_space(Vec2::new(line_w, poster_h + 28.0));
+                return;
+            }
             ui.add_space(pad_x);
             for (i, item) in chunk.iter().enumerate() {
                 if i > 0 {
                     ui.add_space(gap);
                 }
-                if draw_poster_card(ui, item, textures.get(&item.id), card_w, poster_h) {
+                if draw_poster_card(ui, item, posters, None, near, card_w, poster_h) {
                     clicked = Some(item.id.clone());
                 }
             }
@@ -6108,14 +6179,30 @@ fn draw_poster_grid(
 fn draw_poster_card(
     ui: &mut egui::Ui,
     item: &CatalogItem,
-    tex: Option<&TextureHandle>,
+    posters: &mut PosterShelf,
+    backdrop: Option<&TextureHandle>,
+    near: Rect,
     card_w: f32,
     poster_h: f32,
 ) -> bool {
-    let (card_rect, resp) =
-        ui.allocate_exact_size(Vec2::new(card_w, poster_h + 28.0), egui::Sense::click());
+    let (id, card_rect) = ui.allocate_space(Vec2::new(card_w, poster_h + 28.0));
+    if !card_rect.intersects(near) {
+        return false;
+    }
+    let resp = ui.interact(card_rect, id, egui::Sense::click());
     let p_rect = Rect::from_min_size(card_rect.min, Vec2::new(card_w, poster_h));
     let hovered = resp.hovered();
+    let tex = match backdrop {
+        Some(tex) => Some(tex),
+        None => {
+            posters.want(
+                &item.id,
+                item.poster.as_deref(),
+                card_rect.intersects(ui.clip_rect()),
+            );
+            posters.get(&item.id)
+        }
+    };
     let painter = ui.painter();
     let title_max_chars = (card_w / 7.5).floor().max(10.0) as usize;
     if let Some(tex) = tex {
@@ -7182,8 +7269,7 @@ mod tests {
             catalog_errors: HashMap::new(),
             row_scroll_offsets: HashMap::new(),
             items_by_id: HashMap::new(),
-            poster_textures: HashMap::new(),
-            posters_requested: HashSet::new(),
+            posters: PosterShelf::new(),
             backdrop_textures: HashMap::new(),
             backdrops_requested: HashSet::new(),
             seasons: Vec::new(),
@@ -7544,13 +7630,13 @@ mod tests {
                 resume_position_secs: None,
             })
             .collect();
-        let textures = HashMap::new();
+        let mut posters = PosterShelf::new();
 
         for w in [900.0, 1240.0, 1366.0, 1920.0] {
             let ctx = egui::Context::default();
             let out = run_frame(&ctx, Vec2::new(w, 800.0), vec![], |ctx| {
                 egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
-                    let _ = draw_poster_grid(ui, &items, &textures);
+                    let _ = draw_poster_grid(ui, &items, &mut posters);
                 });
             });
             let (rects, _) = collect_output(&out);
@@ -12594,6 +12680,821 @@ mod tests {
             app.resume_positions.get("r3").copied(),
             Some(300.0),
             "ResumeLoaded error must keep resume_positions"
+        );
+    }
+
+    fn poster_test_item(
+        id: &str,
+        media_type: &str,
+        name: &str,
+        poster: &str,
+    ) -> CatalogItem {
+        CatalogItem {
+            id: id.into(),
+            media_type: media_type.into(),
+            name: name.into(),
+            poster: Some(poster.into()),
+            backdrop: None,
+            poster_shape: None,
+            description: None,
+            release_info: None,
+            imdb_rating: None,
+            progress_percent: None,
+            genres: Vec::new(),
+            cast: Vec::new(),
+            poster_rgba: None,
+            resume_position_secs: None,
+        }
+    }
+
+    fn wanted_ids(app: &StreamFastApp) -> Vec<String> {
+        app.posters
+            .wanted()
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    fn browse_frame_ends(
+        app: &mut StreamFastApp,
+        ctx: &egui::Context,
+        size: Vec2,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let out = browse_frame_with_events(app, ctx, size, events);
+        let _ = app.posters.end_frame(false);
+        out
+    }
+
+    fn painted_titles(out: &egui::FullOutput) -> HashSet<String> {
+        let (_, texts) = collect_output(out);
+        texts
+            .into_iter()
+            .filter(|t| t.text.starts_with("Tit") && t.text.len() == 8)
+            .map(|t| t.text)
+            .collect()
+    }
+
+    fn fill_36_catalogs_with_60_titles(app: &mut StreamFastApp) {
+        for c in 0..36 {
+            let items: Vec<CatalogItem> = (0..60)
+                .map(|i| {
+                    let id = format!("id{c:02}_{i:02}");
+                    poster_test_item(
+                        &id,
+                        "movie",
+                        &format!("Tit{c:02}N{i:02}"),
+                        &format!("/p/{id}.png"),
+                    )
+                })
+                .collect();
+            app.catalog_rows.insert(format!("c{c}"), items);
+        }
+    }
+
+    #[test]
+    fn test_posters_a_home_draws_and_wants_only_titles_near_the_view() {
+        let mut app = make_36_catalogs_app(None);
+        app.nav = NavFilter::Home;
+        fill_36_catalogs_with_60_titles(&mut app);
+        let ctx = egui::Context::default();
+        let size = Vec2::new(1000.0, 700.0);
+
+        let out = browse_frame_ends(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::PointerMoved(Pos2::new(500.0, 350.0))],
+        );
+        let titles = painted_titles(&out);
+        assert!(!titles.is_empty(), "no card titles painted at the top");
+        assert!(titles.len() <= 60, "too many titles at top: {}", titles.len());
+        let wanted = wanted_ids(&app);
+        assert!(
+            wanted.len() <= titles.len(),
+            "wanted {} > painted titles {}",
+            wanted.len(),
+            titles.len()
+        );
+        assert!(
+            !wanted.contains(&"id00_59".to_string()),
+            "last item of first row was wanted"
+        );
+        let far_row: Vec<String> = (0..60).map(|i| format!("id20_{i:02}")).collect();
+        assert!(
+            far_row.iter().all(|id| !wanted.contains(id)),
+            "a row two screens away was wanted"
+        );
+
+        for _ in 0..3 {
+            let out = browse_frame_ends(
+                &mut app,
+                &ctx,
+                size,
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, -300.0),
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            let titles = painted_titles(&out);
+            assert!(!titles.is_empty(), "no card titles painted while scrolling");
+            assert!(titles.len() <= 60, "too many titles while scrolling: {}", titles.len());
+            assert!(wanted_ids(&app).len() <= titles.len());
+        }
+
+        for step in 0..3 {
+            let out = browse_frame_ends(
+                &mut app,
+                &ctx,
+                size,
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, -100000.0),
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            if step == 2 {
+                let titles = painted_titles(&out);
+                assert!(!titles.is_empty(), "no card titles painted at the bottom");
+                assert!(
+                    titles.len() <= 60,
+                    "too many titles at bottom: {}",
+                    titles.len()
+                );
+                let wanted = wanted_ids(&app);
+                assert!(wanted.len() <= titles.len());
+                assert!(
+                    wanted.iter().any(|id| id.starts_with("id35_")),
+                    "last row not reached: {wanted:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_posters_b_film_grid_draws_limited_titles_and_reaches_last() {
+        let mut app = make_36_catalogs_app(None);
+        app.nav = NavFilter::Movies;
+        fill_36_catalogs_with_60_titles(&mut app);
+        let ctx = egui::Context::default();
+        let size = Vec2::new(1000.0, 700.0);
+
+        let out = browse_frame_ends(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::PointerMoved(Pos2::new(500.0, 350.0))],
+        );
+        let titles = painted_titles(&out);
+        assert!(!titles.is_empty(), "no card titles painted at the top");
+        assert!(titles.len() <= 60, "too many titles at top: {}", titles.len());
+
+        let mut last_titles = HashSet::new();
+        let _ = browse_frame_ends(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -1000000.0),
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let mut reached_last = false;
+        for _ in 0..50 {
+            let out = browse_frame_ends(&mut app, &ctx, size, vec![]);
+            last_titles = painted_titles(&out);
+            if last_titles.contains("Tit35N59") {
+                reached_last = true;
+                break;
+            }
+        }
+        assert!(!last_titles.is_empty(), "no card titles painted at the bottom");
+        assert!(
+            last_titles.len() <= 60,
+            "too many titles at bottom: {}",
+            last_titles.len()
+        );
+        assert!(
+            reached_last,
+            "last title not reachable: {:?}",
+            last_titles
+        );
+    }
+
+    #[test]
+    fn test_posters_c_row_arrow_wants_later_cards() {
+        let items: Vec<CatalogItem> = (0..30)
+            .map(|i| {
+                let id = format!("row0_{i:02}");
+                poster_test_item(
+                    &id,
+                    "movie",
+                    &format!("Card {i:02}"),
+                    &format!("/p/{id}.png"),
+                )
+            })
+            .collect();
+        let mut app = make_home_app(
+            vec![("c0", "Catalogo 0")],
+            vec![("c0", items)],
+        );
+        let ctx = egui::Context::default();
+        let size = Vec2::new(1000.0, 700.0);
+
+        let out = browse_frame_ends(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::PointerMoved(Pos2::new(500.0, 350.0))],
+        );
+        let wanted = wanted_ids(&app);
+        assert!(wanted.contains(&"row0_00".to_string()));
+        assert!(
+            !wanted.contains(&"row0_09".to_string()),
+            "ninth card already wanted before scrolling: {wanted:?}"
+        );
+        let (_, texts) = collect_output(&out);
+        let pos = texts
+            .iter()
+            .find(|t| t.text == ">")
+            .expect("row > button not painted")
+            .rect
+            .center();
+        let _ = browse_frame_ends(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::PointerMoved(pos)],
+        );
+        let _ = browse_frame_ends(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let _ = browse_frame_ends(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let wanted = wanted_ids(&app);
+        assert!(
+            wanted.contains(&"row0_09".to_string()),
+            "arrow did not want later cards: {wanted:?}"
+        );
+    }
+
+    #[test]
+    fn test_posters_d_other_views_want_visible_cards_only() {
+        let size = Vec2::new(1000.0, 700.0);
+
+        // Serie page
+        {
+            let items: Vec<CatalogItem> = (0..60)
+                .map(|i| {
+                    let id = format!("ser{i:02}");
+                    poster_test_item(
+                        &id,
+                        "series",
+                        &format!("Serie {i:02}"),
+                        &format!("/p/{id}.png"),
+                    )
+                })
+                .collect();
+            let mut app =
+                make_home_app(vec![("s0", "Serie popolari")], vec![("s0", items)]);
+            app.manifest.as_mut().unwrap().catalogs[0].media_type = "series".into();
+            app.nav = NavFilter::Series;
+            let ctx = egui::Context::default();
+            let _ = browse_frame_ends(
+                &mut app,
+                &ctx,
+                size,
+                vec![egui::Event::PointerMoved(Pos2::new(500.0, 350.0))],
+            );
+            let wanted = wanted_ids(&app);
+            assert!(
+                wanted.iter().any(|id| id == "ser00"),
+                "no visible series card wanted: {wanted:?}"
+            );
+            assert!(
+                !wanted.iter().any(|id| id == "ser59"),
+                "far series card wanted: {wanted:?}"
+            );
+        }
+
+        // Search results
+        {
+            let items: Vec<CatalogItem> = (0..60)
+                .map(|i| {
+                    let id = format!("srch{i:02}");
+                    poster_test_item(
+                        &id,
+                        "movie",
+                        &format!("Ricerca {i:02}"),
+                        &format!("/p/{id}.png"),
+                    )
+                })
+                .collect();
+            let mut app = make_home_app(vec![], vec![]);
+            app.search_submitted = "prova".into();
+            app.search_results = items;
+            let ctx = egui::Context::default();
+            let _ = browse_frame_ends(
+                &mut app,
+                &ctx,
+                size,
+                vec![egui::Event::PointerMoved(Pos2::new(500.0, 350.0))],
+            );
+            let wanted = wanted_ids(&app);
+            assert!(
+                wanted.iter().any(|id| id == "srch00"),
+                "no visible search card wanted: {wanted:?}"
+            );
+            assert!(
+                !wanted.iter().any(|id| id == "srch59"),
+                "far search card wanted: {wanted:?}"
+            );
+        }
+
+        // Catalog window
+        {
+            let items: Vec<CatalogItem> = (0..60)
+                .map(|i| {
+                    let id = format!("catw{i:02}");
+                    poster_test_item(
+                        &id,
+                        "movie",
+                        &format!("Finestra {i:02}"),
+                        &format!("/p/{id}.png"),
+                    )
+                })
+                .collect();
+            let mut app = make_home_app(
+                vec![("cw", "Catalogo Finestra")],
+                vec![("cw", items)],
+            );
+            app.catalog_modal = Some(("cw".into(), "Catalogo Finestra".into()));
+            let ctx = egui::Context::default();
+            for _ in 0..4 {
+                let _ = run_frame(&ctx, size, vec![], |ctx| app.render_catalog_modal(ctx));
+                let _ = app.posters.end_frame(false);
+            }
+            let wanted = wanted_ids(&app);
+            assert!(
+                wanted.iter().any(|id| id == "catw00"),
+                "no visible catalog-window card wanted: {wanted:?}"
+            );
+            assert!(
+                !wanted.iter().any(|id| id == "catw59"),
+                "far catalog-window card wanted: {wanted:?}"
+            );
+        }
+
+        // Similar titles in the detail sheet
+        {
+            let mut app = make_home_app(vec![], vec![]);
+            let current = {
+                let mut it = poster_test_item("cur0", "movie", "Film Corrente", "/p/cur0.png");
+                it.genres = vec!["Action".into()];
+                it
+            };
+            app.items_by_id.insert("cur0".into(), current);
+            for i in 0..8 {
+                let id = format!("sim{i:02}");
+                let mut it = poster_test_item(
+                    &id,
+                    "movie",
+                    &format!("Simile {i:02}"),
+                    &format!("/p/{id}.png"),
+                );
+                it.genres = vec!["Action".into()];
+                app.items_by_id.insert(id, it);
+            }
+            app.selected_item_id = Some("cur0".into());
+            app.show_detail_modal = true;
+            let ctx = egui::Context::default();
+            for _ in 0..4 {
+                let _ = run_frame(&ctx, Vec2::new(1000.0, 900.0), vec![], |ctx| {
+                    app.render_detail_modal(ctx)
+                });
+                let _ = app.posters.end_frame(false);
+            }
+            let wanted = wanted_ids(&app);
+            assert!(
+                wanted.iter().any(|id| id.starts_with("sim")),
+                "no visible similar card wanted: {wanted:?}"
+            );
+        }
+
+        // Continua a guardare, including a card with a backdrop
+        {
+            let ctx = egui::Context::default();
+            let mut app = make_home_app(vec![], vec![]);
+            let mut resume: Vec<CatalogItem> = (0..60)
+                .map(|i| {
+                    let id = format!("res{i:02}");
+                    poster_test_item(
+                        &id,
+                        "movie",
+                        &format!("Ripresa {i:02}"),
+                        &format!("/p/{id}.png"),
+                    )
+                })
+                .collect();
+            resume[0].backdrop = Some("/bd/res00.png".into());
+            let bd_tex = ctx.load_texture(
+                "bd_res00",
+                ColorImage::new([1, 1], Color32::WHITE),
+                TextureOptions::LINEAR,
+            );
+            app.backdrop_textures.insert("res00".into(), bd_tex);
+            app.resume_items = resume;
+            let _ = browse_frame_ends(
+                &mut app,
+                &ctx,
+                size,
+                vec![egui::Event::PointerMoved(Pos2::new(500.0, 350.0))],
+            );
+            let wanted = wanted_ids(&app);
+            assert!(
+                wanted.iter().any(|id| id == "res01"),
+                "no visible resume card wanted: {wanted:?}"
+            );
+            assert!(
+                !wanted.iter().any(|id| id == "res00"),
+                "backdrop card asked its poster: {wanted:?}"
+            );
+            assert!(
+                !wanted.iter().any(|id| id == "res59"),
+                "far resume card wanted: {wanted:?}"
+            );
+        }
+    }
+
+    fn measure_clip_drawn_height(clip: Rect, mut draw: impl FnMut(&mut egui::Ui)) -> f32 {
+        let ctx = egui::Context::default();
+        let mut height = 0.0_f32;
+        let _ = run_frame(&ctx, Vec2::new(1000.0, 900.0), vec![], |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::none())
+                .show(ctx, |ui| {
+                    ui.set_clip_rect(clip);
+                    draw(ui);
+                    height = ui.min_rect().height();
+                });
+        });
+        height
+    }
+
+    #[test]
+    fn test_posters_e_skipped_rows_and_grid_lines_keep_their_height() {
+        let items: Vec<CatalogItem> = (0..12)
+            .map(|i| {
+                let id = format!("hid{i:02}");
+                poster_test_item(
+                    &id,
+                    "movie",
+                    &format!("Altezza {i:02}"),
+                    &format!("/p/{id}.png"),
+                )
+            })
+            .collect();
+        let near_clip = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1000.0, 2000.0));
+        let far_clip = Rect::from_min_max(Pos2::new(0.0, 20000.0), Pos2::new(1000.0, 22000.0));
+
+        let measure_row = |clip: Rect, items: Option<&[CatalogItem]>, top10: bool| {
+            let mut shelf = PosterShelf::new();
+            let mut offsets = HashMap::new();
+            let mut open_catalog = false;
+            measure_clip_drawn_height(clip, |ui| {
+                let _ = draw_catalog_row(
+                    ui,
+                    "row_height",
+                    "Titolo",
+                    items,
+                    &mut shelf,
+                    &mut offsets,
+                    top10,
+                    &mut open_catalog,
+                );
+            })
+        };
+
+        for (label, items_opt, top10) in [
+            ("normal", Some(items.as_slice()), false),
+            ("top10", Some(items.as_slice()), true),
+            ("placeholder", None, false),
+            ("top10 placeholder", None, true),
+        ] {
+            let near = measure_row(near_clip, items_opt, top10);
+            let far = measure_row(far_clip, items_opt, top10);
+            assert!(
+                (near - far).abs() <= 0.5,
+                "{label} row height near {near} != far {far}"
+            );
+        }
+
+        let measure_grid = |clip: Rect| {
+            let mut shelf = PosterShelf::new();
+            measure_clip_drawn_height(clip, |ui| {
+                let _ = draw_poster_grid(ui, &items, &mut shelf);
+            })
+        };
+        let near = measure_grid(near_clip);
+        let far = measure_grid(far_clip);
+        assert!(
+            (near - far).abs() <= 0.5,
+            "grid height near {near} != far {far}"
+        );
+    }
+
+    fn poster_shelf_frame(
+        app: &mut StreamFastApp,
+        ctx: &egui::Context,
+        size: Vec2,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let out = browse_frame_with_events(app, ctx, size, events);
+        app.load_wanted_posters(ctx);
+        out
+    }
+
+    fn wait_for_current_posters(
+        app: &mut StreamFastApp,
+        ctx: &egui::Context,
+        size: Vec2,
+        max_posters: usize,
+    ) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            app.process_messages(ctx);
+            let _ = poster_shelf_frame(app, ctx, size, vec![]);
+            assert!(app.posters.len() <= max_posters, "shelf exceeded cap");
+            assert!(app.posters.in_flight() <= 6, "open downloads exceeded cap");
+            let all_loaded = {
+                let wanted = app.posters.wanted();
+                !wanted.is_empty()
+                    && wanted
+                        .iter()
+                        .all(|(id, _)| app.posters.get(id).is_some())
+            };
+            if all_loaded && app.posters.in_flight() == 0 {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn test_posters_f_shelf_limits_and_eviction_with_mock_server() {
+        let server = MockAioStreamsServer::start().expect("mock server");
+        let mut app = mock_server_test_app(&server);
+        let ctx = egui::Context::default();
+        app.client = Some(Arc::new(AioStreamsClient::new(app.current_config())));
+        app.manifest_loading = false;
+        let max_posters = 72;
+        app.posters = PosterShelf::with_limits(max_posters, 6);
+
+        let mut manifest = Manifest {
+            id: "m".into(),
+            name: "AIO".into(),
+            version: "1.0".into(),
+            description: None,
+            logo: None,
+            types: vec!["movie".into()],
+            catalogs: Vec::new(),
+            search_catalogs: Vec::new(),
+        };
+        for r in 0..12 {
+            let cat_id = format!("row{r}");
+            manifest.catalogs.push(crate::types::CatalogRef {
+                media_type: "movie".into(),
+                id: cat_id.clone(),
+                name: format!("Catalogo {r}"),
+            });
+            let items: Vec<CatalogItem> = (0..16)
+                .map(|i| {
+                    let id = format!("row{r}_{i:02}");
+                    poster_test_item(
+                        &id,
+                        "movie",
+                        &format!("Poster {r}-{i}"),
+                        &format!("/assets/poster/{id}.png"),
+                    )
+                })
+                .collect();
+            app.catalog_rows.insert(cat_id, items);
+        }
+        app.manifest = Some(manifest);
+
+        let size = Vec2::new(1000.0, 700.0);
+        let _ = poster_shelf_frame(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::PointerMoved(Pos2::new(500.0, 350.0))],
+        );
+        assert!(
+            wait_for_current_posters(&mut app, &ctx, size, max_posters),
+            "top posters did not load"
+        );
+        let top_ids = wanted_ids(&app);
+        assert!(!top_ids.is_empty());
+        for id in &top_ids {
+            assert!(app.posters.get(id).is_some(), "top poster {id} missing");
+        }
+
+        let mut reached_bottom = false;
+        for _ in 0..40 {
+            let _ = poster_shelf_frame(
+                &mut app,
+                &ctx,
+                size,
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, -600.0),
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            assert!(app.posters.len() <= max_posters);
+            assert!(app.posters.in_flight() <= 6);
+            assert!(
+                wait_for_current_posters(&mut app, &ctx, size, max_posters),
+                "step posters did not load"
+            );
+            let wanted = wanted_ids(&app);
+            assert!(
+                wanted.len() < max_posters,
+                "N is not larger than one position: {} wanted",
+                wanted.len()
+            );
+            if wanted.iter().any(|id| id.starts_with("row11_")) {
+                let _ = poster_shelf_frame(
+                    &mut app,
+                    &ctx,
+                    size,
+                    vec![egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: Vec2::new(0.0, -600.0),
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+                assert!(wait_for_current_posters(
+                    &mut app,
+                    &ctx,
+                    size,
+                    max_posters
+                ));
+                reached_bottom = true;
+                break;
+            }
+        }
+        assert!(reached_bottom, "never reached the bottom");
+
+        let gone = top_ids
+            .iter()
+            .find(|id| app.posters.get(id).is_none())
+            .cloned();
+        assert!(
+            gone.is_some(),
+            "no top poster evicted; shelf has {}",
+            app.posters.len()
+        );
+        let gone = gone.unwrap();
+
+        let _ = poster_shelf_frame(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, 100000.0),
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(
+            wait_for_current_posters(&mut app, &ctx, size, max_posters),
+            "top posters did not reload"
+        );
+        assert!(
+            app.posters.get(&gone).is_some(),
+            "top poster {gone} did not come back"
+        );
+    }
+
+    #[test]
+    fn test_posters_g_failed_and_old_generation_messages() {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        let ctx = egui::Context::default();
+
+        // Same generation failure frees the place and is not asked again.
+        app.posters.want("p1", Some("/p/p1.png"), true);
+        assert_eq!(app.posters.end_frame(true).len(), 1);
+        assert_eq!(app.posters.in_flight(), 1);
+        app.tx
+            .send(WorkerMsg::PosterFailed {
+                gen: app.generation,
+                item_id: "p1".into(),
+            })
+            .unwrap();
+        app.process_messages(&ctx);
+        assert_eq!(app.posters.in_flight(), 0);
+        app.posters.want("p1", Some("/p/p1.png"), true);
+        assert!(app.posters.end_frame(true).is_empty());
+
+        // Old generation messages store nothing and free their places.
+        let mut app = make_test_app(Box::new(MockPlayer::new(
+            MockLog::default(),
+            Arc::new(Mutex::new(PlayerStatus::default())),
+            Arc::new(Mutex::new(None)),
+        )));
+        app.posters.want("live1", Some("/p/live1.png"), true);
+        app.posters.want("live2", Some("/p/live2.png"), true);
+        assert_eq!(app.posters.end_frame(true).len(), 2);
+        assert_eq!(app.posters.in_flight(), 2);
+        let old_gen = app.generation.wrapping_sub(1);
+        let img = ImageRgba {
+            width: 1,
+            height: 1,
+            pixels: vec![255, 255, 255, 255],
+        };
+        app.tx
+            .send(WorkerMsg::PosterLoaded {
+                gen: old_gen,
+                item_id: "old_load".into(),
+                image: img,
+            })
+            .unwrap();
+        app.tx
+            .send(WorkerMsg::PosterFailed {
+                gen: old_gen,
+                item_id: "old_fail".into(),
+            })
+            .unwrap();
+        app.process_messages(&ctx);
+        assert_eq!(app.posters.in_flight(), 0);
+        assert_eq!(app.posters.len(), 0);
+        assert!(app.posters.get("old_load").is_none());
+    }
+
+    #[test]
+    fn test_posters_h_arrived_catalog_out_of_view_asks_nothing() {
+        let mut app = make_36_catalogs_app(None);
+        let ctx = egui::Context::default();
+        let size = Vec2::new(1000.0, 700.0);
+        send_catalog(
+            &mut app,
+            &ctx,
+            "c0",
+            Ok(vec![{
+                let mut it = poster_test_item("hero0", "movie", "Hero", "/p/hero.png");
+                it.poster = None;
+                it
+            }]),
+        );
+        let _ = browse_frame_ends(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::PointerMoved(Pos2::new(500.0, 350.0))],
+        );
+        let far_items: Vec<CatalogItem> = (0..10)
+            .map(|i| {
+                let id = format!("far{i:02}");
+                poster_test_item(
+                    &id,
+                    "movie",
+                    &format!("Lontano {i:02}"),
+                    &format!("/p/{id}.png"),
+                )
+            })
+            .collect();
+        send_catalog(&mut app, &ctx, "c30", Ok(far_items));
+        let _ = browse_frame_ends(&mut app, &ctx, size, vec![]);
+        let wanted = wanted_ids(&app);
+        assert!(
+            wanted.is_empty(),
+            "arrival of an off-screen catalog asked posters: {wanted:?}"
         );
     }
 }
