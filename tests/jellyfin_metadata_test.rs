@@ -345,6 +345,7 @@ fn test_jellyfin_full_flow_and_mediastreams_fidelity() {
     assert_eq!(resume[0].genres, vec!["Sci-Fi", "Avventura"]);
     assert_eq!(resume[0].cast, vec!["Timothée Chalamet"]);
     assert_eq!(resume[0].progress_percent, Some(42.5));
+    assert_eq!(resume[0].resume_position_secs, None);
 
     let movies = client.fetch_catalog("movie", "v_movies").expect("movies");
     assert_eq!(movies.len(), 2);
@@ -399,10 +400,35 @@ fn test_jellyfin_full_flow_and_mediastreams_fidelity() {
     assert_eq!(s2.size_label.as_deref(), Some("512 MB"));
 
     // Report playback stopped.
-    client.report_playback_stopped("m1", 123.0);
+    let res = client.report_playback_stopped("m1", 123.0, 7200.0);
+    assert!(res.is_ok(), "report_playback_stopped failed: {res:?}");
+    {
+        let reports = srv.stopped_reports.lock().unwrap();
+        assert_eq!(reports.len(), 1);
+        assert!(reports[0].contains("\"ItemId\":\"m1\""));
+        assert!(
+            reports[0].contains("\"PositionTicks\":1230000000"),
+            "missing PositionTicks: {}",
+            reports[0]
+        );
+        assert!(
+            reports[0].contains("\"RunTimeTicks\":72000000000"),
+            "missing RunTimeTicks: {}",
+            reports[0]
+        );
+    }
+
+    // A missing or invalid duration must leave RunTimeTicks out of the body.
+    client.report_playback_stopped("m1", 123.0, 0.0).unwrap();
+    client.report_playback_stopped("m1", 123.0, f64::NAN).unwrap();
     let reports = srv.stopped_reports.lock().unwrap();
-    assert_eq!(reports.len(), 1);
-    assert!(reports[0].contains("\"ItemId\":\"m1\""));
+    assert_eq!(reports.len(), 3);
+    for body in &reports[1..] {
+        assert!(
+            !body.contains("RunTimeTicks"),
+            "duration not finite and > 0 must omit RunTimeTicks: {body}"
+        );
+    }
 }
 
 #[test]
@@ -646,4 +672,94 @@ fn test_m2_cover_art_only_m3_ddp_boundaries_and_m4_audio_codec_channel_pairing()
         streams[1].audio_codec, None,
         "winning 8ch track with Codec=None must not pair with 2ch ac3 track"
     );
+}
+
+#[test]
+fn test_jellyfin_resume_position_ticks_for_movie_and_episode() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock resume ticks");
+    let port = listener.local_addr().unwrap().port();
+    let base = format!("http://127.0.0.1:{port}/jellyfin");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_c = Arc::clone(&stop);
+    listener.set_nonblocking(true).unwrap();
+    let handle = thread::spawn(move || {
+        while !stop_c.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let Some((method, full_path, _)) = read_http_request(&mut stream) else {
+                        continue;
+                    };
+                    let path = full_path.split('?').next().unwrap_or(&full_path);
+                    if method == "POST" && path == "/jellyfin/Users/AuthenticateByName" {
+                        send_json(
+                            &mut stream,
+                            "200 OK",
+                            r#"{"AccessToken":"tok-resume","User":{"Id":"u1","Name":"Marco"}}"#,
+                        );
+                    } else if method == "GET" && path == "/jellyfin/Users/u1/Items/Resume" {
+                        send_json(
+                            &mut stream,
+                            "200 OK",
+                            r#"{"Items":[
+                                {
+                                    "Id":"m1",
+                                    "Name":"Dune Parte Due",
+                                    "Type":"Movie",
+                                    "UserData":{"PlayedPercentage":42.5,"PlaybackPositionTicks":7540000000}
+                                },
+                                {
+                                    "Id":"ep1",
+                                    "Name":"Pilota",
+                                    "Type":"Episode",
+                                    "UserData":{"PlaybackPositionTicks":12050000000}
+                                },
+                                {
+                                    "Id":"m2",
+                                    "Name":"Senza posizione",
+                                    "Type":"Movie",
+                                    "UserData":{"PlaybackPositionTicks":0}
+                                }
+                            ]}"#,
+                        );
+                    } else {
+                        send_json(&mut stream, "404 Not Found", r#"{"error":"not found"}"#);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let client = AioStreamsClient::new(AioConfig {
+        base_url: base,
+        uuid: "demo_user".into(),
+        password: "demo_pass".into(),
+        active_profile_id: None,
+        default_audio_lang: Some("IT".into()),
+        default_sub_lang: Some("IT".into()),
+        auto_play_first_stream: false,
+        top10_mode: None,
+        top10_catalog_ids: Vec::new(),
+        tmdb_api_key: None,
+        default_volume: None,
+        poster_labels_enabled: None,
+    });
+    let resume = client
+        .fetch_continue_watching(None)
+        .expect("resume with position ticks");
+    assert_eq!(resume.len(), 3);
+    assert_eq!(resume[0].id, "m1");
+    assert_eq!(resume[0].resume_position_secs, Some(754.0));
+    assert_eq!(resume[1].id, "ep1");
+    assert_eq!(resume[1].resume_position_secs, Some(1205.0));
+    assert_eq!(resume[2].id, "m2");
+    assert_eq!(resume[2].resume_position_secs, None);
+
+    stop.store(true, Ordering::Relaxed);
+    handle.join().unwrap();
 }

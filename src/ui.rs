@@ -242,6 +242,7 @@ pub struct StreamFastApp {
     manifest: Option<Manifest>,
     resume_items: Vec<CatalogItem>,
     resume_error: Option<String>, // why "Continua a guardare" could not be loaded
+    resume_positions: HashMap<String, f64>, // item id -> resume position in seconds
     resume_removing: HashSet<(Option<String>, String)>, // (profile id, item id) of cards hidden while removal is asked
     notice: Option<(String, Instant)>, // failed-action message and when it goes away
     catalog_rows: HashMap<String, Vec<CatalogItem>>,
@@ -296,6 +297,9 @@ pub struct StreamFastApp {
     active_stream_url: Option<String>,
     active_stream_title: Option<String>,
     active_playback_item_id: Option<String>,
+    pending_start_secs: Option<f64>,
+    // Finish signals of stop reports still in flight, awaited briefly on exit.
+    stop_reports: Vec<Receiver<()>>,
     video_frames_received: usize,
     player_error: Option<String>,
     seek_drag_secs: Option<f64>,
@@ -484,6 +488,7 @@ impl StreamFastApp {
             manifest: cached_manifest,
             resume_items: Vec::new(),
             resume_error: None,
+            resume_positions: HashMap::new(),
             resume_removing: HashSet::new(),
             notice: None,
             catalog_rows: cached_rows,
@@ -530,6 +535,8 @@ impl StreamFastApp {
             active_stream_url: None,
             active_stream_title: None,
             active_playback_item_id: None,
+            pending_start_secs: None,
+            stop_reports: Vec::new(),
             video_frames_received: 0,
             player_error: None,
             seek_drag_secs: None,
@@ -727,6 +734,7 @@ impl StreamFastApp {
         }
         self.manifest = None;
         self.resume_items.clear();
+        self.resume_positions.clear();
         self.catalog_rows.clear();
         self.resume_error = None;
         self.catalog_errors.clear();
@@ -1055,6 +1063,7 @@ impl StreamFastApp {
                 self.client = Some(Arc::new(AioStreamsClient::new(self.current_config())));
             }
             self.resume_items.clear();
+            self.resume_positions.clear();
             self.load_continue_watching(ctx);
             self.view = View::Browse;
         } else {
@@ -1245,6 +1254,27 @@ impl StreamFastApp {
     }
 
     fn open_and_play(&mut self, stream: &StreamVersion, idx: Option<usize>) {
+        // Work out where this playback starts before the active item changes.
+        let item_id = self.versions_item_id.clone();
+        let switching_version = self.view == View::Player
+            && self.active_playback_item_id == self.versions_item_id;
+        let resume_pos = item_id
+            .as_deref()
+            .and_then(|id| self.resume_positions.get(id).copied());
+        let start = if switching_version {
+            let current = match self.pending_start_secs {
+                Some(p) => p,
+                None => self.player.status().position_secs,
+            };
+            if current.is_finite() && current >= 1.0 {
+                Some(current)
+            } else {
+                resume_pos
+            }
+        } else {
+            resume_pos
+        };
+        self.pending_start_secs = start.filter(|p| p.is_finite() && *p >= 1.0);
         self.player_error = None;
         self.video_frames_received = 0;
         self.video_texture = None;
@@ -1433,7 +1463,11 @@ impl StreamFastApp {
                 } if gen == self.generation && profile_id == self.active_profile_id => {
                     match res {
                         Ok(items) => {
+                            self.resume_positions.clear();
                             for it in &items {
+                                if let Some(pos) = it.resume_position_secs {
+                                    self.resume_positions.insert(it.id.clone(), pos);
+                                }
                                 self.items_by_id.insert(it.id.clone(), it.clone());
                             }
                             self.load_posters(&items, ctx);
@@ -1697,7 +1731,7 @@ impl StreamFastApp {
     fn poll_player(&mut self, ctx: &egui::Context) -> PlayerStatus {
         // Drain observed properties (vo-configured, dwidth/dheight, track-list, logs)
         // BEFORE polling a video frame so the renderer never sees stale state.
-        let status = self.player.status();
+        let mut status = self.player.status();
         if let Some(frame) = self.player.poll_video_frame() {
             let expected_len = (frame.width as usize)
                 .saturating_mul(frame.height as usize)
@@ -1726,6 +1760,18 @@ impl StreamFastApp {
         }
         if status.state == PlaybackState::Playing {
             self.try_apply_default_tracks();
+        }
+        if let Some(pos) = self.pending_start_secs {
+            if matches!(status.state, PlaybackState::Playing | PlaybackState::Paused)
+                && status.duration_secs.is_finite()
+                && status.duration_secs > 0.0
+            {
+                self.pending_start_secs = None;
+                if pos.is_finite() && pos >= 1.0 && pos < status.duration_secs - 10.0 {
+                    let _ = self.player.seek(pos);
+                    status = self.player.status();
+                }
+            }
         }
         if matches!(status.state, PlaybackState::Loading | PlaybackState::Playing) {
             ctx.request_repaint_after(Duration::from_millis(16));
@@ -2181,6 +2227,7 @@ impl StreamFastApp {
                 self.show_profile_menu = false;
                 self.profile_picked = false;
                 self.last_versions.clear();
+                self.resume_positions.clear();
                 if self.mode == AppMode::Normal {
                     config::clear_config();
                     cache::clear_profiles();
@@ -2553,6 +2600,7 @@ impl StreamFastApp {
                     self.show_profile_menu = false;
                     self.profile_picked = false;
                     self.last_versions.clear();
+                    self.resume_positions.clear();
                     if self.mode == AppMode::Normal {
                         config::clear_config();
                         cache::clear_profiles();
@@ -4677,6 +4725,7 @@ impl StreamFastApp {
                     self.player.pause()
                 } else {
                     if status.state == PlaybackState::Ended {
+                        self.pending_start_secs = None;
                         let _ = self.player.seek(0.0);
                     }
                     self.player.play()
@@ -4934,6 +4983,7 @@ impl StreamFastApp {
                             .clamp(0.0, 1.0);
                         pos = frac as f64 * dur;
                         self.seek_drag_secs = Some(pos);
+                        self.pending_start_secs = None;
                         if bar_resp.clicked() {
                             let _ = self.player.seek(pos);
                             self.seek_drag_secs = None;
@@ -4942,6 +4992,7 @@ impl StreamFastApp {
                 }
                 if bar_resp.drag_stopped() && dur > 0.0 && self.seek_drag_secs.is_some() {
                     if let Some(target) = self.seek_drag_secs.take() {
+                        self.pending_start_secs = None;
                         if let Err(e) = self.player.seek(target.clamp(0.0, dur)) {
                             self.player_error = Some(e);
                         }
@@ -5009,6 +5060,7 @@ impl StreamFastApp {
                                 self.player.pause()
                             } else {
                                 if status.state == PlaybackState::Ended {
+                                    self.pending_start_secs = None;
                                     let _ = self.player.seek(0.0);
                                 }
                                 self.player.play()
@@ -5267,17 +5319,12 @@ impl StreamFastApp {
             } else {
                 (base + delta).max(0.0)
             };
+            self.pending_start_secs = None;
             let _ = self.player.seek(target);
         }
 
         if exit_player {
-            let stop_pos = status.position_secs;
-            if let (Some(ref client), Some(item_id)) =
-                (&self.client, self.active_playback_item_id.take())
-            {
-                let c = Arc::clone(client);
-                thread::spawn(move || c.report_playback_stopped(&item_id, stop_pos));
-            }
+            self.close_playback_and_report(status, true, Some(ctx));
             if self.is_fullscreen {
                 self.is_fullscreen = false;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
@@ -5292,6 +5339,58 @@ impl StreamFastApp {
             self.show_versions_modal = false;
             self.view = View::Browse;
         }
+    }
+
+    fn close_playback_and_report(
+        &mut self,
+        status: &PlayerStatus,
+        refresh_resume_row: bool,
+        ctx: Option<&egui::Context>,
+    ) {
+        let pending = self.pending_start_secs.take();
+        self.pending_start_secs = None;
+        let Some(item_id) = self.active_playback_item_id.take() else {
+            return;
+        };
+        let position = pending.unwrap_or(status.position_secs);
+        if status.state == PlaybackState::Ended {
+            self.resume_positions.remove(&item_id);
+        } else if position.is_finite() && position >= 1.0 {
+            self.resume_positions.insert(item_id.clone(), position);
+        }
+        let mut keep = Vec::new();
+        for rx in self.stop_reports.drain(..) {
+            match rx.try_recv() {
+                Ok(()) | Err(mpsc::TryRecvError::Disconnected) => {}
+                Err(mpsc::TryRecvError::Empty) => keep.push(rx),
+            }
+        }
+        self.stop_reports = keep;
+        let Some(client) = self.client.as_ref().map(Arc::clone) else {
+            return;
+        };
+        let duration = status.duration_secs;
+        let gen = self.generation;
+        let profile_id = self.active_profile_id.clone();
+        let tx = self.tx.clone();
+        let ctx = ctx.cloned();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        self.stop_reports.push(done_rx);
+        thread::spawn(move || {
+            let res = client.report_playback_stopped(&item_id, position, duration);
+            let _ = done_tx.send(());
+            if refresh_resume_row && res.is_ok() {
+                let resume = client.fetch_continue_watching(profile_id.as_deref());
+                let _ = tx.send(WorkerMsg::ResumeLoaded {
+                    gen,
+                    profile_id,
+                    res: resume,
+                });
+                if let Some(ctx) = ctx {
+                    ctx.request_repaint();
+                }
+            }
+        });
     }
 
     fn render_notice(&mut self, ctx: &egui::Context) {
@@ -5404,10 +5503,16 @@ impl StreamFastApp {
                 if matches!(action, ItemAction::RemoveResume)
                     && profile_id == self.active_profile_id
                 {
+                    self.resume_positions.remove(&item_id);
                     self.resume_items.retain(|it| it.id != item_id);
                     if let Some(it) = self.items_by_id.get_mut(&item_id) {
                         it.progress_percent = None;
                     }
+                }
+                if matches!(action, ItemAction::Played(_))
+                    && profile_id == self.active_profile_id
+                {
+                    self.resume_positions.remove(&item_id);
                 }
             }
             Err(e) => {
@@ -5486,8 +5591,20 @@ impl eframe::App for StreamFastApp {
     }
 
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        if self.active_playback_item_id.is_some() {
+            let status = self.player.status();
+            self.close_playback_and_report(&status, false, None);
+        }
         if let Some(gl) = gl {
             self.player.destroy_gl(gl);
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        for rx in self.stop_reports.drain(..) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let _ = rx.recv_timeout(remaining);
         }
     }
 }
@@ -6935,6 +7052,7 @@ mod tests {
             manifest: None,
             resume_items: Vec::new(),
             resume_error: None,
+            resume_positions: HashMap::new(),
             resume_removing: HashSet::new(),
             notice: None,
             catalog_rows: HashMap::new(),
@@ -6977,6 +7095,8 @@ mod tests {
             active_stream_url: None,
             active_stream_title: None,
             active_playback_item_id: None,
+            pending_start_secs: None,
+            stop_reports: Vec::new(),
             video_frames_received: 0,
             player_error: None,
             seek_drag_secs: None,
@@ -7100,6 +7220,7 @@ mod tests {
                 genres: vec!["Drama".into()],
                 cast: vec!["Actor A".into()],
                 poster_rgba: None,
+                resume_position_secs: None,
             },
         );
         app.selected_item_id = Some("s1".into());
@@ -7221,6 +7342,7 @@ mod tests {
             genres: genres.into_iter().map(String::from).collect(),
             cast: vec!["Actor One".into(), "Actor Two".into(), "Actor Three".into(), "Actor Four".into(), "Actor Five".into(), "Actor Six".into()],
             poster_rgba: None,
+            resume_position_secs: None,
         };
         let cur = mk_movie("m0", "Titolo Corrente Lunghissimo Che Non Deve Debordare Dalla Banner Area", vec!["Sci-Fi", "Action"]);
         app.items_by_id.insert("m0".into(), cur.clone());
@@ -7296,6 +7418,7 @@ mod tests {
                 genres: Vec::new(),
                 cast: Vec::new(),
                 poster_rgba: None,
+                resume_position_secs: None,
             })
             .collect();
         let textures = HashMap::new();
@@ -7993,6 +8116,7 @@ mod tests {
                 genres: Vec::new(),
                 cast: Vec::new(),
                 poster_rgba: None,
+                resume_position_secs: None,
             },
         );
         app.catalog_rows.insert(
@@ -9039,6 +9163,7 @@ mod tests {
             genres: Vec::new(),
             cast: Vec::new(),
             poster_rgba: None,
+            resume_position_secs: None,
         }
     }
 
@@ -11069,6 +11194,595 @@ mod tests {
             notice.rect.bottom() <= 600.0,
             "bottom={}",
             notice.rect.bottom()
+        );
+    }
+
+    struct MockJfPlaybackState {
+        items: Vec<(String, String, String)>, // (id, name, type)
+        positions: HashMap<String, u64>,      // ticks
+    }
+
+    struct MockJfPlaybackServer {
+        base_url: String,
+        state: Arc<Mutex<MockJfPlaybackState>>,
+        stop: Arc<std::sync::atomic::AtomicBool>,
+        thread: Option<thread::JoinHandle<()>>,
+    }
+
+    fn read_mock_jf_request(
+        conn: &mut std::net::TcpStream,
+    ) -> Option<(String, String, String)> {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 1024];
+        let mut head_end = None;
+        loop {
+            match conn.read(&mut tmp) {
+                Ok(0) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&tmp[..n]);
+                    if head_end.is_none() {
+                        if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            head_end = Some(p + 4);
+                        }
+                    }
+                    if let Some(he) = head_end {
+                        let head = String::from_utf8_lossy(&buf[..he]);
+                        let cl = head
+                            .lines()
+                            .find_map(|line| {
+                                let (k, v) = line.split_once(':')?;
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    v.trim().parse::<usize>().ok()
+                                } else {
+                                    None
+                                }
+                            })
+                            .unwrap_or(0);
+                        if buf.len() >= he + cl {
+                            break;
+                        }
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        let he = head_end?;
+        let head = String::from_utf8_lossy(&buf[..he]).to_string();
+        let body = String::from_utf8_lossy(&buf[he..]).to_string();
+        let first = head.lines().next()?;
+        let mut parts = first.split_whitespace();
+        Some((
+            parts.next()?.to_string(),
+            parts.next()?.to_string(),
+            body,
+        ))
+    }
+
+    impl MockJfPlaybackServer {
+        fn start(items: Vec<(String, String, String)>) -> Self {
+            use std::io::Write;
+            use std::sync::atomic::{AtomicBool, Ordering};
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let state = Arc::new(Mutex::new(MockJfPlaybackState {
+                items,
+                positions: HashMap::new(),
+            }));
+            let stop_c = Arc::clone(&stop);
+            let state_c = Arc::clone(&state);
+            let handle = thread::spawn(move || {
+                while !stop_c.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((mut conn, _)) => {
+                            let _ = conn.set_nonblocking(false);
+                            let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
+                            let Some((method, full_path, body)) =
+                                read_mock_jf_request(&mut conn)
+                            else {
+                                continue;
+                            };
+                            let path =
+                                full_path.split('?').next().unwrap_or(&full_path).to_string();
+                            let status: &str;
+                            let resp_body: String;
+                            if method == "POST"
+                                && path == "/jellyfin/Users/AuthenticateByName"
+                            {
+                                status = "200 OK";
+                                resp_body =
+                                    r#"{"AccessToken":"tok","User":{"Id":"u1","Name":"Marco"}}"#
+                                        .to_string();
+                            } else if method == "GET" && path.ends_with("/Items/Resume") {
+                                let st = state_c.lock().unwrap();
+                                let items: Vec<serde_json::Value> = st
+                                    .items
+                                    .iter()
+                                    .map(|(id, name, item_type)| {
+                                        let ticks =
+                                            st.positions.get(id).copied().unwrap_or(0);
+                                        serde_json::json!({
+                                            "Id": id,
+                                            "Name": name,
+                                            "Type": item_type,
+                                            "ProductionYear": 2024,
+                                            "UserData": {
+                                                "PlaybackPositionTicks": ticks,
+                                                "PlayedPercentage": if ticks > 0 { 42.5 } else { 0.0 }
+                                            }
+                                        })
+                                    })
+                                    .collect();
+                                status = "200 OK";
+                                resp_body = serde_json::json!({ "Items": items }).to_string();
+                            } else if method == "POST" && path.contains("/PlaybackInfo") {
+                                status = "200 OK";
+                                resp_body = r#"{"MediaSources":[{"Id":"ms1","Name":"Stream 1","Path":"http://127.0.0.1/v.mp4","Container":"mp4","MediaStreams":[]}]}"#.to_string();
+                            } else if method == "POST"
+                                && path == "/jellyfin/Sessions/Playing/Stopped"
+                            {
+                                let parsed: serde_json::Value =
+                                    serde_json::from_str(&body).unwrap_or_default();
+                                let item_id = parsed
+                                    .get("ItemId")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string();
+                                let ticks = parsed
+                                    .get("PositionTicks")
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(0);
+                                let mut st = state_c.lock().unwrap();
+                                if !item_id.is_empty() {
+                                    st.positions.insert(item_id, ticks);
+                                }
+                                status = "204 No Content";
+                                resp_body = String::new();
+                            } else {
+                                status = "404 Not Found";
+                                resp_body = r#"{"error":"not found"}"#.to_string();
+                            }
+                            let response = format!(
+                                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                resp_body.len(),
+                                resp_body
+                            );
+                            let _ = conn.write_all(response.as_bytes());
+                            let _ = conn.flush();
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            Self {
+                base_url: format!("http://{addr}/jellyfin"),
+                state,
+                stop,
+                thread: Some(handle),
+            }
+        }
+
+        fn set_position_secs(&self, item_id: &str, secs: f64) {
+            self.state
+                .lock()
+                .unwrap()
+                .positions
+                .insert(item_id.to_string(), (secs * 10_000_000.0) as u64);
+        }
+
+        fn position_ticks(&self, item_id: &str) -> Option<u64> {
+            self.state.lock().unwrap().positions.get(item_id).copied()
+        }
+    }
+
+    impl Drop for MockJfPlaybackServer {
+        fn drop(&mut self) {
+            self.stop
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Some(h) = self.thread.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    fn pump_until(
+        app: &mut StreamFastApp,
+        ctx: &egui::Context,
+        timeout: Duration,
+        mut cond: impl FnMut(&StreamFastApp) -> bool,
+    ) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            app.process_messages(ctx);
+            if cond(app) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn make_jf_playback_app(
+        srv: &MockJfPlaybackServer,
+    ) -> (StreamFastApp, MockLog, Arc<Mutex<PlayerStatus>>) {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus {
+            state: PlaybackState::Idle,
+            position_secs: 0.0,
+            duration_secs: 2000.0,
+            tracks: MediaTrackInfo::default(),
+        }));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log.clone(), status.clone(), nf)));
+        app.nav = NavFilter::Home;
+        app.view = View::Browse;
+        app.auto_play_first_stream = true;
+        app.active_profile_id = Some("u1".into());
+        app.base_url = srv.base_url.clone();
+        app.uuid = "u1".into();
+        app.password = "pw".into();
+        app.client = Some(Arc::new(AioStreamsClient::new(app.current_config())));
+        (app, log, status)
+    }
+
+    fn load_resume_from_server(app: &mut StreamFastApp, ctx: &egui::Context) {
+        app.resume_items.clear();
+        app.resume_positions.clear();
+        app.load_continue_watching(ctx);
+        let arrived = pump_until(app, ctx, Duration::from_secs(10), |a| {
+            a.resume_error.is_none() && !a.resume_items.is_empty()
+        });
+        assert!(arrived, "resume list did not arrive: {:?}", app.resume_error);
+    }
+
+    fn click_card_and_wait_player(app: &mut StreamFastApp, ctx: &egui::Context, name: &str) {
+        click_browse_text(app, ctx, Vec2::new(1000.0, 1400.0), name);
+        let opened = pump_until(app, ctx, Duration::from_secs(10), |a| a.view == View::Player);
+        assert!(opened, "player did not open for {name}");
+    }
+
+    fn press_escape_in_player(app: &mut StreamFastApp, ctx: &egui::Context, st: &PlayerStatus) {
+        let _ = run_frame(
+            ctx,
+            Vec2::new(1000.0, 700.0),
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            |ctx| app.render_player(ctx, st),
+        );
+    }
+
+    fn assert_close_refresh_and_replay(item_type: &str, item_id: &str, name: &str) {
+        let srv = MockJfPlaybackServer::start(vec![(
+            item_id.to_string(),
+            name.to_string(),
+            item_type.to_string(),
+        )]);
+        let (mut app, log, status) = make_jf_playback_app(&srv);
+        let ctx = egui::Context::default();
+        load_resume_from_server(&mut app, &ctx);
+        assert_eq!(app.resume_items.len(), 1);
+        assert_eq!(app.resume_positions.get(item_id), None);
+
+        click_card_and_wait_player(&mut app, &ctx, name);
+        {
+            let mut st = status.lock().unwrap();
+            st.state = PlaybackState::Playing;
+            st.position_secs = 754.0;
+            st.duration_secs = 2000.0;
+        }
+        assert_eq!(app.pending_start_secs, None);
+        let st = app.poll_player(&ctx);
+        assert!(
+            log.seeks.lock().unwrap().is_empty(),
+            "no start seek expected before close"
+        );
+        press_escape_in_player(&mut app, &ctx, &st);
+        assert_eq!(app.view, View::Browse, "Escape must close the video");
+        assert_eq!(app.active_playback_item_id, None);
+        assert_eq!(
+            app.resume_positions.get(item_id).copied(),
+            Some(754.0),
+            "closing must update resume_positions at once"
+        );
+
+        let refreshed = pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
+            a.resume_items
+                .iter()
+                .any(|it| it.id == item_id && it.resume_position_secs == Some(754.0))
+        });
+        assert!(
+            refreshed,
+            "ResumeLoaded after close did not carry 754 s: {:?}",
+            app.resume_items
+                .iter()
+                .map(|it| (it.id.clone(), it.resume_position_secs))
+                .collect::<Vec<_>>()
+        );
+
+        log.seeks.lock().unwrap().clear();
+        click_card_and_wait_player(&mut app, &ctx, name);
+        assert_eq!(app.pending_start_secs, Some(754.0));
+        let _ = app.poll_player(&ctx);
+        assert_eq!(
+            *log.seeks.lock().unwrap(),
+            vec![754.0],
+            "clicking the refreshed card must seek exactly once to 754"
+        );
+        let _ = app.poll_player(&ctx);
+        assert_eq!(
+            *log.seeks.lock().unwrap(),
+            vec![754.0],
+            "must not seek again"
+        );
+    }
+
+    #[test]
+    fn test_close_video_refreshes_resume_and_reopens_at_position_for_movie_and_episode() {
+        assert_close_refresh_and_replay("Movie", "m_jf", "Film Ripresa");
+        assert_close_refresh_and_replay("Episode", "ep_jf", "Episodio Ripresa");
+    }
+
+    fn assert_on_exit_reports_position_for_new_app(item_type: &str, item_id: &str, name: &str) {
+        let srv = MockJfPlaybackServer::start(vec![(
+            item_id.to_string(),
+            name.to_string(),
+            item_type.to_string(),
+        )]);
+        let (mut app, _log, status) = make_jf_playback_app(&srv);
+        let ctx = egui::Context::default();
+        load_resume_from_server(&mut app, &ctx);
+        click_card_and_wait_player(&mut app, &ctx, name);
+        {
+            let mut st = status.lock().unwrap();
+            st.state = PlaybackState::Playing;
+            st.position_secs = 754.0;
+            st.duration_secs = 2000.0;
+        }
+        <StreamFastApp as eframe::App>::on_exit(&mut app, None);
+        assert_eq!(
+            srv.position_ticks(item_id),
+            Some(7_540_000_000),
+            "server must have 754 s when on_exit returns"
+        );
+
+        let (mut app2, log2, _status2) = make_jf_playback_app(&srv);
+        let ctx2 = egui::Context::default();
+        load_resume_from_server(&mut app2, &ctx2);
+        assert_eq!(app2.resume_positions.get(item_id).copied(), Some(754.0));
+        click_card_and_wait_player(&mut app2, &ctx2, name);
+        assert_eq!(app2.pending_start_secs, Some(754.0));
+        let _ = app2.poll_player(&ctx2);
+        assert_eq!(*log2.seeks.lock().unwrap(), vec![754.0]);
+    }
+
+    #[test]
+    fn test_app_close_reports_position_for_new_app_movie_and_episode() {
+        assert_on_exit_reports_position_for_new_app("Movie", "m_close", "Film Chiusura");
+        assert_on_exit_reports_position_for_new_app(
+            "Episode",
+            "ep_close",
+            "Episodio Chiusura",
+        );
+    }
+
+    #[test]
+    fn test_pending_start_seeks_only_once_loaded_and_once() {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log.clone(), status.clone(), nf)));
+        app.versions_item_id = Some("m1".into());
+        app.resume_positions.insert("m1".into(), 754.0);
+        let stream = sample_stream("AIO", "Film");
+        app.open_and_play(&stream, Some(0));
+        assert_eq!(app.pending_start_secs, Some(754.0));
+        let ctx = egui::Context::default();
+
+        // Loading, duration 0: no seek, pending kept.
+        {
+            let mut st = status.lock().unwrap();
+            st.state = PlaybackState::Loading;
+            st.position_secs = 0.0;
+            st.duration_secs = 0.0;
+        }
+        let _ = app.poll_player(&ctx);
+        assert!(log.seeks.lock().unwrap().is_empty(), "must not seek while Loading/duration 0");
+        assert_eq!(app.pending_start_secs, Some(754.0));
+
+        // Playing, duration 0: still no seek.
+        {
+            let mut st = status.lock().unwrap();
+            st.state = PlaybackState::Playing;
+            st.duration_secs = 0.0;
+        }
+        let _ = app.poll_player(&ctx);
+        assert!(log.seeks.lock().unwrap().is_empty(), "must not seek with duration 0");
+        assert_eq!(app.pending_start_secs, Some(754.0));
+
+        // Loaded: seek once and return the refreshed status.
+        status.lock().unwrap().duration_secs = 2000.0;
+        let st = app.poll_player(&ctx);
+        assert_eq!(*log.seeks.lock().unwrap(), vec![754.0]);
+        assert_eq!(app.pending_start_secs, None);
+        assert!(
+            (st.position_secs - 754.0).abs() < 1e-9,
+            "returned status must be refreshed after seek, got {}",
+            st.position_secs
+        );
+        let _ = app.poll_player(&ctx);
+        assert_eq!(*log.seeks.lock().unwrap(), vec![754.0], "must not seek again");
+    }
+
+    #[test]
+    fn test_close_while_pending_reports_saved_point_not_zero() {
+        let srv = MockJfPlaybackServer::start(vec![(
+            "m_pend".into(),
+            "Film Caricamento".into(),
+            "Movie".into(),
+        )]);
+        srv.set_position_secs("m_pend", 400.0);
+        let (mut app, log, status) = make_jf_playback_app(&srv);
+        let ctx = egui::Context::default();
+        load_resume_from_server(&mut app, &ctx);
+        assert_eq!(app.resume_positions.get("m_pend").copied(), Some(400.0));
+        click_card_and_wait_player(&mut app, &ctx, "Film Caricamento");
+        assert_eq!(app.pending_start_secs, Some(400.0));
+        {
+            let mut st = status.lock().unwrap();
+            st.state = PlaybackState::Loading;
+            st.position_secs = 0.0;
+            st.duration_secs = 0.0;
+        }
+        let st = app.poll_player(&ctx);
+        assert!(log.seeks.lock().unwrap().is_empty(), "must not seek while loading");
+        assert_eq!(app.pending_start_secs, Some(400.0));
+        press_escape_in_player(&mut app, &ctx, &st);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let got = loop {
+            let cur = srv.position_ticks("m_pend");
+            if cur == Some(4_000_000_000) || Instant::now() >= deadline {
+                break cur;
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(
+            got,
+            Some(4_000_000_000),
+            "closing during loading must report the saved point, not 0"
+        );
+    }
+
+    #[test]
+    fn test_version_switch_keeps_position() {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus {
+            state: PlaybackState::Playing,
+            position_secs: 120.0,
+            duration_secs: 2000.0,
+            tracks: MediaTrackInfo::default(),
+        }));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log.clone(), status.clone(), nf)));
+        app.versions_item_id = Some("m1".into());
+        let ctx = egui::Context::default();
+        let first = sample_stream("AIO", "Prima versione");
+        let second = sample_stream("Torrentio", "Seconda versione");
+
+        app.open_and_play(&first, Some(0));
+        assert_eq!(app.pending_start_secs, None);
+        // Switching version while watching carries the current player position.
+        app.open_and_play(&second, Some(1));
+        assert_eq!(app.pending_start_secs, Some(120.0));
+        let _ = app.poll_player(&ctx);
+        assert_eq!(*log.seeks.lock().unwrap(), vec![120.0]);
+
+        // Switching while the start is still pending keeps the saved point.
+        log.seeks.lock().unwrap().clear();
+        app.pending_start_secs = Some(754.0);
+        status.lock().unwrap().position_secs = 0.0;
+        app.open_and_play(&first, Some(0));
+        assert_eq!(app.pending_start_secs, Some(754.0));
+
+        // Current position unusable and nothing pending: fall back to resume_positions.
+        app.pending_start_secs = None;
+        status.lock().unwrap().position_secs = 0.0;
+        app.resume_positions.insert("m1".into(), 300.0);
+        app.open_and_play(&second, Some(1));
+        assert_eq!(app.pending_start_secs, Some(300.0));
+    }
+
+    #[test]
+    fn test_manual_seek_clears_pending_start() {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus {
+            state: PlaybackState::Playing,
+            position_secs: 100.0,
+            duration_secs: 2000.0,
+            tracks: MediaTrackInfo::default(),
+        }));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log.clone(), status, nf)));
+        app.view = View::Player;
+        app.pending_start_secs = Some(754.0);
+        let ctx = egui::Context::default();
+        let st = PlayerStatus {
+            state: PlaybackState::Playing,
+            position_secs: 100.0,
+            duration_secs: 2000.0,
+            tracks: MediaTrackInfo::default(),
+        };
+        let _ = run_frame(
+            &ctx,
+            Vec2::new(1000.0, 700.0),
+            vec![egui::Event::Key {
+                key: egui::Key::ArrowRight,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            |ctx| app.render_player(ctx, &st),
+        );
+        assert_eq!(app.pending_start_secs, None, "manual seek must clear pending start");
+        assert_eq!(*log.seeks.lock().unwrap(), vec![110.0]);
+    }
+
+    #[test]
+    fn test_successful_resume_actions_drop_saved_positions_and_err_keeps_them() {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        app.active_profile_id = Some("p1".into());
+        app.resume_positions.insert("r1".into(), 100.0);
+        app.resume_positions.insert("r2".into(), 200.0);
+        app.resume_positions.insert("r3".into(), 300.0);
+        app.finish_item_action(
+            Some("p1".into()),
+            "r1".into(),
+            ItemAction::RemoveResume,
+            Ok(()),
+        );
+        assert_eq!(app.resume_positions.get("r1"), None);
+        app.finish_item_action(
+            Some("p1".into()),
+            "r2".into(),
+            ItemAction::Played(true),
+            Ok(()),
+        );
+        assert_eq!(app.resume_positions.get("r2"), None);
+        app.finish_item_action(
+            Some("p1".into()),
+            "r3".into(),
+            ItemAction::RemoveResume,
+            Err("boom".into()),
+        );
+        assert_eq!(app.resume_positions.get("r3").copied(), Some(300.0));
+        let ctx = egui::Context::default();
+        app.tx
+            .send(WorkerMsg::ResumeLoaded {
+                gen: app.generation,
+                profile_id: Some("p1".into()),
+                res: Err("boom".into()),
+            })
+            .unwrap();
+        app.process_messages(&ctx);
+        assert_eq!(
+            app.resume_positions.get("r3").copied(),
+            Some(300.0),
+            "ResumeLoaded error must keep resume_positions"
         );
     }
 }

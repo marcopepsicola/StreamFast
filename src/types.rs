@@ -96,6 +96,7 @@ pub struct CatalogItem {
     pub genres: Vec<String>,
     pub cast: Vec<String>,
     pub poster_rgba: Option<ImageRgba>,
+    pub resume_position_secs: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

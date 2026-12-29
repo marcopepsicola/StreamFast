@@ -262,6 +262,7 @@ pub fn load_catalogs_in(
                     genres: it.genres,
                     cast: it.cast,
                     poster_rgba: None,
+                    resume_position_secs: None,
                 })
                 .collect();
             (k, v)
@@ -402,6 +403,7 @@ mod tests {
                 genres: vec!["Sci-Fi".into()],
                 cast: vec!["Actor".into()],
                 poster_rgba: None,
+                resume_position_secs: None,
             }],
         );
         let manifest = Manifest {

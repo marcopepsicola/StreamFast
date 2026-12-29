@@ -794,3 +794,66 @@ fn test_mpv_black_audio_no_false_cplayer_5s_abort() {
     assert_no_stuck_warning(&player);
     player.stop();
 }
+
+#[test]
+fn test_mpv_seek_at_first_playing_with_duration_lands_near_target() {
+    let mut player = require_libmpv();
+    if !ffmpeg_available_or_allowed() {
+        return;
+    }
+    let tmp = TempDir::new("seek_first_playing");
+    let clip = tmp.path().join("clip_30s.mp4");
+    let clip_s = clip.to_string_lossy().to_string();
+    run_ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=blue:s=320x180:r=10:d=30",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        &clip_s,
+    ]);
+
+    player.open(&clip_s).expect("open 30s clip");
+    let target = 15.0;
+    let mut sought = false;
+    let mut landed: Option<f64> = None;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(8) {
+        let st = player.status();
+        if !sought
+            && st.state == PlaybackState::Playing
+            && st.duration_secs.is_finite()
+            && st.duration_secs > 0.0
+        {
+            assert!(
+                st.duration_secs >= 25.0,
+                "generated clip duration too short: {}",
+                st.duration_secs
+            );
+            player
+                .seek(target)
+                .expect("seek at first Playing status with duration");
+            sought = true;
+        }
+        if sought
+            && st.state == PlaybackState::Playing
+            && (st.position_secs - target).abs() <= 4.0
+        {
+            landed = Some(st.position_secs);
+            break;
+        }
+        let _ = player.poll_video_frame();
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    assert!(sought, "never observed Playing with a known duration");
+    let pos = landed.expect("seek at first Playing did not land near the target");
+    assert!(
+        (pos - target).abs() <= 4.0,
+        "seek landed at {pos}, expected near {target}"
+    );
+    assert_no_stuck_warning(&player);
+    player.stop();
+}

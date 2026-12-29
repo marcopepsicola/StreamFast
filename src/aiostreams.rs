@@ -178,6 +178,8 @@ struct JfItemsEnvelope {
 struct JfUserData {
     #[serde(default, rename = "PlayedPercentage")]
     played_percentage: Option<f32>,
+    #[serde(default, rename = "PlaybackPositionTicks")]
+    playback_position_ticks: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -371,29 +373,39 @@ impl AioStreamsClient {
         parse_json::<Manifest>(&body)
     }
 
-    pub fn report_playback_stopped(&self, item_id: &str, position_secs: f64) {
+    pub fn report_playback_stopped(
+        &self,
+        item_id: &str,
+        position_secs: f64,
+        duration_secs: f64,
+    ) -> Result<(), String> {
         if !self.is_jellyfin || !position_secs.is_finite() || position_secs < 1.0 {
-            return;
+            return Ok(());
         }
-        let Ok(sess) = self.jf_session_for_profile(self.config.active_profile_id.as_deref()) else {
-            return;
-        };
+        let sess = self.jf_session_for_profile(self.config.active_profile_id.as_deref())?;
         let url = format!("{}/Sessions/Playing/Stopped", self.config.base_url);
         let ticks = (position_secs.max(0.0) * 10_000_000.0) as u64;
-        let payload = serde_json::json!({
+        let mut payload = serde_json::json!({
             "ItemId": item_id,
             "PositionTicks": ticks,
         });
-        if let Ok(body) = serde_json::to_vec(&payload) {
-            let _ = self
-                .agent
-                .post(&url)
-                .header("Content-Type", "application/json")
-                .header("Authorization", JF_AUTH_HEADER)
-                .header("X-Emby-Authorization", JF_AUTH_HEADER)
-                .header("X-Emby-Token", &sess.access_token)
-                .send(&body[..]);
+        if duration_secs.is_finite() && duration_secs > 0.0 {
+            let runtime_ticks = (duration_secs * 10_000_000.0) as u64;
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("RunTimeTicks".to_string(), serde_json::json!(runtime_ticks));
+            }
         }
+        let body = serde_json::to_vec(&payload)
+            .map_err(|_| "Impossibile preparare la richiesta.".to_string())?;
+        self.agent
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .header("Authorization", JF_AUTH_HEADER)
+            .header("X-Emby-Authorization", JF_AUTH_HEADER)
+            .header("X-Emby-Token", &sess.access_token)
+            .send(&body[..])
+            .map(|_| ())
+            .map_err(|e| HttpError::from_ureq(e).into_string())
     }
 
     pub fn set_favorite(
@@ -614,6 +626,7 @@ impl AioStreamsClient {
                                     genres: Vec::new(),
                                     cast: Vec::new(),
                                     poster_rgba: None,
+                                    resume_position_secs: None,
                                 });
                             }
                         }
@@ -673,6 +686,7 @@ impl AioStreamsClient {
                 genres: Vec::new(),
                 cast: Vec::new(),
                 poster_rgba: None,
+                resume_position_secs: None,
             })
             .collect())
     }
@@ -1191,8 +1205,15 @@ impl AioStreamsClient {
         };
         let progress_percent = it
             .user_data
+            .as_ref()
             .and_then(|ud| ud.played_percentage)
             .filter(|&p| p > 0.5 && p < 99.5);
+        let resume_position_secs = it
+            .user_data
+            .as_ref()
+            .and_then(|ud| ud.playback_position_ticks)
+            .filter(|&ticks| ticks > 0.0)
+            .map(|ticks| ticks / 10_000_000.0);
         let cast: Vec<String> = it
             .people
             .into_iter()
@@ -1217,6 +1238,7 @@ impl AioStreamsClient {
             genres: it.genres.into_iter().take(4).collect(),
             cast,
             poster_rgba: None,
+            resume_position_secs,
         }
     }
 
