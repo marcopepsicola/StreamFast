@@ -4,3 +4,4 @@ T1 | done | Impostazioni oneste: nascondere le etichette, applicare il volume sa
 T2 | done | Elenco versioni: salvare la posizione sull'episodio giusto e far scaricare davvero "Aggiorna" | - | tasks/T2.md | logs/T2.md | R1.3-001
 T3 | done | Testo degli errori: messaggi del server in italiano, senza indirizzi né password | - | tasks/T3.md | logs/T3.md | R1.3-002
 T4 | done | Scheda e versioni: mostrare l'errore quando stagioni, episodi o versioni non arrivano | - | tasks/T4.md | logs/T4.md | R1.3-002
+T5 | done | Cataloghi: dire quali non si sono caricati, anche per Continua a guardare | - | tasks/T5.md | logs/T5.md | R1.3-002
