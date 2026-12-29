@@ -10,7 +10,7 @@
      plan phase id (`3.11 ...`); the word `later` (next open phase); else now. The current
      or an earlier phase, or an id not in GENERATION_PLAN.md, routes now. -->
 
-- Richiesta dello sviluppatore 1: "nella home vedo dei cataloghi ma non tutti" -> Gen 2
+- Richiesta dello sviluppatore 1 (da fare per prima): la Home mostra solo i primi 6 cataloghi (fino ad "Azione e Adrenalina"); deve mostrare tutti quelli attivi in AIOStreams, Live TV esclusa per ora. Causa: `.take(6)` in src/ui.rs:801 (anche la ricerca Stremio, src/aiostreams.rs:597). Attenzione: circa 36 cataloghi, non caricarli tutti insieme; "Film", "Serie TV", "More Like This" non hanno l'icona Home in AIOStreams (docs/feedback-gen2/cataloghi-1.png, cataloghi-2.png) -> Gen 2
 - Richiesta 2: i "titoli simili" nella scheda escono leggermente dal riquadro (docs/feedback-gen2/scheda-film.webp) -> Gen 2
 - Richiesta 3: logo del titolo al posto del testo nella scheda, senza stretcharlo; metadati (loghi, copertine, poster) presi il più velocemente possibile dalla sua istanza AIOStreams, con la chiave TMDB di chi usa l'istanza; se manca va segnalato -> Gen 2
 - Richiesta 4: cliccando un titolo in "Continua a guardare" non deve apparire nemmeno per un attimo la pagina di ricerca dei flussi -> Gen 2
