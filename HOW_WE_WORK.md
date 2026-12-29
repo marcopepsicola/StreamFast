@@ -13,7 +13,7 @@ rules `rules/INDEX.md`; techniques `cookbook/INDEX.md`; ops detail `docs/ops/IND
 Who: marcopepsicola. Experience: beginner. Domain: StreamFast.
 Preferences: recommendations, not questions. Plain-English recaps at phase end. A notification
 whenever anything waits on them. Autonomy: full inside an approved plan; stop only at the two gates. Notification channel: toast.
-The developer pushes; agents never do. They ratify rules at the next plan approval.
+The developer pushes; agents never do. Releases: agents prepare version, notes, commit and local `v*` tag, then give one ready `! git push origin main vX.Y.Z` line (the tag builds the GitHub Release). They ratify rules at the next plan approval.
 
 ## Tools <!-- roles: expert coder planner review auditor curator -->
 PY = C:/Users/97pap/AppData/Local/Programs/Python/Python315/python.exe
