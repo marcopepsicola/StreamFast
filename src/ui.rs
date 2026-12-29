@@ -13,6 +13,7 @@ use eframe::egui::{
 use crate::aiostreams::AioStreamsClient;
 use crate::cache;
 use crate::config;
+use crate::load_queue::LoadQueue;
 use crate::mock_server::MockAioStreamsServer;
 use crate::player::{create_player, MediaPlayer};
 use crate::types::{
@@ -34,6 +35,10 @@ const PLACEHOLDER_COLOR: Color32 = Color32::from_rgb(102, 110, 124);
 
 const POSTER_W: f32 = 212.0;
 const POSTER_H: f32 = 312.0;
+// Title line (28 px arrow buttons) + gap (12) + card (POSTER_H + 28): approximate height of one catalog row.
+const CATALOG_ROW_H: f32 = 28.0 + 12.0 + POSTER_H + 28.0;
+const MAX_OPEN_CATALOGS: usize = 4;
+const FIRST_CATALOGS: usize = 4;
 const LANDSCAPE_W: f32 = 304.0;
 const LANDSCAPE_H: f32 = 171.0;
 const HERO_H: f32 = 460.0;
@@ -106,10 +111,6 @@ enum WorkerMsg {
     ManifestLoaded {
         gen: u64,
         res: Result<Manifest, String>,
-    },
-    CatalogsScheduled {
-        gen: u64,
-        count: usize,
     },
     CatalogLoaded {
         gen: u64,
@@ -224,8 +225,8 @@ pub struct StreamFastApp {
     auto_login_pending: bool,
     status_text: String,
     error_text: Option<String>,
-    is_loading: bool,
-    pending_catalogs: usize,
+    manifest_loading: bool,
+    catalog_queue: LoadQueue<String>,
 
     // Updater state
     available_update: Option<UpdateInfo>,
@@ -471,8 +472,8 @@ impl StreamFastApp {
             auto_login_pending,
             status_text: String::new(),
             error_text: None,
-            is_loading: false,
-            pending_catalogs: 0,
+            manifest_loading: false,
+            catalog_queue: LoadQueue::new(MAX_OPEN_CATALOGS),
             available_update: None,
             update_in_progress: false,
             update_status: None,
@@ -726,8 +727,8 @@ impl StreamFastApp {
         }
         self.generation += 1;
         let gen = self.generation;
-        self.is_loading = true;
-        self.pending_catalogs = 0;
+        self.manifest_loading = true;
+        self.catalog_queue.clear();
         self.error_text = None;
         self.status_text = "Connessione...".to_string();
         if self.mode != AppMode::Normal {
@@ -763,7 +764,7 @@ impl StreamFastApp {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
 
-        // Launch Profiles, Manifest->Catalogs, and Continue Watching ALL in parallel!
+        // Launch Profiles, Manifest, and Continue Watching ALL in parallel!
         {
             let c = Arc::clone(&client);
             let tx_p = tx.clone();
@@ -797,35 +798,48 @@ impl StreamFastApp {
             let ctx_m = ctx.clone();
             thread::spawn(move || {
                 let manifest_res = c.fetch_manifest();
-                let catalogs: Vec<_> = manifest_res
-                    .as_ref()
-                    .ok()
-                    .map(|m| m.catalogs.iter().take(6).cloned().collect())
-                    .unwrap_or_default();
                 let _ = tx_m.send(WorkerMsg::ManifestLoaded {
                     gen,
                     res: manifest_res,
                 });
-                let _ = tx_m.send(WorkerMsg::CatalogsScheduled {
-                    gen,
-                    count: catalogs.len(),
-                });
                 ctx_m.request_repaint();
+            });
+        }
+    }
 
-                for cat in catalogs {
-                    let cc = Arc::clone(&c);
-                    let tx_c = tx_m.clone();
-                    let ctx_c = ctx_m.clone();
-                    thread::spawn(move || {
-                        let res = cc.fetch_catalog(&cat.media_type, &cat.id);
-                        let _ = tx_c.send(WorkerMsg::CatalogLoaded {
-                            gen,
-                            catalog_id: cat.id,
-                            res,
-                        });
-                        ctx_c.request_repaint();
-                    });
-                }
+    fn is_loading(&self) -> bool {
+        self.manifest_loading || self.catalog_queue.is_busy()
+    }
+
+    fn start_catalogs(&mut self, ctx: &egui::Context) {
+        if self.client.is_none() || self.manifest.is_none() {
+            return;
+        }
+        while let Some(id) = self.catalog_queue.next() {
+            let Some(media_type) = self.manifest.as_ref().and_then(|m| {
+                m.catalogs
+                    .iter()
+                    .find(|c| c.id == id)
+                    .map(|c| c.media_type.clone())
+            }) else {
+                self.catalog_queue.finish(&id);
+                continue;
+            };
+            let Some(ref client) = self.client else {
+                return;
+            };
+            let gen = self.generation;
+            let cc = Arc::clone(client);
+            let tx_c = self.tx.clone();
+            let ctx_c = ctx.clone();
+            thread::spawn(move || {
+                let res = cc.fetch_catalog(&media_type, &id);
+                let _ = tx_c.send(WorkerMsg::CatalogLoaded {
+                    gen,
+                    catalog_id: id,
+                    res,
+                });
+                ctx_c.request_repaint();
             });
         }
     }
@@ -1421,7 +1435,7 @@ impl StreamFastApp {
                     }
                     Err(e) => {
                         self.error_text = Some(e.clone());
-                        self.is_loading = false;
+                        self.manifest_loading = false;
                         self.view = View::Login;
                         self.fail_smoke(format!("Profiles error: {e}"), ctx);
                     }
@@ -1431,33 +1445,33 @@ impl StreamFastApp {
                         self.error_text = None;
                         self.status_text = format!("{} cataloghi", manifest.catalogs.len());
                         self.save_preferences();
-                        let empty = manifest.catalogs.is_empty();
+                        self.manifest_loading = false;
+                        let first_ids: Vec<String> = manifest
+                            .catalogs
+                            .iter()
+                            .take(FIRST_CATALOGS)
+                            .map(|c| c.id.clone())
+                            .collect();
                         self.manifest = Some(manifest);
+                        for id in first_ids {
+                            self.catalog_queue.request(id);
+                        }
                         if self.mode == AppMode::SmokeTest || self.profile_picked {
                             self.view = View::Browse;
                         } else if !self.profiles.is_empty() {
                             self.view = View::Profiles;
                         }
-                        if empty {
-                            self.pending_catalogs = 0;
-                            self.is_loading = false;
-                        }
+                        self.start_catalogs(ctx);
                     }
                     Err(e) => {
-                        self.pending_catalogs = 0;
-                        self.is_loading = false;
+                        self.manifest_loading = false;
+                        self.catalog_queue.clear();
                         self.error_text = Some(format!("Errore connessione: {e}"));
                         self.status_text = format!("Errore: {e}");
                         self.view = View::Login;
                         self.fail_smoke(format!("Manifest error: {e}"), ctx);
                     }
                 },
-                WorkerMsg::CatalogsScheduled { gen, count } if gen == self.generation => {
-                    self.pending_catalogs = count;
-                    if count == 0 {
-                        self.is_loading = false;
-                    }
-                }
                 WorkerMsg::ResumeLoaded {
                     gen,
                     profile_id,
@@ -1487,20 +1501,18 @@ impl StreamFastApp {
                     catalog_id,
                     res,
                 } if gen == self.generation => {
-                    self.pending_catalogs = self.pending_catalogs.saturating_sub(1);
-                    if self.pending_catalogs == 0 {
-                        self.is_loading = false;
-                    }
+                    self.catalog_queue.finish(&catalog_id);
                     match res {
                         Ok(items) => {
-                            if let Some(first) = items.first().cloned() {
-                                self.load_backdrop(&first, ctx);
-                            }
+                            self.catalog_errors.remove(&catalog_id);
                             for it in &items {
                                 self.items_by_id.insert(it.id.clone(), it.clone());
                             }
                             self.load_posters(&items, ctx);
                             self.catalog_rows.insert(catalog_id, items);
+                            if let Some(hero) = self.hero_item() {
+                                self.load_backdrop(&hero, ctx);
+                            }
                             if self.mode == AppMode::Normal {
                                 if let Some(ref m) = self.manifest {
                                     cache::save_catalogs(m, &self.catalog_rows);
@@ -1512,6 +1524,7 @@ impl StreamFastApp {
                             self.catalog_errors.insert(catalog_id, e);
                         }
                     }
+                    self.start_catalogs(ctx);
                 }
                 WorkerMsg::SearchLoaded { gen, query, res } if gen == self.search_gen => {
                     self.search_loading = false;
@@ -2095,7 +2108,7 @@ impl StreamFastApp {
                             }
                         }
 
-                        if self.is_loading || self.search_loading {
+                        if self.is_loading() || self.search_loading {
                             ui.add_space(8.0);
                             ui.spinner();
                         }
@@ -2224,8 +2237,8 @@ impl StreamFastApp {
             }
             if logout {
                 self.generation = self.generation.wrapping_add(1);
-                self.is_loading = false;
-                self.pending_catalogs = 0;
+                self.manifest_loading = false;
+                self.catalog_queue.clear();
                 self.show_profile_menu = false;
                 self.profile_picked = false;
                 self.last_versions.clear();
@@ -2597,8 +2610,8 @@ impl StreamFastApp {
                     .clicked()
                 {
                     self.generation = self.generation.wrapping_add(1);
-                    self.is_loading = false;
-                    self.pending_catalogs = 0;
+                    self.manifest_loading = false;
+                    self.catalog_queue.clear();
                     self.show_profile_menu = false;
                     self.profile_picked = false;
                     self.last_versions.clear();
@@ -2927,7 +2940,7 @@ impl StreamFastApp {
                                 do_mock = true;
                             }
 
-                            if self.is_loading {
+                            if self.is_loading() {
                                 ui.add_space(10.0);
                                 ui.spinner();
                             }
@@ -2955,6 +2968,14 @@ impl StreamFastApp {
         }
     }
 
+    fn hero_item(&self) -> Option<CatalogItem> {
+        let manifest = self.manifest.as_ref()?;
+        manifest
+            .catalogs
+            .iter()
+            .find_map(|c| self.catalog_rows.get(&c.id).and_then(|items| items.first().cloned()))
+    }
+
     fn filtered_catalogs(&self) -> Vec<crate::types::CatalogRef> {
         let Some(ref manifest) = self.manifest else {
             return Vec::new();
@@ -2971,6 +2992,31 @@ impl StreamFastApp {
             .collect()
     }
 
+    fn common_catalog_error(&self, catalogs: &[crate::types::CatalogRef]) -> Option<String> {
+        if catalogs
+            .iter()
+            .any(|c| self.catalog_rows.contains_key(&c.id))
+        {
+            return None;
+        }
+        let failed: Vec<&crate::types::CatalogRef> = catalogs
+            .iter()
+            .filter(|c| self.catalog_errors.contains_key(&c.id))
+            .collect();
+        if failed.len() < 2 {
+            return None;
+        }
+        let first_err = &self.catalog_errors[&failed[0].id];
+        if failed
+            .iter()
+            .all(|c| self.catalog_errors.get(&c.id) == Some(first_err))
+        {
+            Some(format!("Impossibile caricare i cataloghi. {first_err}"))
+        } else {
+            None
+        }
+    }
+
     fn catalog_error_texts(
         &self,
         catalogs: &[crate::types::CatalogRef],
@@ -2978,28 +3024,19 @@ impl StreamFastApp {
         let none_loaded = catalogs
             .iter()
             .all(|c| !self.catalog_rows.contains_key(&c.id));
-        if none_loaded && self.is_loading {
-            // The spinner is shown while the outcome is not known yet.
-            return Vec::new();
-        }
         let failed: Vec<&crate::types::CatalogRef> = catalogs
             .iter()
             .filter(|c| self.catalog_errors.contains_key(&c.id))
             .collect();
+        if none_loaded && failed.len() < FIRST_CATALOGS && self.is_loading() {
+            // The spinner is shown while the outcome is not known yet.
+            return Vec::new();
+        }
         if failed.is_empty() {
             return Vec::new();
         }
-        if none_loaded && failed.len() > 1 {
-            let first_err = &self.catalog_errors[&failed[0].id];
-            if failed
-                .iter()
-                .all(|c| self.catalog_errors.get(&c.id) == Some(first_err))
-            {
-                return vec![(
-                    failed[0].id.clone(),
-                    format!("Impossibile caricare i cataloghi. {first_err}"),
-                )];
-            }
+        if let Some(text) = self.common_catalog_error(catalogs) {
+            return vec![(failed[0].id.clone(), text)];
         }
         failed
             .into_iter()
@@ -3020,9 +3057,7 @@ impl StreamFastApp {
         let search_active = !self.search_submitted.is_empty();
 
         let hero_item: Option<CatalogItem> = if !search_active && self.nav == NavFilter::Home {
-            catalogs
-                .iter()
-                .find_map(|c| self.catalog_rows.get(&c.id).and_then(|items| items.first().cloned()))
+            self.hero_item()
         } else {
             None
         };
@@ -3030,6 +3065,7 @@ impl StreamFastApp {
         let mut open_detail_id: Option<String> = None;
         let mut play_item: Option<CatalogItem> = None;
         let mut play_from_resume = false;
+        let mut near: Vec<String> = Vec::new();
 
         egui::ScrollArea::vertical()
             .id_salt(("browse_scroll", self.nav, search_active))
@@ -3345,7 +3381,7 @@ impl StreamFastApp {
                     if !error_texts.is_empty() {
                         ui.add_space(16.0);
                     }
-                    if all_items.is_empty() && self.is_loading {
+                    if all_items.is_empty() && self.is_loading() {
                         ui.vertical_centered(|ui| {
                             ui.add_space(60.0);
                             ui.spinner();
@@ -3372,46 +3408,103 @@ impl StreamFastApp {
                     ui.add_space(24.0);
                 } else {
                     let error_texts = self.catalog_error_texts(&catalogs);
-                    for cat in &catalogs {
-                        let Some(items) = self.catalog_rows.get(&cat.id) else {
-                            if let Some((_, text)) =
+                    let common_error = self
+                        .common_catalog_error(&catalogs)
+                        .filter(|text| error_texts.iter().any(|(_, t)| t == text));
+                    if let Some(ref text) = common_error {
+                        draw_load_error(ui, text);
+                        ui.add_space(16.0);
+                        for cat in catalogs
+                            .iter()
+                            .filter(|c| {
+                                !self.catalog_rows.contains_key(&c.id)
+                                    && !self.catalog_errors.contains_key(&c.id)
+                            })
+                            .take(FIRST_CATALOGS)
+                        {
+                            near.push(cat.id.clone());
+                        }
+                    } else {
+                        let none_loaded = catalogs
+                            .iter()
+                            .all(|c| !self.catalog_rows.contains_key(&c.id));
+                        if none_loaded && self.is_loading() && error_texts.is_empty() {
+                            ui.vertical_centered(|ui| {
+                                ui.add_space(80.0);
+                                ui.spinner();
+                                ui.label(
+                                    RichText::new("Caricamento cataloghi...").color(TEXT_MUTED),
+                                );
+                            });
+                        }
+                        let clip = ui.clip_rect();
+                        let clip_h = clip.height();
+                        let near_clip = Rect::from_min_max(
+                            Pos2::new(clip.min.x, clip.min.y - clip_h),
+                            Pos2::new(clip.max.x, clip.max.y + clip_h),
+                        );
+                        for cat in &catalogs {
+                            let show_top10 = should_show_top10(
+                                &self.top10_mode,
+                                &self.top10_catalog_ids,
+                                &cat.id,
+                                &cat.name,
+                            );
+                            if let Some(items) = self.catalog_rows.get(&cat.id) {
+                                if items.is_empty() {
+                                    continue;
+                                }
+                                let mut open_catalog = false;
+                                if let Some(id) = draw_catalog_row(
+                                    ui,
+                                    &cat.id,
+                                    &cat.name,
+                                    Some(items),
+                                    &self.poster_textures,
+                                    &mut self.row_scroll_offsets,
+                                    show_top10,
+                                    &mut open_catalog,
+                                ) {
+                                    open_detail_id = Some(id);
+                                }
+                                if open_catalog {
+                                    self.catalog_modal = Some((cat.id.clone(), cat.name.clone()));
+                                }
+                                ui.add_space(30.0);
+                            } else if let Some((_, text)) =
                                 error_texts.iter().find(|(id, _)| id == &cat.id)
                             {
                                 draw_load_error(ui, text);
                                 ui.add_space(30.0);
+                            } else {
+                                if !self.catalog_errors.contains_key(&cat.id) {
+                                    let top = ui.cursor().top();
+                                    let row_rect = Rect::from_min_size(
+                                        Pos2::new(0.0, top),
+                                        Vec2::new(1.0, CATALOG_ROW_H),
+                                    );
+                                    if row_rect.intersects(near_clip) {
+                                        near.push(cat.id.clone());
+                                    }
+                                }
+                                let mut open_catalog = false;
+                                let _ = draw_catalog_row(
+                                    ui,
+                                    &cat.id,
+                                    &cat.name,
+                                    None,
+                                    &self.poster_textures,
+                                    &mut self.row_scroll_offsets,
+                                    show_top10,
+                                    &mut open_catalog,
+                                );
+                                ui.add_space(30.0);
                             }
-                            continue;
-                        };
-                        if items.is_empty() {
-                            continue;
                         }
-                        let show_top10 = should_show_top10(
-                            &self.top10_mode,
-                            &self.top10_catalog_ids,
-                            &cat.id,
-                            &cat.name,
-                        );
-                        let mut open_catalog = false;
-                        if let Some(id) = draw_catalog_row(
-                            ui,
-                            &cat.id,
-                            &cat.name,
-                            items,
-                            &self.poster_textures,
-                            &mut self.row_scroll_offsets,
-                            show_top10,
-                            &mut open_catalog,
-                        ) {
-                            open_detail_id = Some(id);
-                        }
-                        if open_catalog {
-                            self.catalog_modal = Some((cat.id.clone(), cat.name.clone()));
-                        }
-                        ui.add_space(30.0);
                     }
                 }
 
-                if self.catalog_rows.is_empty() && self.is_loading {
+                if self.nav != NavFilter::Home && self.catalog_rows.is_empty() && self.is_loading() {
                     ui.vertical_centered(|ui| {
                         ui.add_space(80.0);
                         ui.spinner();
@@ -3419,6 +3512,18 @@ impl StreamFastApp {
                     });
                 }
             });
+
+        if self.nav == NavFilter::Home
+            && !search_active
+            && self.client.is_some()
+            && self.manifest.is_some()
+        {
+            self.catalog_queue.keep_waiting(|id| near.contains(id));
+            for id in &near {
+                self.catalog_queue.request(id.clone());
+            }
+            self.start_catalogs(ctx);
+        }
 
         if let Some(id) = open_detail_id {
             self.open_detail(id, ctx);
@@ -5776,7 +5881,7 @@ fn draw_catalog_row(
     ui: &mut egui::Ui,
     row_id: &str,
     title: &str,
-    items: &[CatalogItem],
+    items: Option<&[CatalogItem]>,
     textures: &HashMap<String, TextureHandle>,
     offsets: &mut HashMap<String, f32>,
     show_top10: bool,
@@ -5784,6 +5889,7 @@ fn draw_catalog_row(
 ) -> Option<String> {
     let mut clicked = None;
     let mut delta = 0.0_f32;
+    let loaded = items.is_some();
 
     ui.horizontal(|ui| {
         ui.add_space(24.0);
@@ -5793,10 +5899,11 @@ fn draw_catalog_row(
             egui::FontId::new(21.0, family.clone()),
             Color32::PLACEHOLDER,
         );
-        let hovered = ui.rect_contains_pointer(egui::Rect::from_min_size(
-            ui.cursor().min,
-            galley.size(),
-        ));
+        let hovered = loaded
+            && ui.rect_contains_pointer(egui::Rect::from_min_size(
+                ui.cursor().min,
+                galley.size(),
+            ));
         let mut text = RichText::new(title)
             .size(21.0)
             .strong()
@@ -5805,44 +5912,58 @@ fn draw_catalog_row(
         if hovered {
             text = text.underline();
         }
-        let header_resp = ui
-            .add(egui::Label::new(text).sense(egui::Sense::click()))
-            .on_hover_cursor(CursorIcon::PointingHand);
-        if header_resp.clicked() {
-            *open_catalog = true;
+        if loaded {
+            let header_resp = ui
+                .add(egui::Label::new(text).sense(egui::Sense::click()))
+                .on_hover_cursor(CursorIcon::PointingHand);
+            if header_resp.clicked() {
+                *open_catalog = true;
+            }
+        } else {
+            ui.add(egui::Label::new(text));
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(24.0);
-            if ui
-                .add(
-                    egui::Button::new(RichText::new(">").size(14.0).strong().color(Color32::WHITE))
-                        .fill(BG_CARD)
-                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                        .rounding(ROUND_SM)
-                        .min_size(Vec2::splat(28.0)),
-                )
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .clicked()
-            {
+            let next_resp = ui.add(
+                egui::Button::new(RichText::new(">").size(14.0).strong().color(Color32::WHITE))
+                    .fill(BG_CARD)
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .rounding(ROUND_SM)
+                    .min_size(Vec2::splat(28.0)),
+            );
+            if loaded && next_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 delta = 680.0;
             }
             ui.add_space(6.0);
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("<").size(14.0).strong().color(Color32::WHITE))
-                        .fill(BG_CARD)
-                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                        .rounding(ROUND_SM)
-                        .min_size(Vec2::splat(28.0)),
-                )
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .clicked()
-            {
+            let prev_resp = ui.add(
+                egui::Button::new(RichText::new("<").size(14.0).strong().color(Color32::WHITE))
+                    .fill(BG_CARD)
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .rounding(ROUND_SM)
+                    .min_size(Vec2::splat(28.0)),
+            );
+            if loaded && prev_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 delta = -680.0;
             }
         });
     });
     ui.add_space(12.0);
+
+    let Some(items) = items else {
+        let (rect, _) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width(), POSTER_H + 28.0),
+            egui::Sense::hover(),
+        );
+        let painter = ui.painter();
+        let mut x = rect.left() + 24.0;
+        while x + POSTER_W <= rect.right() {
+            let card_rect =
+                Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(POSTER_W, POSTER_H));
+            painter.rect_filled(card_rect, Rounding::ZERO, BG_CARD);
+            x += POSTER_W + 14.0;
+        }
+        return None;
+    };
 
     let rank_pad = if show_top10 { 76.0_f32 } else { 0.0_f32 };
     let shown_items = if show_top10 {
@@ -7039,8 +7160,8 @@ mod tests {
             auto_login_pending: false,
             status_text: String::new(),
             error_text: None,
-            is_loading: false,
-            pending_catalogs: 0,
+            manifest_loading: false,
+            catalog_queue: LoadQueue::new(MAX_OPEN_CATALOGS),
             available_update: None,
             update_in_progress: false,
             update_status: None,
@@ -8288,12 +8409,14 @@ mod tests {
             "expected error banner even when video_texture is Some"
         );
 
-        // L5: Logout bumps generation and resets is_loading / pending_catalogs.
+        // L5: Logout bumps generation and clears the catalog queue and manifest loading.
         app.view = View::Browse;
         app.profile_picked = true;
         app.show_profile_menu = true;
-        app.is_loading = true;
-        app.pending_catalogs = 4;
+        app.manifest_loading = true;
+        app.catalog_queue.clear();
+        app.catalog_queue.request("open".to_string());
+        app.catalog_queue.next();
         let gen_before = app.generation;
         let out_menu = run_settled_frame(&ctx, Vec2::new(1000.0, 700.0), |ctx| {
             app.render_top_bar(ctx);
@@ -8331,8 +8454,8 @@ mod tests {
             |ctx| app.render_top_bar(ctx),
         );
         assert!(app.generation > gen_before);
-        assert!(!app.is_loading);
-        assert_eq!(app.pending_catalogs, 0);
+        assert!(!app.is_loading());
+        assert_eq!(app.catalog_queue.open_count(), 0);
         assert_eq!(app.view, View::Login);
     }
 
@@ -10148,8 +10271,14 @@ mod tests {
         let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
         app.client = None;
         app.active_profile_id = Some("p1".into());
-        app.is_loading = true;
-        app.pending_catalogs = 3;
+        app.manifest_loading = false;
+        app.catalog_queue = LoadQueue::new(MAX_OPEN_CATALOGS);
+        for id in ["movies", "new", "series"] {
+            app.catalog_queue.request(id.to_string());
+        }
+        for _ in 0..3 {
+            app.catalog_queue.next();
+        }
         app.manifest = Some(Manifest {
             id: "m".into(),
             name: "AIO".into(),
@@ -10637,6 +10766,680 @@ mod tests {
             err.rect.right() <= 700.0,
             "error overflows window: right={}",
             err.rect.right()
+        );
+    }
+
+    fn mock_server_test_app(server: &MockAioStreamsServer) -> StreamFastApp {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        let cfg = server.default_config();
+        app.base_url = cfg.base_url;
+        app.uuid = cfg.uuid;
+        app.password = cfg.password;
+        app.active_profile_id = cfg.active_profile_id;
+        app.profile_picked = true;
+        app
+    }
+
+    fn closed_port_config() -> AioConfig {
+        AioConfig {
+            base_url: "http://127.0.0.1:9".into(),
+            uuid: "u".into(),
+            password: "p".into(),
+            active_profile_id: Some("p1".into()),
+            default_audio_lang: None,
+            default_sub_lang: None,
+            auto_play_first_stream: false,
+            top10_mode: None,
+            top10_catalog_ids: Vec::new(),
+            tmdb_api_key: None,
+            default_volume: None,
+            poster_labels_enabled: None,
+        }
+    }
+
+    fn browse_frame_with_events(
+        app: &mut StreamFastApp,
+        ctx: &egui::Context,
+        size: Vec2,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        run_frame(ctx, size, events, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.render_browse(ui, ctx);
+            });
+        })
+    }
+
+    fn settle_browse(
+        app: &mut StreamFastApp,
+        ctx: &egui::Context,
+        timeout: Duration,
+    ) -> Option<egui::FullOutput> {
+        let deadline = Instant::now() + timeout;
+        let size = Vec2::new(1000.0, 700.0);
+        loop {
+            app.process_messages(ctx);
+            let _ = browse_frame_with_events(app, ctx, size, vec![]);
+            app.process_messages(ctx);
+            if !app.is_loading() && app.manifest.is_some() {
+                let out = browse_frame_with_events(app, ctx, size, vec![]);
+                app.process_messages(ctx);
+                if !app.is_loading() {
+                    return Some(out);
+                }
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn visible_texts_with_pos(output: &egui::FullOutput) -> Vec<(String, Pos2)> {
+        fn walk(
+            shape: &egui::epaint::Shape,
+            clip: Rect,
+            out: &mut Vec<(String, Pos2)>,
+        ) {
+            match shape {
+                egui::epaint::Shape::Text(t) => {
+                    let rect = Rect::from_min_size(t.pos, t.galley.size());
+                    if rect_inside_clip(rect, clip) {
+                        out.push((t.galley.job.text.clone(), t.pos));
+                    }
+                }
+                egui::epaint::Shape::Vec(v) => {
+                    for inner in v {
+                        walk(inner, clip, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for cs in &output.shapes {
+            walk(&cs.shape, cs.clip_rect, &mut out);
+        }
+        out
+    }
+
+    fn record_visible_catalogs(
+        out: &egui::FullOutput,
+        manifest: &[crate::types::CatalogRef],
+        app: &StreamFastApp,
+        seen_ids: &mut Vec<String>,
+        seen_errors: &mut HashSet<String>,
+    ) {
+        let mut visible = visible_texts_with_pos(out);
+        visible.sort_by(|a, b| {
+            a.1.y.partial_cmp(&b.1.y).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        for (text, _) in &visible {
+            if text.starts_with("Impossibile") {
+                seen_errors.insert(text.clone());
+            }
+        }
+        for (text, _) in visible {
+            if let Some(cat) = manifest.iter().find(|c| c.name == text) {
+                if !seen_ids.contains(&cat.id) {
+                    assert!(
+                        app.catalog_rows.contains_key(&cat.id),
+                        "title {:?} painted on a placeholder row",
+                        cat.name
+                    );
+                    seen_ids.push(cat.id.clone());
+                }
+            }
+        }
+    }
+
+    fn make_home_app(
+        catalogs: Vec<(&str, &str)>,
+        rows: Vec<(&str, Vec<CatalogItem>)>,
+    ) -> StreamFastApp {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        app.active_profile_id = Some("p1".into());
+        app.manifest_loading = false;
+        app.manifest = Some(Manifest {
+            id: "m".into(),
+            name: "AIO".into(),
+            version: "1.0".into(),
+            description: None,
+            logo: None,
+            types: vec!["movie".into()],
+            catalogs: catalogs
+                .into_iter()
+                .map(|(id, name)| crate::types::CatalogRef {
+                    media_type: "movie".into(),
+                    id: id.into(),
+                    name: name.into(),
+                })
+                .collect(),
+            search_catalogs: Vec::new(),
+        });
+        for (id, items) in rows {
+            app.catalog_rows.insert(id.into(), items);
+        }
+        app
+    }
+
+    fn home_text_top(app: &mut StreamFastApp, ctx: &egui::Context, wanted: &str) -> f32 {
+        let painted = browse_painted_texts(app, ctx, Vec2::new(1000.0, 2000.0));
+        painted
+            .iter()
+            .find(|t| t.text == wanted)
+            .unwrap_or_else(|| {
+                panic!(
+                    "text {wanted:?} not painted: {:?}",
+                    painted.iter().map(|t| t.text.clone()).collect::<Vec<_>>()
+                )
+            })
+            .rect
+            .top()
+    }
+
+    fn make_36_catalogs_app(client: Option<Arc<AioStreamsClient>>) -> StreamFastApp {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        app.active_profile_id = Some("p1".into());
+        app.profile_picked = true;
+        app.manifest_loading = false;
+        app.catalog_queue = LoadQueue::new(MAX_OPEN_CATALOGS);
+        app.manifest = Some(Manifest {
+            id: "m".into(),
+            name: "AIO".into(),
+            version: "1.0".into(),
+            description: None,
+            logo: None,
+            types: vec!["movie".into()],
+            catalogs: (0..36)
+                .map(|i| crate::types::CatalogRef {
+                    media_type: "movie".into(),
+                    id: format!("c{i}"),
+                    name: format!("Catalogo {i}"),
+                })
+                .collect(),
+            search_catalogs: Vec::new(),
+        });
+        app.client = client;
+        app
+    }
+
+    #[test]
+    fn test_home_scrolling_loads_every_catalog_and_only_the_failing_error() {
+        let server = MockAioStreamsServer::start().expect("mock server");
+        server.set_failing_catalog(true);
+        let mut app = mock_server_test_app(&server);
+        let ctx = egui::Context::default();
+        app.connect(&ctx);
+        assert!(pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
+            a.manifest.is_some()
+        }));
+        let catalogs = app.manifest.as_ref().unwrap().catalogs.clone();
+        assert_eq!(catalogs.len(), 37);
+        let failing_id = crate::mock_server::FAILING_CATALOG_ID.to_string();
+        let expected_ids: Vec<String> = catalogs
+            .iter()
+            .filter(|c| c.id != failing_id)
+            .map(|c| c.id.clone())
+            .collect();
+        assert_eq!(expected_ids.len(), 36);
+        let size = Vec2::new(1000.0, 700.0);
+        let _ = browse_frame_with_events(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::PointerMoved(Pos2::new(500.0, 350.0))],
+        );
+        let mut seen_ids: Vec<String> = Vec::new();
+        let mut seen_errors: HashSet<String> = HashSet::new();
+        let out = settle_browse(&mut app, &ctx, Duration::from_secs(10))
+            .expect("initial settle");
+        record_visible_catalogs(&out, &catalogs, &app, &mut seen_ids, &mut seen_errors);
+        let deadline = Instant::now() + Duration::from_secs(45);
+        let mut steps = 0;
+        while seen_ids.len() < expected_ids.len() {
+            assert!(
+                Instant::now() < deadline && steps < 300,
+                "did not reach the bottom: seen {} of {}, errors {:?}",
+                seen_ids.len(),
+                expected_ids.len(),
+                seen_errors
+            );
+            let _ = browse_frame_with_events(
+                &mut app,
+                &ctx,
+                size,
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, -300.0),
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            let out = settle_browse(&mut app, &ctx, Duration::from_secs(10))
+                .expect("settle after scroll step");
+            record_visible_catalogs(&out, &catalogs, &app, &mut seen_ids, &mut seen_errors);
+            steps += 1;
+        }
+        assert_eq!(seen_ids, expected_ids, "catalogs not met in server order");
+        for c in &catalogs {
+            if c.id == failing_id {
+                assert!(!app.catalog_rows.contains_key(&c.id));
+                assert!(app.catalog_errors.contains_key(&c.id));
+            } else {
+                assert!(
+                    app.catalog_rows.contains_key(&c.id),
+                    "catalog {} did not arrive",
+                    c.name
+                );
+                assert!(!app.catalog_errors.contains_key(&c.id));
+            }
+        }
+        assert_eq!(app.catalog_rows.len(), 36);
+        assert_eq!(app.catalog_errors.len(), 1);
+        assert_eq!(seen_errors.len(), 1, "unexpected errors: {:?}", seen_errors);
+        let only_error = seen_errors.iter().next().unwrap();
+        assert!(
+            only_error.starts_with(
+                "Impossibile caricare il catalogo \"Catalogo che non risponde\"."
+            ),
+            "wrong error text: {only_error:?}"
+        );
+        let max_open = server.max_open_catalog_requests();
+        assert!(max_open <= 4, "more than 4 open: {max_open}");
+        assert!(max_open > 1, "requests never overlapped: {max_open}");
+    }
+
+    #[test]
+    fn test_home_without_scrolling_asks_only_the_first_four() {
+        let server = MockAioStreamsServer::start().expect("mock server");
+        let mut app = mock_server_test_app(&server);
+        let ctx = egui::Context::default();
+        app.connect(&ctx);
+        assert!(settle_browse(&mut app, &ctx, Duration::from_secs(10)).is_some());
+        let catalogs = app.manifest.as_ref().unwrap().catalogs.clone();
+        assert_eq!(catalogs.len(), 36);
+        for cat in catalogs.iter().take(FIRST_CATALOGS) {
+            assert!(
+                app.catalog_rows.contains_key(&cat.id),
+                "first catalog {} did not arrive",
+                cat.name
+            );
+        }
+        let last_id = catalogs.last().unwrap().id.clone();
+        assert!(!app.catalog_rows.contains_key(&last_id));
+        assert!(!app.catalog_errors.contains_key(&last_id));
+        assert_eq!(app.catalog_queue.open_count(), 0);
+        assert!(!app.catalog_queue.is_busy());
+        assert!(!app.is_loading());
+        let arrived = app.catalog_rows.len();
+        assert!(
+            arrived * 2 < catalogs.len(),
+            "too many catalogs arrived without scrolling: {arrived}"
+        );
+    }
+
+    #[test]
+    fn test_manifest_arrival_opens_exactly_the_first_four_catalogs() {
+        let server = MockAioStreamsServer::start().expect("mock server");
+        let mut app = mock_server_test_app(&server);
+        let ctx = egui::Context::default();
+        app.connect(&ctx);
+        assert!(pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
+            a.manifest.is_some()
+        }));
+        assert_eq!(app.catalog_queue.open_count(), 4);
+        assert!(app.catalog_rows.is_empty());
+    }
+
+    #[test]
+    fn test_fast_jump_to_the_bottom_ask_the_last_catalogs_not_the_middle() {
+        let server = MockAioStreamsServer::start().expect("mock server");
+        let mut app = mock_server_test_app(&server);
+        let ctx = egui::Context::default();
+        app.connect(&ctx);
+        assert!(pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
+            a.manifest.is_some()
+        }));
+        assert_eq!(app.catalog_queue.open_count(), 4);
+        let catalogs = app.manifest.as_ref().unwrap().catalogs.clone();
+        assert_eq!(catalogs.len(), 36);
+        let size = Vec2::new(1000.0, 700.0);
+        let _ = browse_frame_with_events(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::PointerMoved(Pos2::new(500.0, 350.0))],
+        );
+        let _ = browse_frame_with_events(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -100000.0),
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(settle_browse(&mut app, &ctx, Duration::from_secs(10)).is_some());
+        let last_id = catalogs.last().unwrap().id.clone();
+        assert!(
+            app.catalog_rows.contains_key(&last_id),
+            "last catalog did not arrive"
+        );
+        let middle_missing = catalogs[10..25].iter().any(|c| {
+            !app.catalog_rows.contains_key(&c.id)
+                && !app.catalog_errors.contains_key(&c.id)
+        });
+        assert!(middle_missing, "middle catalogs should not have arrived");
+    }
+
+    #[test]
+    fn test_placeholder_row_has_the_same_height_as_an_arrived_row() {
+        for top10 in [false, true] {
+            let ctx = egui::Context::default();
+            let item_a = make_resume_card_item("a1", "movie", "Titolo A");
+            let item_b = make_resume_card_item("b1", "movie", "Titolo B");
+            let mut placeholder = make_home_app(
+                vec![("a", "Primo Catalogo"), ("b", "Secondo Catalogo")],
+                vec![("b", vec![item_b.clone()])],
+            );
+            let mut arrived = make_home_app(
+                vec![("a", "Primo Catalogo"), ("b", "Secondo Catalogo")],
+                vec![("a", vec![item_a]), ("b", vec![item_b])],
+            );
+            if top10 {
+                for app in [&mut placeholder, &mut arrived] {
+                    app.top10_mode = "manual".into();
+                    app.top10_catalog_ids = vec!["a".into()];
+                }
+            }
+            let y_placeholder =
+                home_text_top(&mut placeholder, &ctx, "Secondo Catalogo");
+            let y_arrived = home_text_top(&mut arrived, &ctx, "Secondo Catalogo");
+            assert!(
+                (y_placeholder - y_arrived).abs() <= 0.5,
+                "top10={top10}: placeholder y {y_placeholder}, arrived y {y_arrived}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_old_gen_catalog_answer_changes_nothing() {
+        let mut app = make_catalogs_app();
+        let ctx = egui::Context::default();
+        let old_gen = app.generation.wrapping_sub(1);
+        app.tx
+            .send(WorkerMsg::CatalogLoaded {
+                gen: old_gen,
+                catalog_id: "movies".into(),
+                res: Ok(vec![make_resume_card_item("m1", "movie", "Film Uno")]),
+            })
+            .unwrap();
+        app.tx
+            .send(WorkerMsg::CatalogLoaded {
+                gen: old_gen,
+                catalog_id: "new".into(),
+                res: Err("vecchio errore".into()),
+            })
+            .unwrap();
+        app.process_messages(&ctx);
+        assert!(app.catalog_rows.is_empty());
+        assert!(app.catalog_errors.is_empty());
+        assert_eq!(app.catalog_queue.open_count(), 3);
+        assert!(app.is_loading());
+    }
+
+    #[test]
+    fn test_catalog_error_disappears_when_the_catalog_arrives() {
+        let mut app = make_catalogs_app();
+        let ctx = egui::Context::default();
+        send_catalog(
+            &mut app,
+            &ctx,
+            "movies",
+            Err("Il server non risponde.".into()),
+        );
+        send_catalog(&mut app, &ctx, "new", Err("Altro motivo.".into()));
+        send_catalog(&mut app, &ctx, "series", Err("Altro motivo.".into()));
+        let texts = browse_texts(&mut app, &ctx);
+        assert!(
+            texts.iter().any(|t| {
+                t == "Impossibile caricare il catalogo \"Film popolari\". Il server non risponde."
+            }),
+            "movie error missing: {texts:?}"
+        );
+        send_catalog(
+            &mut app,
+            &ctx,
+            "movies",
+            Ok(vec![make_resume_card_item("m1", "movie", "Film Uno")]),
+        );
+        let texts = browse_texts(&mut app, &ctx);
+        assert!(
+            !texts.iter().any(|t| {
+                t == "Impossibile caricare il catalogo \"Film popolari\". Il server non risponde."
+            }),
+            "movie error did not disappear: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "Film popolari"),
+            "row title missing: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "Film Uno"),
+            "row item missing: {texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "Impossibile caricare il catalogo \"Film nuovi\". Altro motivo."),
+            "other error missing: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn test_common_error_tries_the_next_four_and_none_without_a_client() {
+        let ctx = egui::Context::default();
+        let reason = "Motivo uguale.";
+        for time_six in [false, true] {
+            let mut app = if time_six {
+                make_36_catalogs_app(Some(Arc::new(AioStreamsClient::new(
+                    closed_port_config(),
+                ))))
+            } else {
+                make_36_catalogs_app(None)
+            };
+            for i in 0..4 {
+                assert!(app.catalog_queue.request(format!("c{i}")));
+            }
+            if time_six {
+                app.start_catalogs(&ctx);
+            } else {
+                for _ in 0..4 {
+                    app.catalog_queue.next();
+                }
+                for i in 0..4 {
+                    send_catalog(
+                        &mut app,
+                        &ctx,
+                        &format!("c{i}"),
+                        Err(reason.into()),
+                    );
+                }
+            }
+            if time_six {
+                assert!(pump_until(&mut app, &ctx, Duration::from_secs(15), |a| {
+                    a.catalog_errors.len() == 4
+                }));
+            }
+            assert!(!app.is_loading());
+            let reasons: HashSet<String> = app.catalog_errors.values().cloned().collect();
+            assert_eq!(reasons.len(), 1, "first four errors must match: {reasons:?}");
+            let first_err = reasons.iter().next().unwrap().clone();
+            let expected_common = format!("Impossibile caricare i cataloghi. {first_err}");
+            let size = Vec2::new(1000.0, 700.0);
+            let out = browse_frame_with_events(&mut app, &ctx, size, vec![]);
+            let texts: Vec<String> = visible_texts_with_pos(&out)
+                .into_iter()
+                .map(|(t, _)| t)
+                .collect();
+            let common_count = texts
+                .iter()
+                .filter(|t| t.as_str() == expected_common)
+                .count();
+            let impossible_count = texts
+                .iter()
+                .filter(|t| t.contains("Impossibile"))
+                .count();
+            assert_eq!(common_count, 1, "texts: {texts:?}");
+            assert_eq!(impossible_count, 1, "texts: {texts:?}");
+            assert!(
+                !texts.iter().any(|t| t.starts_with("Catalogo ")),
+                "catalog title painted under common error: {texts:?}"
+            );
+            if !time_six {
+                assert_eq!(app.catalog_queue.open_count(), 0);
+                assert!(!app.catalog_queue.is_busy());
+            } else {
+                assert_eq!(app.catalog_queue.open_count(), 4);
+                let deadline = Instant::now() + Duration::from_secs(30);
+                loop {
+                    app.process_messages(&ctx);
+                    let _ = browse_frame_with_events(&mut app, &ctx, size, vec![]);
+                    app.process_messages(&ctx);
+                    if app.catalog_errors.len() == 36 && !app.is_loading() {
+                        break;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "not all failed: {} errors, loading {}",
+                        app.catalog_errors.len(),
+                        app.is_loading()
+                    );
+                    thread::sleep(Duration::from_millis(10));
+                }
+                let out = browse_frame_with_events(&mut app, &ctx, size, vec![]);
+                let texts: Vec<String> = visible_texts_with_pos(&out)
+                    .into_iter()
+                    .map(|(t, _)| t)
+                    .collect();
+                assert_eq!(
+                    texts
+                        .iter()
+                        .filter(|t| t.contains("Impossibile"))
+                        .count(),
+                    1,
+                    "expected one message after all failed: {texts:?}"
+                );
+                assert!(
+                    !texts.iter().any(|t| t.starts_with("Catalogo ")),
+                    "placeholder title painted: {texts:?}"
+                );
+                assert!(!app.is_loading());
+                send_catalog(
+                    &mut app,
+                    &ctx,
+                    "c20",
+                    Ok(vec![make_resume_card_item("m20", "movie", "Titolo Ventuno")]),
+                );
+                let out = browse_frame_with_events(
+                    &mut app,
+                    &ctx,
+                    Vec2::new(1000.0, 2000.0),
+                    vec![],
+                );
+                let texts: Vec<String> = visible_texts_with_pos(&out)
+                    .into_iter()
+                    .map(|(t, _)| t)
+                    .collect();
+                assert!(
+                    texts.iter().any(|t| t == "Catalogo 20"),
+                    "arrived row title missing: {texts:?}"
+                );
+                assert!(
+                    texts.iter().any(|t| t == "Titolo Ventuno"),
+                    "arrived row item missing: {texts:?}"
+                );
+                assert!(
+                    !texts
+                        .iter()
+                        .any(|t| t.starts_with("Impossibile caricare i cataloghi.")),
+                    "common error still shown: {texts:?}"
+                );
+                assert!(
+                    texts.iter().any(|t| {
+                        t.starts_with(
+                            "Impossibile caricare il catalogo \"Catalogo 0\".",
+                        )
+                    }),
+                    "named error missing: {texts:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_backdrop_is_asked_only_for_the_banner_title() {
+        let mut app = make_catalogs_app();
+        let ctx = egui::Context::default();
+        app.client = Some(Arc::new(AioStreamsClient::new(closed_port_config())));
+        let with_backdrop = |id: &str, media_type: &str, name: &str| {
+            let mut item = make_resume_card_item(id, media_type, name);
+            item.backdrop = Some(format!("http://127.0.0.1:9/{id}.png"));
+            item
+        };
+        send_catalog(
+            &mut app,
+            &ctx,
+            "movies",
+            Ok(vec![with_backdrop("m1", "movie", "Film Uno")]),
+        );
+        assert_eq!(app.backdrops_requested.len(), 1);
+        assert!(app.backdrops_requested.contains("m1"));
+        send_catalog(
+            &mut app,
+            &ctx,
+            "new",
+            Ok(vec![with_backdrop("m2", "movie", "Film Due")]),
+        );
+        assert_eq!(app.backdrops_requested.len(), 1);
+        assert!(app.backdrops_requested.contains("m1"));
+        send_catalog(
+            &mut app,
+            &ctx,
+            "series",
+            Ok(vec![with_backdrop("s1", "series", "Serie Uno")]),
+        );
+        assert_eq!(app.backdrops_requested.len(), 1);
+        assert!(app.backdrops_requested.contains("m1"));
+    }
+
+    #[test]
+    fn test_empty_catalog_leaves_no_gap() {
+        let ctx = egui::Context::default();
+        let item = make_resume_card_item("b1", "movie", "Titolo B");
+        let mut with_empty = make_home_app(
+            vec![("e", "Vuoto"), ("b", "Sotto")],
+            vec![("e", vec![]), ("b", vec![item.clone()])],
+        );
+        let mut without_empty = make_home_app(
+            vec![("b", "Sotto")],
+            vec![("b", vec![item])],
+        );
+        let y_with = home_text_top(&mut with_empty, &ctx, "Sotto");
+        let y_without = home_text_top(&mut without_empty, &ctx, "Sotto");
+        assert!(
+            (y_with - y_without).abs() <= 0.5,
+            "empty catalog shifted the next row: with {y_with}, without {y_without}"
         );
     }
 
