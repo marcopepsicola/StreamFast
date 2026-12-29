@@ -15,3 +15,4 @@ C0012 | Test which Home rows are asked while scrolling | test,ui,catalogs,scroll
 C0013 | Test which posters are asked, drawn and evicted while scrolling | test,ui,posters,scroll,memory,egui | 2026-12-29 | 2.1/T4 | -
 C0014 | Keep a scrolled page still when something above it changes height | test,ui,egui,scroll,catalogs | 2026-12-29 | 2.1/T5 | -
 C0015 | Test every address a search asks, and that a replaced search stops | test,ui,http,search,concurrency | 2026-12-29 | 2.1/T6 | -
+C0016 | Test that a scrolling window draws nothing past its edges | test,ui,egui,scroll,clip | 2026-12-29 | 2.1/T7 | -
