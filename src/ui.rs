@@ -16,8 +16,8 @@ use crate::config;
 use crate::mock_server::MockAioStreamsServer;
 use crate::player::{create_player, MediaPlayer};
 use crate::types::{
-    AioConfig, AudioCodec, CatalogItem, DynamicRange, Episode, ImageRgba, Manifest, PlaybackState,
-    PlayerStatus, Profile, Season, StreamVersion, VideoCodec,
+    AioConfig, AudioCodec, CatalogItem, DynamicRange, Episode, ImageRgba, LastVersion, Manifest,
+    PlaybackState, PlayerStatus, Profile, Season, StreamVersion, VideoCodec,
 };
 use crate::updater::{self, UpdateInfo};
 
@@ -258,8 +258,12 @@ pub struct StreamFastApp {
 
     selected_item_id: Option<String>,
     streams: Vec<StreamVersion>,
+    // The title (movie or episode) that `streams` belongs to or is being loaded for;
+    // always changed together with `streams`.
+    versions_item_id: Option<String>,
     streams_loading: bool,
     streams_cache: HashMap<String, Vec<StreamVersion>>,
+    last_versions: cache::LastVersions,
     streams_fetching_id: Option<String>,
     pending_auto_play_item_id: Option<String>,
     active_stream_idx: Option<usize>,
@@ -478,8 +482,14 @@ impl StreamFastApp {
             selected_episode_label: None,
             selected_item_id: None,
             streams: Vec::new(),
+            versions_item_id: None,
             streams_loading: false,
             streams_cache: HashMap::new(),
+            last_versions: if mode == AppMode::Normal {
+                cache::load_last_versions()
+            } else {
+                cache::LastVersions::new()
+            },
             streams_fetching_id: None,
             pending_auto_play_item_id: None,
             active_stream_idx: None,
@@ -698,6 +708,7 @@ impl StreamFastApp {
         self.clear_series_state();
         self.selected_item_id = None;
         self.streams.clear();
+        self.versions_item_id = None;
         self.show_detail_modal = false;
         self.show_versions_modal = false;
 
@@ -857,6 +868,7 @@ impl StreamFastApp {
         self.show_versions_modal = false;
         self.pending_auto_play_item_id = None;
         self.streams.clear();
+        self.versions_item_id = None;
         self.active_stream_idx = None;
         self.clear_series_state();
 
@@ -937,6 +949,7 @@ impl StreamFastApp {
             self.selected_episode_id = None;
             self.selected_episode_label = None;
             self.streams.clear();
+            self.versions_item_id = None;
             return;
         }
         let Some(ref client) = self.client else {
@@ -947,6 +960,7 @@ impl StreamFastApp {
         self.selected_episode_id = None;
         self.selected_episode_label = None;
         self.streams.clear();
+        self.versions_item_id = None;
 
         let gen = self.generation;
         let client = Arc::clone(client);
@@ -1096,14 +1110,17 @@ impl StreamFastApp {
         if let Some(cached) = self.streams_cache.get(item_id).cloned() {
             self.streams_loading = false;
             self.status_text = format!("{} versioni", cached.len());
+            self.pending_auto_play_item_id = None;
             if self.auto_play_first_stream {
                 if let Some(first) = cached.first().cloned() {
                     self.streams = cached;
+                    self.versions_item_id = Some(item_id.to_string());
                     self.open_and_play(&first, Some(0));
                     return;
                 }
             }
             self.streams = cached;
+            self.versions_item_id = Some(item_id.to_string());
             self.show_versions_modal = true;
             return;
         }
@@ -1112,6 +1129,7 @@ impl StreamFastApp {
             return;
         };
         self.streams.clear();
+        self.versions_item_id = None;
         self.streams_loading = true;
         if self.auto_play_first_stream {
             self.pending_auto_play_item_id = Some(item_id.to_string());
@@ -1175,11 +1193,34 @@ impl StreamFastApp {
             self.status_text = format!("Errore apertura: {e}");
             return;
         }
+        self.remember_version(stream);
         self.player.set_volume(self.volume as f64);
         self.player.set_muted(self.muted);
         if let Err(e) = self.player.play() {
             self.player_error = Some(e.clone());
             self.status_text = format!("Errore riproduzione: {e}");
+        }
+    }
+
+    fn remember_version(&mut self, stream: &StreamVersion) {
+        let Some(profile_id) = self.active_profile_id.clone() else {
+            return;
+        };
+        let Some(title_id) = self.versions_item_id.clone() else {
+            return;
+        };
+        if stream.version_id.is_none() && stream.release.is_none() {
+            return;
+        }
+        self.last_versions.entry(profile_id).or_default().insert(
+            title_id,
+            LastVersion {
+                version_id: stream.version_id.clone(),
+                release: stream.release.clone(),
+            },
+        );
+        if self.mode == AppMode::Normal {
+            cache::save_last_versions(&self.last_versions);
         }
     }
 
@@ -1450,9 +1491,12 @@ impl StreamFastApp {
                         self.streams_fetching_id = None;
                     }
                     let is_auto_play = self.pending_auto_play_item_id.as_deref() == Some(&item_id);
-                    let is_selected = self.selected_item_id.as_deref() == Some(&item_id)
-                        || self.selected_episode_id.as_deref() == Some(&item_id)
-                        || self.show_versions_modal;
+                    let is_selected = if self.show_versions_modal {
+                        self.versions_item_id.as_deref() == Some(&item_id)
+                    } else {
+                        self.selected_item_id.as_deref() == Some(&item_id)
+                            || self.selected_episode_id.as_deref() == Some(&item_id)
+                    };
                     if is_selected || is_auto_play {
                         self.streams_loading = false;
                     }
@@ -1464,14 +1508,17 @@ impl StreamFastApp {
                                 self.status_text = format!("{} versioni", streams.len());
                                 if let Some(first) = streams.first().cloned() {
                                     self.streams = streams;
+                                    self.versions_item_id = Some(item_id.clone());
                                     self.open_and_play(&first, Some(0));
                                 } else {
                                     self.streams = streams;
+                                    self.versions_item_id = Some(item_id.clone());
                                     self.show_versions_modal = true;
                                 }
                             } else if is_selected {
                                 self.status_text = format!("{} versioni", streams.len());
                                 self.streams = streams;
+                                self.versions_item_id = Some(item_id.clone());
                             }
                         }
                         Err(e) => {
@@ -1977,10 +2024,12 @@ impl StreamFastApp {
                 self.pending_catalogs = 0;
                 self.show_profile_menu = false;
                 self.profile_picked = false;
+                self.last_versions.clear();
                 if self.mode == AppMode::Normal {
                     config::clear_config();
                     cache::clear_profiles();
                     cache::clear_catalogs();
+                    cache::clear_last_versions();
                 }
                 self.view = View::Login;
             }
@@ -2351,10 +2400,12 @@ impl StreamFastApp {
                     self.pending_catalogs = 0;
                     self.show_profile_menu = false;
                     self.profile_picked = false;
+                    self.last_versions.clear();
                     if self.mode == AppMode::Normal {
                         config::clear_config();
                         cache::clear_profiles();
                         cache::clear_catalogs();
+                        cache::clear_last_versions();
                     }
                     self.view = View::Login;
                     *close = true;
@@ -6309,6 +6360,7 @@ mod tests {
         audio_tracks: Vec<TrackOption>,
         sub_tracks: Vec<TrackOption>,
         log: MockLog,
+        fail_open: bool,
     }
 
     impl MockPlayer {
@@ -6323,6 +6375,7 @@ mod tests {
                 audio_tracks: Vec::new(),
                 sub_tracks: Vec::new(),
                 log,
+                fail_open: false,
             }
         }
     }
@@ -6336,6 +6389,9 @@ mod tests {
         }
         fn open(&mut self, _url: &str) -> Result<(), String> {
             self.log.call_order.lock().unwrap().push("open");
+            if self.fail_open {
+                return Err("open failed".to_string());
+            }
             Ok(())
         }
         fn play(&mut self) -> Result<(), String> {
@@ -6469,8 +6525,10 @@ mod tests {
             selected_episode_label: None,
             selected_item_id: None,
             streams: Vec::new(),
+            versions_item_id: None,
             streams_loading: false,
             streams_cache: HashMap::new(),
+            last_versions: cache::LastVersions::new(),
             streams_fetching_id: None,
             pending_auto_play_item_id: None,
             active_stream_idx: None,
@@ -7606,5 +7664,348 @@ mod tests {
         assert!(!app.is_loading);
         assert_eq!(app.pending_catalogs, 0);
         assert_eq!(app.view, View::Login);
+    }
+
+    #[test]
+    fn test_starting_a_version_remembers_it_for_profile_and_title() {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        app.active_profile_id = Some("p1".into());
+        app.versions_item_id = Some("m1".into());
+
+        let mut v1 = sample_stream("Jellyfin", "Movie");
+        v1.version_id = Some("v1".into());
+        v1.release = Some("r1".into());
+        let mut v2 = sample_stream("Torrentio", "Movie");
+        v2.version_id = Some("v2".into());
+        v2.release = Some("r2".into());
+        app.streams = vec![v1.clone(), v2.clone()];
+
+        app.open_and_play(&v2, Some(1));
+        assert_eq!(
+            app.last_versions["p1"]["m1"],
+            LastVersion {
+                version_id: Some("v2".into()),
+                release: Some("r2".into()),
+            }
+        );
+
+        app.active_profile_id = Some("p2".into());
+        app.open_and_play(&v1, Some(0));
+
+        let mut expected = cache::LastVersions::new();
+        expected.entry("p1".into()).or_default().insert(
+            "m1".into(),
+            LastVersion {
+                version_id: Some("v2".into()),
+                release: Some("r2".into()),
+            },
+        );
+        expected.entry("p2".into()).or_default().insert(
+            "m1".into(),
+            LastVersion {
+                version_id: Some("v1".into()),
+                release: Some("r1".into()),
+            },
+        );
+        assert_eq!(app.last_versions, expected);
+    }
+
+    #[test]
+    fn test_version_without_identifiers_is_not_remembered() {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        app.active_profile_id = Some("p1".into());
+        app.versions_item_id = Some("m1".into());
+
+        let s = sample_stream("Jellyfin", "Movie");
+        assert!(s.version_id.is_none() && s.release.is_none());
+        app.open_and_play(&s, Some(0));
+        assert!(app.last_versions.is_empty());
+
+        let existing = LastVersion {
+            version_id: Some("old_v".into()),
+            release: Some("old_r".into()),
+        };
+        app.last_versions
+            .entry("p1".into())
+            .or_default()
+            .insert("m1".into(), existing.clone());
+        let s2 = sample_stream("Torrentio", "Movie");
+        app.open_and_play(&s2, Some(0));
+        assert_eq!(app.last_versions.len(), 1);
+        assert_eq!(app.last_versions["p1"].len(), 1);
+        assert_eq!(app.last_versions["p1"]["m1"], existing);
+    }
+
+    #[test]
+    fn test_failed_open_is_not_remembered() {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut mp = MockPlayer::new(log, status, nf);
+        mp.fail_open = true;
+        let mut app = make_test_app(Box::new(mp));
+        app.active_profile_id = Some("p1".into());
+        app.versions_item_id = Some("m1".into());
+        let mut s = sample_stream("Jellyfin", "Movie");
+        s.version_id = Some("v1".into());
+        s.release = Some("r1".into());
+
+        app.open_and_play(&s, Some(0));
+        assert!(app.player_error.is_some());
+        assert!(app.last_versions.is_empty());
+    }
+
+    #[test]
+    fn test_saved_last_versions_contain_no_url_or_api_key() {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        app.active_profile_id = Some("p1".into());
+        app.versions_item_id = Some("m1".into());
+        let mut s = sample_stream("Jellyfin", "Movie");
+        s.url = "https://example.com/v.mkv?api_key=SECRET".into();
+        s.version_id = Some("vid-123".into());
+        s.release = Some("rel-1".into());
+        app.open_and_play(&s, Some(0));
+
+        let dir = std::env::temp_dir().join(format!("streamfast_t3c1_save_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        cache::save_last_versions_in(&dir, &app.last_versions);
+        let text = std::fs::read_to_string(dir.join("last_versions.json"))
+            .expect("last_versions.json written");
+        assert!(text.contains("vid-123"));
+        assert!(!text.contains("http"));
+        assert!(!text.contains("api_key"));
+        assert!(!text.contains("SECRET"));
+        assert!(!text.contains("url"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_late_streams_of_another_title_do_not_replace_the_open_list() {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        app.active_profile_id = Some("p1".into());
+        app.show_versions_modal = true;
+        app.versions_item_id = Some("B".into());
+        app.streams.clear();
+        app.streams_loading = true;
+        app.selected_item_id = Some("B".into());
+
+        let mut a1 = sample_stream("Jellyfin", "Movie A");
+        a1.version_id = Some("va".into());
+        a1.release = Some("ra".into());
+        app.tx
+            .send(WorkerMsg::StreamsLoaded {
+                gen: app.generation,
+                item_id: "A".into(),
+                res: Ok(vec![a1]),
+            })
+            .unwrap();
+        let ctx = egui::Context::default();
+        app.process_messages(&ctx);
+        assert!(app.streams.is_empty());
+        assert!(app.streams_loading);
+        assert_eq!(app.versions_item_id.as_deref(), Some("B"));
+        assert!(app.streams_cache.contains_key("A"));
+
+        let mut b1 = sample_stream("Jellyfin", "Movie B");
+        b1.version_id = Some("vb".into());
+        b1.release = Some("rb".into());
+        let b2 = sample_stream("Torrentio", "Movie B");
+        app.tx
+            .send(WorkerMsg::StreamsLoaded {
+                gen: app.generation,
+                item_id: "B".into(),
+                res: Ok(vec![b1.clone(), b2]),
+            })
+            .unwrap();
+        app.process_messages(&ctx);
+        assert_eq!(app.streams.len(), 2);
+        assert!(!app.streams_loading);
+        assert_eq!(app.versions_item_id.as_deref(), Some("B"));
+
+        app.open_and_play(&b1, Some(0));
+        assert_eq!(
+            app.last_versions["p1"]["B"],
+            LastVersion {
+                version_id: Some("vb".into()),
+                release: Some("rb".into()),
+            }
+        );
+        assert!(!app.last_versions["p1"].contains_key("A"));
+    }
+
+    #[test]
+    fn test_episode_picked_after_reopening_the_list_is_remembered_for_the_episode() {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        app.active_profile_id = Some("p1".into());
+        app.selected_item_id = Some("series1".into());
+        app.selected_episode_id = Some("ep1".into());
+
+        let mut first = sample_stream("Jellyfin", "Prima versione");
+        first.version_id = Some("v1".into());
+        first.release = Some("r1".into());
+        let mut second = sample_stream("Torrentio", "Seconda versione");
+        second.version_id = Some("v2".into());
+        second.release = Some("r2".into());
+        app.streams_cache
+            .insert("ep1".into(), vec![first.clone(), second.clone()]);
+
+        let ctx = egui::Context::default();
+        app.load_streams("series", "ep1", "S01E01 · Episodio", "2024", &ctx);
+        app.open_and_play(&first, Some(0));
+
+        // What closing the versions list does.
+        app.show_versions_modal = false;
+        app.selected_episode_id = None;
+        app.selected_episode_label = None;
+
+        app.show_versions_modal = true;
+        let out = run_settled_frame(&ctx, Vec2::new(1000.0, 700.0), |ctx| {
+            app.render_versions_modal(ctx);
+        });
+        let (_, texts) = collect_output(&out);
+        let second_pos = texts
+            .iter()
+            .find(|t| t.text == "Seconda versione")
+            .expect("second version headline")
+            .rect
+            .center();
+        let _ = run_frame(
+            &ctx,
+            Vec2::new(1000.0, 700.0),
+            vec![
+                egui::Event::PointerMoved(second_pos),
+                egui::Event::PointerButton {
+                    pos: second_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            |ctx| app.render_versions_modal(ctx),
+        );
+        let _ = run_frame(
+            &ctx,
+            Vec2::new(1000.0, 700.0),
+            vec![egui::Event::PointerButton {
+                pos: second_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            |ctx| app.render_versions_modal(ctx),
+        );
+        assert_eq!(
+            app.last_versions["p1"]["ep1"],
+            LastVersion {
+                version_id: Some("v2".into()),
+                release: Some("r2".into()),
+            }
+        );
+        assert!(!app.last_versions["p1"].contains_key("series1"));
+    }
+
+    #[test]
+    fn test_cached_list_cancels_pending_auto_play_of_another_title() {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log.clone(), status, nf)));
+        app.auto_play_first_stream = false;
+        app.pending_auto_play_item_id = Some("A".into());
+
+        let b1 = sample_stream("Jellyfin", "Movie B");
+        app.streams_cache.insert("B".into(), vec![b1]);
+        let ctx = egui::Context::default();
+        app.load_streams("movie", "B", "Film B", "2024", &ctx);
+        assert_eq!(app.versions_item_id.as_deref(), Some("B"));
+        assert_eq!(app.streams.len(), 1);
+
+        let a1 = sample_stream("Torrentio", "Movie A");
+        app.tx
+            .send(WorkerMsg::StreamsLoaded {
+                gen: app.generation,
+                item_id: "A".into(),
+                res: Ok(vec![a1]),
+            })
+            .unwrap();
+        app.process_messages(&ctx);
+
+        assert!(
+            log.call_order.lock().unwrap().iter().all(|c| *c != "open"),
+            "pending auto-play of A must be cancelled by B's cached list"
+        );
+        assert_eq!(app.streams.len(), 1);
+        assert_eq!(app.versions_item_id.as_deref(), Some("B"));
+        assert!(app.pending_auto_play_item_id.is_none());
+    }
+
+    #[test]
+    fn test_logout_from_settings_clears_last_versions() {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        app.last_versions.entry("p1".into()).or_default().insert(
+            "m1".into(),
+            LastVersion {
+                version_id: Some("v1".into()),
+                release: Some("r1".into()),
+            },
+        );
+        app.show_settings_modal = true;
+        app.settings_tab = 5;
+        let ctx = egui::Context::default();
+        let out = run_settled_frame(&ctx, Vec2::new(1000.0, 700.0), |ctx| {
+            app.render_settings_modal(ctx);
+        });
+        let (_, texts) = collect_output(&out);
+        let logout_pos = texts
+            .iter()
+            .find(|t| t.text == "Disconnetti")
+            .expect("Disconnetti button in settings tab 5")
+            .rect
+            .center();
+        let _ = run_frame(
+            &ctx,
+            Vec2::new(1000.0, 700.0),
+            vec![
+                egui::Event::PointerMoved(logout_pos),
+                egui::Event::PointerButton {
+                    pos: logout_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            |ctx| app.render_settings_modal(ctx),
+        );
+        let _ = run_frame(
+            &ctx,
+            Vec2::new(1000.0, 700.0),
+            vec![egui::Event::PointerButton {
+                pos: logout_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            |ctx| app.render_settings_modal(ctx),
+        );
+        assert!(app.last_versions.is_empty());
+        assert_eq!(app.mode, AppMode::MockDemo);
     }
 }
