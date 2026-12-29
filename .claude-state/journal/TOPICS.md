@@ -1,5 +1,5 @@
 # Journal records -- rebuilt by tools/records.py index; one line per outcome
-# filed through: 2026-12-29T13:57:48.930Z
+# filed through: 2026-12-29T14:58:26.052Z
 # id | date | kind | status | topic | first sentence | entry
 R1 | 2026-12-29 | decision | in force | Coder esterno: OpenCode Go | Plan tasks' code is always written by opencode-go/deepseek, one lane, never the Claude coder; on fa… | .claude-state/journal/2026-12-29/135636-054r-claude-record.md
 R2 | 2026-12-29 | finding | in force | Coder esterno: OpenCode Go | OpenCode Go rejects PA3's setup test as shipped (Cloudflare 403 `error code: 1010` on urllib's defa… | .claude-state/journal/2026-12-29/135636-054r-claude-record.md
@@ -16,7 +16,13 @@ R12 | 2026-12-29 | open | superseded by R17 | Generazione 1 e fase 1.1 | Fix tho
 R13 | 2026-12-29 | open | superseded by R17 | Generazione 1 e fase 1.1 | "Aggiorna" in the version list re-reads the in-memory list and downloads nothing (src/ui.rs:4274, c… | .claude-state/journal/2026-12-29/142736-074r-claude-record.md
 R14 | 2026-12-29 | open | in force | Generazione 1 e fase 1.1 | `cargo` is not on the Windows PATH; developer to add %USERPROFILE%\\.cargo\\bin -> phase 1.4 (INBOX) | .claude-state/journal/2026-12-29/142736-074r-claude-record.md
 R15 | 2026-12-29 | decision | in force | Messaggi allo sviluppatore | No progress or phase-by-phase messages; report only when asked or when all work is done; at a gate… | .claude-state/journal/2026-12-29/142736-074r-claude-record.md
-R16 | 2026-12-29 | finding | in force | Generazione 1 e fase 1.1 | Phase 1.2 (remember and reuse the last version) is closed on the developer's confirmation, 77 tests… | .claude-state/journal/2026-12-29/151305-109r-claude-record.md
-R17 | 2026-12-29 | finding | in force | Generazione 1 e fase 1.1 | Phase 1.3 plan is approved and running; it includes the two future-error warnings, "Aggiorna" and t… | .claude-state/journal/2026-12-29/151305-109r-claude-record.md
-R18 | 2026-12-29 | open | in force | Generazione 1 e fase 1.1 | The developer asked why change an app that already worked; Claude offered to stop after phase 1.3 a… | .claude-state/journal/2026-12-29/151305-109r-claude-record.md
-R19 | 2026-12-29 | decision | in force | Coder esterno: OpenCode Go | Developer approved both review fixes: the learned rule `Bash(bash tools/run.sh:*)` was dropped, and… | .claude-state/journal/2026-12-29/151305-109r-claude-record.md
+R16 | 2026-12-29 | finding | superseded by R20 | Generazione 1 e fase 1.1 | Phase 1.2 (remember and reuse the last version) is closed on the developer's confirmation, 77 tests… | .claude-state/journal/2026-12-29/151305-109r-claude-record.md
+R17 | 2026-12-29 | finding | superseded by R20 | Generazione 1 e fase 1.1 | Phase 1.3 plan is approved and running; it includes the two future-error warnings, "Aggiorna" and t… | .claude-state/journal/2026-12-29/151305-109r-claude-record.md
+R18 | 2026-12-29 | open | superseded by R20 | Generazione 1 e fase 1.1 | The developer asked why change an app that already worked; Claude offered to stop after phase 1.3 a… | .claude-state/journal/2026-12-29/151305-109r-claude-record.md
+R19 | 2026-12-29 | decision | superseded by R25 | Coder esterno: OpenCode Go | Developer approved both review fixes: the learned rule `Bash(bash tools/run.sh:*)` was dropped, and… | .claude-state/journal/2026-12-29/151305-109r-claude-record.md
+R20 | 2026-12-29 | finding | in force | Generazione 1 e fase 1.1 | Phases 1.1-1.3 are closed (117 tests green after 1.3); the developer chose to go on to 1.4 and the… | .claude-state/journal/2026-12-29/161335-145r-claude-record.md
+R21 | 2026-12-29 | finding | in force | Generazione 1 e fase 1.1 | Real-instance test of the 1.2.0 build (1.4 T2): catalogs, hidden checkbox, film audio fine; he had… | .claude-state/journal/2026-12-29/161335-145r-claude-record.md
+R22 | 2026-12-29 | open | in force | Generazione 1 e fase 1.1 | Fix progress and re-login, then a real-instance retest before tag v1.2.0 -> phase 1.4 tasks added a… | .claude-state/journal/2026-12-29/161335-145r-claude-record.md
+R23 | 2026-12-29 | open | in force | Generazione 1 e fase 1.1 | How the developer closed when progress was lost (video closed to Home, or whole app with X); asked,… | .claude-state/journal/2026-12-29/161335-145r-claude-record.md
+R24 | 2026-12-29 | open | in force | Generazione 1 e fase 1.1 | The repo is public, so the final push also publishes PA working files (with the PC user name in pat… | .claude-state/journal/2026-12-29/161335-145r-claude-record.md
+R25 | 2026-12-29 | decision | in force | Coder esterno: OpenCode Go | After the 1.3 review the developer approved dropping the relearned `Bash(bash tools/run.sh:*)` rule… | .claude-state/journal/2026-12-29/161335-145r-claude-record.md
