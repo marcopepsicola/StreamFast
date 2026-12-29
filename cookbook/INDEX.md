@@ -8,3 +8,4 @@ C0005 | Test that client errors leak no address, uuid or password | test,http,er
 C0006 | Test the series sheet, its errors and retries without network | test,ui,series,errors | 2026-12-29 | 1.3/T4 | -
 C0007 | Test the browse page, its catalogs and loading errors | test,ui,catalogs,errors | 2026-12-29 | 1.3/T5 | -
 C0008 | Test a title action, its refusal and the notice over every window | test,ui,actions,errors,egui | 2026-12-29 | 1.3/T6 | -
+C0009 | Test that the watch position survives closing the video or the app | test,ui,resume,seek,libmpv | 2026-12-29 | 1.4/T5 | -
