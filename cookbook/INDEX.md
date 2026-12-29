@@ -19,3 +19,4 @@ C0016 | Test that a scrolling window draws nothing past its edges | test,ui,egui
 C0017 | Test a screen that covers the window from the click to the first video frame | test,ui,egui,libmpv,opengl | 2026-12-29 | 2.2/T1 | -
 C0018 | Know when a libmpv seek has really arrived before trusting the position | libmpv,seek,resume,test | 2026-12-30 | 2.2/T2 | -
 C0019 | Send background reports one at a time and in order, and prove it | test,http,threads,jellyfin,playback | 2026-12-30 | 2.2/T3 | -
+C0020 | Recover a watch point after a crash when the server's list lags behind | test,resume,crash,jellyfin,profiles | 2026-12-30 | 2.2/T4 | -
