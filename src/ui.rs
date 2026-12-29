@@ -1129,7 +1129,7 @@ impl StreamFastApp {
             return;
         };
         self.streams.clear();
-        self.versions_item_id = None;
+        self.versions_item_id = Some(item_id.to_string());
         self.streams_loading = true;
         if self.auto_play_first_stream {
             self.pending_auto_play_item_id = Some(item_id.to_string());
@@ -7795,11 +7795,15 @@ mod tests {
         let nf = Arc::new(Mutex::new(None));
         let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
         app.active_profile_id = Some("p1".into());
-        app.show_versions_modal = true;
-        app.versions_item_id = Some("B".into());
-        app.streams.clear();
-        app.streams_loading = true;
+        let ctx = egui::Context::default();
         app.selected_item_id = Some("B".into());
+        app.client = Some(Arc::new(AioStreamsClient::new(app.current_config())));
+        // B is marked as already being fetched, so load_streams returns before starting a thread (no network).
+        app.streams_fetching_id = Some("B".into());
+        app.load_streams("movie", "B", "Film B", "2024", &ctx);
+        assert!(app.show_versions_modal);
+        assert!(app.streams_loading);
+        assert_eq!(app.versions_item_id.as_deref(), Some("B"));
 
         let mut a1 = sample_stream("Jellyfin", "Movie A");
         a1.version_id = Some("va".into());
@@ -7811,7 +7815,6 @@ mod tests {
                 res: Ok(vec![a1]),
             })
             .unwrap();
-        let ctx = egui::Context::default();
         app.process_messages(&ctx);
         assert!(app.streams.is_empty());
         assert!(app.streams_loading);
