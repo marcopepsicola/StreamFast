@@ -96,6 +96,7 @@ libmpv e avvio su Windows:
   Fermata, un solo messaggio breve: percorso completo dell'exe, le sette prove del Context, e in fondo la riga per il Path (I1), facoltativa e in PowerShell, che aggiunge `%USERPROFILE%\.cargo\bin` al Path utente senza toccare le altre voci. Se è già presente, non chiederlo. `cargo` funziona solo nei terminali aperti dopo.
   Avvisare che il primo avvio cancella le libmpv vecchie e `streamfast-prev.old`: è normale, la 1.1.7 installata si ricrea la sua.
   Nel riassunto: una riga per prova con le parole dello sviluppatore. Una prova non fatta si scrive "non fatta", mai "ok".
+- T5 | next | pa-expert | coder: opencode-go/deepseek | title: Difetti della prova: il progresso non si salva (film ed episodio ripartono da capo) e l'app ha richiesto di nuovo l'accesso | files: src/ui.rs,src/aiostreams.rs,src/config.rs | done-when: la causa del progresso perso è trovata nel codice (anche se preesistente a 1.1.7), corretta e coperta da un test che prima falliva: chiudendo il video o l'intera app, riaprendo e cliccando da Continua a guardare si riparte dal punto salvato, film ed episodio; il riassunto dice perché è servito rifare l'accesso, con correzione se è un difetto dell'app; cargo test verde | verify: "$HOME/.cargo/bin/cargo.exe" test | reads: R0-003 | deps: — | est-ctx: — | review: no | wait-for: —
 - T3 | queued | title: Release pronta: creare il tag v1.2.0 e preparare la riga di push | coder: none | deps: T2 | verify: git show --stat v1.2.0 | reads: R1.4-001 | done-when: nessuna prova del Context è rimasta fallita, `cargo test` è verde sul commit con il tag, il tag locale `v1.2.0` esiste con numero e note coerenti, il controllo dei dati privati dà zero risultati e il riassunto contiene la riga `! git push origin main v1.2.0`
   note: due comandi e un controllo, nessun codice.
   Se dopo T2 sono state fatte correzioni, prima del tag aggiornare le note e verificare che l'ultima build provata venga dallo stesso codice (`git diff` vuoto su `src/`, `build.rs`, `Cargo.*` fra i due commit).
@@ -116,3 +117,4 @@ libmpv e avvio su Windows:
 ## Changes
 - 2026-12-29 router: T1 next -> done
 - 2026-12-29 router: T2 next -> done
+- 2026-12-29 planner: added T5 — Difetti della prova: il progresso non si salva (film ed episodio ripartono da capo) e l'app ha richiesto di nuovo l'accesso
