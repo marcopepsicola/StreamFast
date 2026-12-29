@@ -268,6 +268,9 @@ pub struct StreamFastApp {
     last_versions: cache::LastVersions,
     streams_fetching_id: Option<String>,
     pending_auto_play_item_id: Option<String>,
+    // Title clicked in "Continua a guardare" whose list is still loading;
+    // it starts on arrival only if the versions window is still open on it.
+    resume_start_item_id: Option<String>,
     active_stream_idx: Option<usize>,
 
     player: Box<dyn MediaPlayer>,
@@ -495,6 +498,7 @@ impl StreamFastApp {
             },
             streams_fetching_id: None,
             pending_auto_play_item_id: None,
+            resume_start_item_id: None,
             active_stream_idx: None,
             player: create_player(),
             video_texture: None,
@@ -1106,6 +1110,19 @@ impl StreamFastApp {
         year: &str,
         ctx: &egui::Context,
     ) {
+        self.load_streams_from(media_type, item_id, label, year, false, ctx);
+    }
+
+    fn load_streams_from(
+        &mut self,
+        media_type: &str,
+        item_id: &str,
+        label: &str,
+        year: &str,
+        from_resume: bool,
+        ctx: &egui::Context,
+    ) {
+        self.resume_start_item_id = None;
         self.versions_modal_title = label.to_string();
         self.versions_modal_year = year.to_string();
         self.versions_filter.clear();
@@ -1114,12 +1131,11 @@ impl StreamFastApp {
             self.streams_loading = false;
             self.status_text = format!("{} versioni", cached.len());
             self.pending_auto_play_item_id = None;
-            // from_resume is false until "Continua a guardare" is wired.
             if let Some(idx) = start_index(
                 &cached,
                 self.last_version_for(item_id),
                 self.auto_play_first_stream,
-                false,
+                from_resume,
             ) {
                 let chosen = cached[idx].clone();
                 self.streams = cached;
@@ -1139,7 +1155,11 @@ impl StreamFastApp {
         self.streams.clear();
         self.versions_item_id = Some(item_id.to_string());
         self.streams_loading = true;
-        if self.auto_play_first_stream {
+        if from_resume {
+            self.resume_start_item_id = Some(item_id.to_string());
+            self.pending_auto_play_item_id = None;
+            self.show_versions_modal = true;
+        } else if self.auto_play_first_stream {
             self.pending_auto_play_item_id = Some(item_id.to_string());
             self.show_versions_modal = false;
         } else {
@@ -1503,6 +1523,14 @@ impl StreamFastApp {
                     if self.streams_fetching_id.as_deref() == Some(&item_id) {
                         self.streams_fetching_id = None;
                     }
+                    let was_resume_start =
+                        self.resume_start_item_id.as_deref() == Some(&item_id);
+                    if was_resume_start {
+                        self.resume_start_item_id = None;
+                    }
+                    let is_resume_start = was_resume_start
+                        && self.show_versions_modal
+                        && self.versions_item_id.as_deref() == Some(&item_id);
                     let is_auto_play = self.pending_auto_play_item_id.as_deref() == Some(&item_id);
                     let is_selected = if self.show_versions_modal {
                         self.versions_item_id.as_deref() == Some(&item_id)
@@ -1516,7 +1544,24 @@ impl StreamFastApp {
                     match res {
                         Ok(streams) => {
                             self.streams_cache.insert(item_id.clone(), streams.clone());
-                            if is_auto_play {
+                            if is_resume_start {
+                                self.status_text = format!("{} versioni", streams.len());
+                                if let Some(idx) = start_index(
+                                    &streams,
+                                    self.last_version_for(&item_id),
+                                    self.auto_play_first_stream,
+                                    true,
+                                ) {
+                                    let chosen = streams[idx].clone();
+                                    self.streams = streams;
+                                    self.versions_item_id = Some(item_id.clone());
+                                    self.open_and_play(&chosen, Some(idx));
+                                } else {
+                                    self.streams = streams;
+                                    self.versions_item_id = Some(item_id.clone());
+                                    self.show_versions_modal = true;
+                                }
+                            } else if is_auto_play {
                                 self.pending_auto_play_item_id = None;
                                 self.status_text = format!("{} versioni", streams.len());
                                 if let Some(idx) = start_index(
@@ -2802,6 +2847,7 @@ impl StreamFastApp {
 
         let mut open_detail_id: Option<String> = None;
         let mut play_item: Option<CatalogItem> = None;
+        let mut play_from_resume = false;
 
         egui::ScrollArea::vertical()
             .id_salt(("browse_scroll", self.nav, search_active))
@@ -3021,7 +3067,7 @@ impl StreamFastApp {
                     ui.add_space(32.0);
                 }
 
-                // Continue Watching row (16:9 landscape cards, synced per profile, opens versions directly)
+                // Continue Watching row (16:9 landscape cards, synced per profile; click starts the remembered version)
                 if self.nav == NavFilter::Home && !self.resume_items.is_empty() {
                     let resume_copy = self.resume_items.clone();
                     if let Some(id) = draw_landscape_row(
@@ -3035,6 +3081,7 @@ impl StreamFastApp {
                     ) {
                         if let Some(it) = self.items_by_id.get(&id).cloned() {
                             play_item = Some(it);
+                            play_from_resume = true;
                         }
                     }
                     ui.add_space(30.0);
@@ -3142,12 +3189,20 @@ impl StreamFastApp {
             self.open_detail(id, ctx);
         }
         if let Some(item) = play_item {
-            // Direct versions modal (works for Movies AND Continue Watching items without opening Series detail!)
+            // Direct versions modal (works for Movies AND Continue Watching items without opening Series detail;
+            // Continue Watching starts the remembered version)
             let yr = item.release_info.as_deref().unwrap_or("");
             self.selected_item_id = Some(item.id.clone());
             self.selected_episode_id = None;
             self.selected_episode_label = None;
-            self.load_streams(&item.media_type, &item.id, &item.name, yr, ctx);
+            self.load_streams_from(
+                &item.media_type,
+                &item.id,
+                &item.name,
+                yr,
+                play_from_resume,
+                ctx,
+            );
         }
     }
 
@@ -4000,6 +4055,7 @@ impl StreamFastApp {
     fn render_versions_modal(&mut self, ctx: &egui::Context) {
         if !self.show_versions_modal {
             self.versions_scroll_pending = true;
+            self.resume_start_item_id = None;
             return;
         }
         let last_idx: Option<usize> = match self.versions_item_id.as_deref() {
@@ -6596,6 +6652,7 @@ mod tests {
             last_versions: cache::LastVersions::new(),
             streams_fetching_id: None,
             pending_auto_play_item_id: None,
+            resume_start_item_id: None,
             active_stream_idx: None,
             player,
             video_texture: None,
@@ -8544,5 +8601,412 @@ mod tests {
         let badges = painted_text_with_clips(&out, "Ultima versione");
         assert_eq!(badges.len(), 1, "label must be visible after the list arrives");
         assert!(rect_inside_clip(badges[0].0, badges[0].1));
+    }
+
+    fn make_resume_card_item(id: &str, media_type: &str, name: &str) -> CatalogItem {
+        CatalogItem {
+            id: id.into(),
+            media_type: media_type.into(),
+            name: name.into(),
+            poster: None,
+            backdrop: None,
+            poster_shape: None,
+            description: Some("Descrizione".into()),
+            release_info: Some("2024".into()),
+            imdb_rating: None,
+            progress_percent: None,
+            genres: Vec::new(),
+            cast: Vec::new(),
+            poster_rgba: None,
+        }
+    }
+
+    fn make_resume_card_app(auto_play: bool) -> (StreamFastApp, MockLog) {
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log.clone(), status, nf)));
+        app.active_profile_id = Some("p1".into());
+        app.nav = NavFilter::Home;
+        app.view = View::Browse;
+        app.auto_play_first_stream = auto_play;
+        let hero = make_resume_card_item("m1", "movie", "Film Hero");
+        let resume = make_resume_card_item("m2", "movie", "Film Ripresa");
+        app.items_by_id.insert("m1".into(), hero.clone());
+        app.items_by_id.insert("m2".into(), resume.clone());
+        app.catalog_rows.insert("movies".into(), vec![hero]);
+        app.resume_items.push(resume);
+        app.manifest = Some(Manifest {
+            id: "m".into(),
+            name: "AIO".into(),
+            version: "1.0".into(),
+            description: None,
+            logo: None,
+            types: vec!["movie".into()],
+            catalogs: vec![crate::types::CatalogRef {
+                media_type: "movie".into(),
+                id: "movies".into(),
+                name: "Film".into(),
+            }],
+        });
+        (app, log)
+    }
+
+    fn click_text(
+        ctx: &egui::Context,
+        size: Vec2,
+        wanted: &str,
+        mut frame: impl FnMut(&egui::Context),
+    ) {
+        let out = run_settled_frame(ctx, size, &mut frame);
+        let (_, texts) = collect_output(&out);
+        let pos = texts
+            .iter()
+            .find(|t| t.text == wanted)
+            .unwrap_or_else(|| panic!("text {wanted:?} not painted"))
+            .rect
+            .center();
+        let _ = run_frame(ctx, size, vec![egui::Event::PointerMoved(pos)], &mut frame);
+        let _ = run_frame(
+            ctx,
+            size,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut frame,
+        );
+        let _ = run_frame(
+            ctx,
+            size,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut frame,
+        );
+    }
+
+    fn click_browse_text(
+        app: &mut StreamFastApp,
+        ctx: &egui::Context,
+        size: Vec2,
+        wanted: &str,
+    ) {
+        click_text(ctx, size, wanted, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.render_browse(ui, ctx);
+            });
+        });
+    }
+
+    fn deliver_streams(
+        app: &mut StreamFastApp,
+        ctx: &egui::Context,
+        item_id: &str,
+        res: Result<Vec<StreamVersion>, String>,
+    ) {
+        app.tx
+            .send(WorkerMsg::StreamsLoaded {
+                gen: app.generation,
+                item_id: item_id.to_string(),
+                res,
+            })
+            .unwrap();
+        app.process_messages(ctx);
+    }
+
+    fn mock_player_opened(log: &MockLog) -> bool {
+        log.call_order.lock().unwrap().iter().any(|c| *c == "open")
+    }
+
+    fn open_resume_card(
+        path: ListArrivalPath,
+        auto_play: bool,
+        last: Option<LastVersion>,
+    ) -> (StreamFastApp, MockLog, egui::Context) {
+        let (mut app, log) = make_resume_card_app(auto_play);
+        if let Some(last) = last {
+            app.last_versions
+                .entry("p1".into())
+                .or_default()
+                .insert("m2".into(), last);
+        }
+        match path {
+            ListArrivalPath::Cache => {
+                app.streams_cache.insert("m2".into(), make_versions(3));
+            }
+            ListArrivalPath::Arrival => {
+                app.client = Some(Arc::new(AioStreamsClient::new(app.current_config())));
+                app.streams_fetching_id = Some("m2".into());
+            }
+        }
+        let ctx = egui::Context::default();
+        click_browse_text(&mut app, &ctx, Vec2::new(1000.0, 1400.0), "Film Ripresa");
+        (app, log, ctx)
+    }
+
+    fn assert_resume_card_start_rules(path: ListArrivalPath) {
+        let remembered = LastVersion {
+            version_id: Some("v2".into()),
+            release: Some("r2".into()),
+        };
+        let gone = LastVersion {
+            version_id: Some("missing".into()),
+            release: Some("missing".into()),
+        };
+
+        // Remembered and present: the remembered version starts with auto-play off and on.
+        for auto_play in [false, true] {
+            let (mut app, log, ctx) = open_resume_card(path, auto_play, Some(remembered.clone()));
+            if matches!(path, ListArrivalPath::Arrival) {
+                assert!(app.show_versions_modal);
+                assert!(app.streams_loading);
+                deliver_streams(&mut app, &ctx, "m2", Ok(make_versions(3)));
+            }
+            assert_eq!(app.active_stream_idx, Some(1), "auto_play={auto_play}");
+            assert_eq!(app.streams[1].version_id.as_deref(), Some("v2"));
+            assert!(!app.show_versions_modal);
+            assert!(mock_player_opened(&log), "auto_play={auto_play}");
+        }
+
+        // Remembered but gone from the list: nothing starts, window opens on the list.
+        for auto_play in [false, true] {
+            let (mut app, log, ctx) = open_resume_card(path, auto_play, Some(gone.clone()));
+            if matches!(path, ListArrivalPath::Arrival) {
+                assert!(app.show_versions_modal);
+                assert!(app.streams_loading);
+                deliver_streams(&mut app, &ctx, "m2", Ok(make_versions(3)));
+            }
+            assert!(app.active_stream_idx.is_none(), "auto_play={auto_play}");
+            assert!(!mock_player_opened(&log), "auto_play={auto_play}");
+            assert!(app.show_versions_modal);
+            assert_eq!(app.versions_item_id.as_deref(), Some("m2"));
+            assert_eq!(app.streams.len(), 3);
+            assert!(!app.streams_loading);
+        }
+
+        // Never chosen, auto-play off: nothing starts, window opens on the list.
+        let (mut app, log, ctx) = open_resume_card(path, false, None);
+        if matches!(path, ListArrivalPath::Arrival) {
+            assert!(app.show_versions_modal);
+            assert!(app.streams_loading);
+            deliver_streams(&mut app, &ctx, "m2", Ok(make_versions(3)));
+        }
+        assert!(app.active_stream_idx.is_none());
+        assert!(!mock_player_opened(&log));
+        assert!(app.show_versions_modal);
+        assert_eq!(app.streams.len(), 3);
+        assert!(!app.streams_loading);
+
+        // Never chosen, auto-play on: the first version starts.
+        let (mut app, log, ctx) = open_resume_card(path, true, None);
+        if matches!(path, ListArrivalPath::Arrival) {
+            assert!(app.show_versions_modal);
+            assert!(app.streams_loading);
+            deliver_streams(&mut app, &ctx, "m2", Ok(make_versions(3)));
+        }
+        assert_eq!(app.active_stream_idx, Some(0));
+        assert_eq!(app.streams[0].version_id.as_deref(), Some("v1"));
+        assert!(!app.show_versions_modal);
+        assert!(mock_player_opened(&log));
+    }
+
+    #[test]
+    fn test_resume_card_from_cached_list_follows_start_rules() {
+        assert_resume_card_start_rules(ListArrivalPath::Cache);
+    }
+
+    #[test]
+    fn test_resume_card_while_list_loads_follows_start_rules() {
+        assert_resume_card_start_rules(ListArrivalPath::Arrival);
+    }
+
+    #[test]
+    fn test_hero_play_ignores_remembered_version_in_both_list_paths() {
+        let remembered_hero = LastVersion {
+            version_id: Some("v2".into()),
+            release: Some("r2".into()),
+        };
+        for path in [ListArrivalPath::Cache, ListArrivalPath::Arrival] {
+            let (mut app, log) = make_resume_card_app(false);
+            app.last_versions
+                .entry("p1".into())
+                .or_default()
+                .insert("m1".into(), remembered_hero.clone());
+            match path {
+                ListArrivalPath::Cache => {
+                    app.streams_cache.insert("m1".into(), make_versions(3));
+                }
+                ListArrivalPath::Arrival => {
+                    app.client = Some(Arc::new(AioStreamsClient::new(app.current_config())));
+                    app.streams_fetching_id = Some("m1".into());
+                }
+            }
+            let ctx = egui::Context::default();
+            click_browse_text(&mut app, &ctx, Vec2::new(1000.0, 1400.0), "Riproduci");
+            if matches!(path, ListArrivalPath::Arrival) {
+                assert!(app.show_versions_modal);
+                assert!(app.streams_loading);
+                deliver_streams(&mut app, &ctx, "m1", Ok(make_versions(3)));
+            }
+            assert!(app.active_stream_idx.is_none());
+            assert!(!mock_player_opened(&log));
+            assert!(app.show_versions_modal);
+            assert_eq!(app.versions_item_id.as_deref(), Some("m1"));
+            assert_eq!(app.streams.len(), 3);
+            assert!(!app.streams_loading);
+        }
+    }
+
+    #[test]
+    fn test_closed_versions_window_cancels_resume_start_when_list_arrives() {
+        let size = Vec2::new(1000.0, 1400.0);
+        let remembered = LastVersion {
+            version_id: Some("v2".into()),
+            release: Some("r2".into()),
+        };
+        for auto_play in [false, true] {
+            let (mut app, log, ctx) =
+                open_resume_card(ListArrivalPath::Arrival, auto_play, Some(remembered.clone()));
+            assert!(app.show_versions_modal);
+            assert!(app.streams_loading);
+            assert_eq!(app.resume_start_item_id.as_deref(), Some("m2"));
+
+            let _ = run_frame(
+                &ctx,
+                size,
+                vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                |ctx| app.render_versions_modal(ctx),
+            );
+            assert!(!app.show_versions_modal);
+            let _ = run_frame(&ctx, size, vec![], |ctx| app.render_versions_modal(ctx));
+            assert!(app.resume_start_item_id.is_none());
+
+            deliver_streams(&mut app, &ctx, "m2", Ok(make_versions(3)));
+            assert!(app.active_stream_idx.is_none(), "auto_play={auto_play}");
+            assert!(!mock_player_opened(&log), "auto_play={auto_play}");
+            assert!(!app.show_versions_modal);
+            assert_eq!(app.streams_cache.get("m2").map(|v| v.len()), Some(3));
+        }
+    }
+
+    #[test]
+    fn test_late_resume_list_keeps_window_on_another_title() {
+        let remembered = LastVersion {
+            version_id: Some("v2".into()),
+            release: Some("r2".into()),
+        };
+        let (mut app, log, ctx) =
+            open_resume_card(ListArrivalPath::Arrival, false, Some(remembered));
+        assert!(app.show_versions_modal);
+        assert!(app.streams_loading);
+        app.streams_cache.insert("m1".into(), make_versions(3));
+        app.load_streams("movie", "m1", "Film Hero", "2024", &ctx);
+        assert_eq!(app.versions_item_id.as_deref(), Some("m1"));
+        assert!(app.show_versions_modal);
+
+        deliver_streams(&mut app, &ctx, "m2", Ok(make_versions(3)));
+        assert!(app.active_stream_idx.is_none());
+        assert!(!mock_player_opened(&log));
+        assert_eq!(app.versions_item_id.as_deref(), Some("m1"));
+        assert!(app.show_versions_modal);
+        assert_eq!(app.streams_cache.get("m2").map(|v| v.len()), Some(3));
+    }
+
+    #[test]
+    fn test_resume_list_error_clears_pending_start_and_keeps_window_open() {
+        let (mut app, log, ctx) = open_resume_card(ListArrivalPath::Arrival, false, None);
+        assert!(app.show_versions_modal);
+        assert!(app.streams_loading);
+        assert_eq!(app.resume_start_item_id.as_deref(), Some("m2"));
+
+        deliver_streams(&mut app, &ctx, "m2", Err("boom".into()));
+        assert!(app.active_stream_idx.is_none());
+        assert!(!mock_player_opened(&log));
+        assert!(app.resume_start_item_id.is_none());
+        assert!(app.show_versions_modal);
+        assert!(!app.streams_loading);
+    }
+
+    #[test]
+    fn test_series_episode_resume_card_starts_remembered_version() {
+        let (mut app, log) = make_resume_card_app(false);
+        let episode = make_resume_card_item("ep1", "series", "Pilota");
+        app.items_by_id.insert("ep1".into(), episode.clone());
+        app.resume_items = vec![episode];
+        app.last_versions.entry("p1".into()).or_default().insert(
+            "ep1".into(),
+            LastVersion {
+                version_id: Some("v2".into()),
+                release: Some("r2".into()),
+            },
+        );
+        app.streams_cache.insert("ep1".into(), make_versions(3));
+        let ctx = egui::Context::default();
+        click_browse_text(&mut app, &ctx, Vec2::new(1000.0, 1400.0), "Pilota");
+        assert_eq!(app.active_stream_idx, Some(1));
+        assert_eq!(app.streams[1].version_id.as_deref(), Some("v2"));
+        assert!(!app.show_versions_modal);
+        assert!(mock_player_opened(&log));
+    }
+
+    #[test]
+    fn test_resume_card_reuses_last_version_saved_by_another_app() {
+        let size = Vec2::new(1000.0, 1400.0);
+        let ctx = egui::Context::default();
+        let (mut app1, _log1) = make_resume_card_app(false);
+        app1.streams_cache.insert("m2".into(), make_versions(3));
+        click_browse_text(&mut app1, &ctx, size, "Film Ripresa");
+        assert!(app1.show_versions_modal);
+        assert!(app1.active_stream_idx.is_none());
+        click_text(&ctx, size, "Versione 2", |ctx| app1.render_versions_modal(ctx));
+        assert_eq!(app1.active_stream_idx, Some(1));
+        assert_eq!(app1.streams[1].version_id.as_deref(), Some("v2"));
+        assert_eq!(
+            app1.last_versions["p1"]["m2"],
+            LastVersion {
+                version_id: Some("v2".into()),
+                release: Some("r2".into()),
+            }
+        );
+
+        let dir =
+            std::env::temp_dir().join(format!("streamfast_t5c1_resume_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        cache::save_last_versions_in(&dir, &app1.last_versions);
+
+        let (mut app2, log2) = make_resume_card_app(false);
+        app2.last_versions = cache::load_last_versions_in(&dir);
+        let versions = make_versions(3);
+        let reordered = vec![
+            versions[2].clone(),
+            versions[0].clone(),
+            versions[1].clone(),
+        ];
+        app2.streams_cache.insert("m2".into(), reordered);
+        let ctx2 = egui::Context::default();
+        click_browse_text(&mut app2, &ctx2, size, "Film Ripresa");
+        let idx1 = app1.active_stream_idx.expect("first app started v2");
+        let idx2 = app2.active_stream_idx.expect("second app starts v2");
+        assert_eq!(
+            app2.streams[idx2].version_id,
+            app1.streams[idx1].version_id
+        );
+        assert_eq!(app2.streams[idx2].version_id.as_deref(), Some("v2"));
+        assert_ne!(idx2, idx1, "versions order changed, so the index cannot match");
+        assert!(!app2.show_versions_modal);
+        assert!(mock_player_opened(&log2));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
