@@ -64,7 +64,7 @@ Nuovi, solo nel file di test (T2; nomi indicativi):
 
 ## Tasks
 
-- T1 | next | title: Prima esecuzione: lanciare tutti i test su questo PC e correggere quelli rossi | coder: opencode-go/deepseek | files: tests/, src/ (solo se un rosso lo richiede) | verify: "$HOME/.cargo/bin/cargo.exe" test --no-fail-fast | reads: R1.1-005, R0-002 | done-when: tre esecuzioni complete di fila escono con codice 0 e il riepilogo del task riporta numero di test, durata degli 8 del player e causa di ogni rosso corretto
+- T1 | done | title: Prima esecuzione: lanciare tutti i test su questo PC e correggere quelli rossi | coder: opencode-go/deepseek | files: tests/, src/ (solo se un rosso lo richiede) | verify: "$HOME/.cargo/bin/cargo.exe" test --no-fail-fast | reads: R1.1-005, R0-002 | done-when: tre esecuzioni complete di fila escono con codice 0 e il riepilogo del task riporta numero di test, durata degli 8 del player e causa di ogni rosso corretto
   note: DeepSeek serve solo se c'è un rosso da correggere; lanciare i test e leggere i risultati tocca all'expert.
   Prova che gli 8 girano davvero: un'esecuzione di `cargo test --test mpv_live_stress_test -- --nocapture` senza righe `SKIP`, oltre 5 s in tutto. Controllare che `Cargo.lock` non cambi (`git status`).
   Rosso: prima capire se è instabile (rilanciare il test da solo con `--test-threads=1`), poi un brief e un commit per causa. Mai cancellare un test, allargare una soglia o un timeout per farlo passare: se sembra l'unica via, `question` con le misure. Se la correzione cambia ciò che l'utente vede o tocca una decisione da non annullare, `question`. Più di 3 cause distinte: `question` con la proposta di dividere in altri task.
@@ -93,3 +93,4 @@ Nuovi, solo nel file di test (T2; nomi indicativi):
 - La modifica a `build.yml` si prova davvero solo al prossimo push.
 
 ## Changes
+- 2026-12-29 router: T1 next -> done
