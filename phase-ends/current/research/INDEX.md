@@ -1,2 +1,5 @@
 # Research reports -- this phase
 # id | task | title | tags | agent | date | lines
+R1.2-001 | can a media source id from AIOStreams be saved on disk today and matched tomorrow | AIOStreams media source id: identity inputs and stability | aiostreams, jellyfin, identity, media-source-id, research | retriever-web | 2026-12-29 | 46 lines
+R1.2-002 | Which stable identifiers AIOStreams' Jellyfin API gives a MediaSource (aiostreams.id, release, others) and whether item ids are stable | AIOStreams Jellyfin MediaSource id and aiostreams extra object | aiostreams, jellyfin, mediasource, stream-id, research | retriever-web | 2026-12-29 | 41 lines
+R1.2-003 | phase 1.2 plan. Remember the stream version chosen per film/episode per profile and reuse it. Plan asks for "AIOStreams data in the fake server, so tests cover the path". | Mock AIOStreams server, stream fetch path, version persistence and tests | mock-server, aiostreams, streams, versions, auto-play, continue-watching, tests, egui-headless | retriever-code | 2026-12-29 | 122 lines
