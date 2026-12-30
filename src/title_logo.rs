@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Color32, Galley, Pos2, Rect, Sense, TextureHandle, Ui, Vec2};
+use eframe::egui::{Galley, Pos2, Rect, Sense, TextureHandle, Ui, Vec2};
 
+use crate::theme::{IMAGE_TINT, TEXT_PRIMARY};
 use crate::types::ImageRgba;
 
 /// Largest drawn banner logo, in points.
@@ -173,7 +174,7 @@ pub fn show_title(
     let (rect, _) = ui.allocate_exact_size(name_size, Sense::hover());
     match look {
         TitleLook::Name => {
-            ui.painter().galley(rect.min, name, Color32::WHITE);
+            ui.painter().galley(rect.min, name, TEXT_PRIMARY);
         }
         TitleLook::Waiting(left) => {
             ui.ctx().request_repaint_after(*left);
@@ -195,7 +196,7 @@ pub fn show_title(
                 tex.id(),
                 img_rect,
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                Color32::WHITE,
+                IMAGE_TINT,
             );
             let response = ui.interact(
                 img_rect,
@@ -210,7 +211,7 @@ pub fn show_title(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui;
+    use eframe::egui::{self, Color32};
 
     fn solid(w: u32, h: u32, rgba: [u8; 4]) -> ImageRgba {
         let mut pixels = Vec::with_capacity((w * h * 4) as usize);

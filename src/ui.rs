@@ -19684,4 +19684,5 @@ mod tests {
     mod catalog_pages;
     mod speed;
     mod home_frame;
+    mod style_check;
 }

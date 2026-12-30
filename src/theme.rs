@@ -53,6 +53,8 @@ pub const RADIUS_ICON: f32 = 8.0; // was 10.0
 pub const RADIUS_CONTROL: f32 = 4.0;
 /// Corner radius of the window frame panel.
 pub const RADIUS_WINDOW: f32 = 12.0;
+/// Square corners: fills that reach the edges of the window or of the video.
+pub const SQUARE: f32 = 0.0;
 
 // Spacing and sizing
 pub const PAGE_PAD_DESKTOP: f32 = 32.0; // was 28.0
