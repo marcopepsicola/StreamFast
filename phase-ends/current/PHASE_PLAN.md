@@ -172,3 +172,4 @@ Da R2.4-001 e R2.4-002, ricontrollato nel codice il 2026-12-30. Righe di `src/ui
 - 2026-12-30 router: T1 next -> done
 - 2026-12-30 planner: added T10 — Velocità: immagini e cataloghi più rapidi, Film e Serie senza blocchi
 - 2026-12-30 router: T2 next -> done
+- 2026-12-30 router: T3: lo sviluppatore ha approvato l'anteprima della Home così com'è, con il rosso (non l'oro). Nessuna correzione chiesta: T4 si chiude senza modifiche di disegno.
