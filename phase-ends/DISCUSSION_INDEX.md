@@ -20,4 +20,7 @@
 2.1 | I17 | Rimasto da Gen 1: prova 7 (rete staccata: errori in rosso, avviso sui preferiti) mai fatta -> Gen 2 | 2026-12-29 | deferred:gen2 | phase-ends/current/phase-2.1/discussions/inbox-20261229-183632.md
 2.1 | I18 | Rimasto da Gen 1: audio in ritardo al primo avvio di un episodio, causa non indagata; solo se lo sviluppatore lo rivede  | 2026-12-29 | deferred:gen3 | phase-ends/current/phase-2.1/discussions/inbox-20261229-183632.md
 2.1 | I19 | Rimasto da Gen 1: un crash o la chiusura forzata perdono ancora il punto di visione -> Gen 2 | 2026-12-29 | deferred:gen2 | phase-ends/current/phase-2.1/discussions/inbox-20261229-183632.md
-2.2 | P2.1-1 | keep `target/trial/` until the developer has done T8's four checks | 2026-12-29 | planned:2.2/T6 | phase-ends/PhaseEnd_Phase2.1.md
+2.2 | I20 | Badge fatti da Antigravity (lo sviluppatore: "ora vanno bene"): src/badges.rs, BADGE_NOTE.md e una riga in src/lib.rs, c | 2026-12-30 | deferred:2.6 | phase-ends/current/phase-2.2/discussions/inbox-20261230-090724.md
+2.2 | I21 | Bozze Home di Antigravity in StreamFast-antigravity\design: non entusiasmano lo sviluppatore, la migliore era variant-1; | 2026-12-30 | deferred:2.4 | phase-ends/current/phase-2.2/discussions/inbox-20261230-090724.md
+2.2 | I22 | SCELTA dello sviluppatore per la Home (2026-12-30, sostituisce le note precedenti sulle bozze): design\variant-1-refined | 2026-12-30 | deferred:2.4 | phase-ends/current/phase-2.2/discussions/inbox-20261230-090724.md
+2.2 | I23 | Disegno della Home: se lo sviluppatore manda schermate di app o siti che gli piacciono, usarle come riferimento (chieder | 2026-12-30 | deferred:2.4 | phase-ends/current/phase-2.2/discussions/inbox-20261230-090724.md

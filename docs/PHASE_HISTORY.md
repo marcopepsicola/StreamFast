@@ -9,8 +9,13 @@ Built by `tools/phaseend_index.py history` from the PhaseEnds and rebuilt at eac
 - 1.3 | 2026-12-29 | Pezzi scollegati: togliere ciò che non fa nulla e mostrare gli errori nascosti | Fase 1.3 (Pezzi scollegati) chiusa su conferma dello sviluppatore.
 - 1.4 | 2026-12-29 | Prova reale: verificare l'app sull'istanza vera e preparare la versione 1.2.0 | Fase 1.4 (Prova reale), ultima della generazione 1, chiusa su conferma dello sviluppatore.
 - 2.1 | 2026-12-29 | Cataloghi completi: mostrare in Home, Film e Serie tutti i cataloghi attivi, senza Live TV | Fase 2.1 (Cataloghi completi) chiusa su conferma dello sviluppatore.
+- 2.2 | 2026-12-30 | Ripresa affidabile: far partire subito il video, salvare il punto e verificare gli aggiornamenti | Fase 2.2 (Ripresa affidabile) chiusa su richiesta dello sviluppatore prima della sua prova: "chiudi la 2.2 e inizia a fare altro, ti dico dopo io".
 
 ## This generation's recaps (2, newest first)
+
+### 2.2: Ripresa affidabile: far partire subito il video, salvare il punto e verificare gli aggiornamenti (2026-12-30)
+
+Fase 2.2 (Ripresa affidabile) chiusa su richiesta dello sviluppatore prima della sua prova: "chiudi la 2.2 e inizia a fare altro, ti dico dopo io". "Continua a guardare" parte direttamente, con schermata di avvio al posto dell'elenco delle versioni; il punto si salva sul PC ogni 5 secondi e sul server ogni 10, e si recupera dopo un crash; un aggiornamento si installa solo se il file coincide con quello pubblicato. cargo test: 312 passati, smoke test superato, solo con server finti. Exe di prova: target/trial/release/streamfast.exe (dice ancora 1.2.0). APERTO: i sette punti di prova in tasks/T6.md (3 della 2.2, 4 rimasti dalla 2.1) non sono ancora stati provati; lo sviluppatore riferirà dopo. L'aggiornamento vero si verifica con la prossima release.
 
 ### 2.1: Cataloghi completi: mostrare in Home, Film e Serie tutti i cataloghi attivi, senza Live TV (2026-12-29)
 

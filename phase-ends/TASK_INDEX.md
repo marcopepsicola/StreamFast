@@ -34,3 +34,10 @@
 2.1 | T7 | done | Due ritocchi: tenere i titoli simili nel riquadro e centrare "Filtra versioni..." | - | phase-2.1/tasks/T7.md | phase-2.1/logs/T7.md | -
 2.1 | T8 | done | Prova completa: verificare la Home con 36 cataloghi e costruire l'app da provare | - | phase-2.1/tasks/T8.md | phase-2.1/logs/T8.md | -
 2.1 | T9 | done | Pulizia della fase: spostare ciò che serve ancora fuori da .run/2.1/ | - | phase-2.1/tasks/T9.md | phase-2.1/logs/T9.md | -
+2.2 | T1 | done | Schermata di avvio: passare dal clic in Continua a guardare al video senza mostrare l'elenco | - | phase-2.2/tasks/T1.md | phase-2.2/logs/T1.md | R2.2-001,R0-004
+2.2 | T2 | done | Punto sul disco: salvare la posizione ogni 5 secondi durante la visione, separata per profilo | - | phase-2.2/tasks/T2.md | phase-2.2/logs/T2.md | R2.2-003
+2.2 | T3 | done | Punto sul server: inviare la posizione ogni 10 secondi mentre il video va | - | phase-2.2/tasks/T3.md | phase-2.2/logs/T3.md | R2.2-003,R2.2-004
+2.2 | T4 | done | Recupero alla riapertura: ripartire dal punto salvato dopo un crash o una chiusura forzata | - | phase-2.2/tasks/T4.md | phase-2.2/logs/T4.md | R2.2-003,R2.2-004
+2.2 | T5 | done | Aggiornamento verificato: installare il file scaricato solo se coincide con l'impronta di GitHub | - | phase-2.2/tasks/T5.md | phase-2.2/logs/T5.md | R2.2-002,R2.2-004
+2.2 | T6 | done | Prova completa: verificare avvio, recupero e aggiornamento e costruire l'app da provare | - | phase-2.2/tasks/T6.md | phase-2.2/logs/T6.md | -
+2.2 | T7 | done | Pulizia della fase: spostare ciò che serve ancora fuori da .run/2.2/ | - | phase-2.2/tasks/T7.md | phase-2.2/logs/T7.md | -
