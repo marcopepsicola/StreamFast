@@ -454,13 +454,17 @@ fn is_primary_poster_300(url: &str) -> bool {
     })
 }
 
-/// True for a segment `original` or `w<number>` with the number over 500.
+/// True for a segment `original`, or `w<number>` over 500 followed by the end or `_`.
 fn segment_is_large(segment: &str) -> bool {
     if segment == "original" {
         return true;
     }
-    let Some(digits) = segment.strip_prefix('w') else {
+    let Some(rest) = segment.strip_prefix('w') else {
         return false;
+    };
+    let digits = match rest.split_once('_') {
+        Some((digits, _)) => digits,
+        None => rest,
     };
     !digits.is_empty()
         && digits.bytes().all(|b| b.is_ascii_digit())
@@ -3050,6 +3054,290 @@ mod catalog_page_client_tests {
             targets[0].contains("ParentId=paged") && targets[0].ends_with("&Limit=60&StartIndex=60"),
             "target: {}",
             targets[0]
+        );
+    }
+}
+
+#[cfg(test)]
+mod poster_size_tests {
+    use super::*;
+    use crate::mock_jellyfin::{MockHost, MockJellyfinServer, MOVIE_LOGO_WIDE};
+    use crate::posters::MAX_OPEN_IMAGES;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    use std::sync::Barrier;
+    use std::thread;
+
+    const PRIMARY_300: &str =
+        "http://instance.local:8096/Items/item1/Images/Primary?maxWidth=300&quality=78";
+
+    fn redirect(segment: &str) -> String {
+        format!("https://images.example/t/p/{segment}/poster_abc.png")
+    }
+
+    #[test]
+    fn test_smaller_poster_redirect_rewrites_large_segments() {
+        for segment in [
+            "original",
+            "w1000",
+            "w1000_and_h1500_face",
+            "w600_and_h900_bestv2",
+        ] {
+            assert_eq!(
+                smaller_poster_redirect(PRIMARY_300, &redirect(segment)),
+                Some(redirect("w500")),
+                "segment {segment} should be asked at w500"
+            );
+        }
+        let with_query =
+            format!("{}?tag=abc&k=v", redirect("w1000_and_h1500_face"));
+        assert_eq!(
+            smaller_poster_redirect(PRIMARY_300, &with_query),
+            Some(format!("{}?tag=abc&k=v", redirect("w500"))),
+            "the rest of the address must stay untouched"
+        );
+    }
+
+    #[test]
+    fn test_smaller_poster_redirect_leaves_small_or_other_addresses() {
+        for segment in [
+            "w500",
+            "w342",
+            "w600x",
+            "h900",
+            "w",
+            "w500_and_h750_face",
+        ] {
+            assert_eq!(
+                smaller_poster_redirect(PRIMARY_300, &redirect(segment)),
+                None,
+                "segment {segment} must stay untouched"
+            );
+        }
+        // Not a Primary poster at maxWidth=300.
+        let backdrop_300 = PRIMARY_300.replace("/Primary?", "/Backdrop?");
+        assert_eq!(
+            smaller_poster_redirect(&backdrop_300, &redirect("w1000_and_h1500_face")),
+            None
+        );
+        let primary_400 = PRIMARY_300.replace("maxWidth=300", "maxWidth=400");
+        assert_eq!(
+            smaller_poster_redirect(&primary_400, &redirect("w1000_and_h1500_face")),
+            None
+        );
+        let primary_no_width = "http://instance.local:8096/Items/item1/Images/Primary?quality=78";
+        assert_eq!(
+            smaller_poster_redirect(primary_no_width, &redirect("w1000_and_h1500_face")),
+            None
+        );
+        // Same origin.
+        let same_origin_url =
+            "http://instance.local:8096/t/p/w1000_and_h1500_face/poster_abc.png";
+        assert_eq!(
+            smaller_poster_redirect(PRIMARY_300, same_origin_url),
+            None
+        );
+        // Other paths.
+        for other in [
+            "https://images.example/other/w1000_and_h1500_face/poster_abc.png",
+            "https://images.example/t/p/w1000_and_h1500_face/extra/poster_abc.png",
+            "https://images.example/t/p/w1000_and_h1500_face/",
+        ] {
+            assert_eq!(
+                smaller_poster_redirect(PRIMARY_300, other),
+                None,
+                "path {other} must stay untouched"
+            );
+        }
+    }
+
+    #[test]
+    fn test_poster_of_wide_logo_item_is_asked_at_w500_and_backdrop_untouched() {
+        let server = MockJellyfinServer::start().expect("mock jellyfin");
+        server.set_poster_segment("w1000_and_h1500_face");
+        let client = AioStreamsClient::new(server.default_config());
+        let poster_url = format!(
+            "{}/Items/{}/Images/Primary?maxWidth=300&quality=78",
+            server.base_url(),
+            MOVIE_LOGO_WIDE
+        );
+        let image = client.fetch_image(&poster_url).expect("poster");
+        assert!(image.width > 0 && image.height > 0);
+        let image_targets: Vec<String> = server
+            .requests()
+            .into_iter()
+            .filter(|r| r.host == MockHost::Images)
+            .map(|r| r.target)
+            .collect();
+        assert_eq!(
+            image_targets.len(),
+            1,
+            "poster requests: {image_targets:?}"
+        );
+        assert!(
+            image_targets[0].starts_with("/t/p/w500/"),
+            "poster was not asked at w500: {}",
+            image_targets[0]
+        );
+
+        server.clear_requests();
+        let backdrop_url = format!(
+            "{}/Items/{}/Images/Backdrop?maxWidth=1280&quality=80",
+            server.base_url(),
+            MOVIE_LOGO_WIDE
+        );
+        let backdrop = client.fetch_image(&backdrop_url).expect("backdrop");
+        assert!(backdrop.width > 0 && backdrop.height > 0);
+        let image_targets: Vec<String> = server
+            .requests()
+            .into_iter()
+            .filter(|r| r.host == MockHost::Images)
+            .map(|r| r.target)
+            .collect();
+        assert_eq!(
+            image_targets.len(),
+            1,
+            "backdrop requests: {image_targets:?}"
+        );
+        assert!(
+            image_targets[0].starts_with("/t/p/w960/"),
+            "backdrop segment changed: {}",
+            image_targets[0]
+        );
+    }
+
+    #[test]
+    fn test_poster_falls_back_to_original_segment_when_w500_fails() {
+        let server = MockJellyfinServer::start().expect("mock jellyfin");
+        server.set_poster_segment("w1000_and_h1500_face");
+        server.set_w500_images_404(true);
+        let client = AioStreamsClient::new(server.default_config());
+        let poster_url = format!(
+            "{}/Items/{}/Images/Primary?maxWidth=300&quality=78",
+            server.base_url(),
+            MOVIE_LOGO_WIDE
+        );
+        let image = client.fetch_image(&poster_url).expect("fallback poster");
+        assert!(image.width > 0 && image.height > 0);
+        let image_targets: Vec<String> = server
+            .requests()
+            .into_iter()
+            .filter(|r| r.host == MockHost::Images)
+            .map(|r| r.target)
+            .collect();
+        assert_eq!(
+            image_targets.len(),
+            2,
+            "fallback requests: {image_targets:?}"
+        );
+        assert!(
+            image_targets[0].starts_with("/t/p/w500/"),
+            "first request should be w500: {}",
+            image_targets[0]
+        );
+        assert!(
+            image_targets[1].starts_with("/t/p/w1000_and_h1500_face/"),
+            "fallback should ask the original: {}",
+            image_targets[1]
+        );
+        assert_eq!(
+            image_targets[1].rsplit('/').next(),
+            image_targets[0].rsplit('/').next(),
+            "fallback should ask the same file"
+        );
+    }
+
+    fn serve_keep_alive(stream: TcpStream) {
+        let _ = stream.set_nonblocking(false);
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+        let Ok(read_half) = stream.try_clone() else {
+            return;
+        };
+        let mut reader = BufReader::new(read_half);
+        let mut writer = stream;
+        loop {
+            let mut request_line = String::new();
+            match reader.read_line(&mut request_line) {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {}
+            }
+            if request_line.trim().is_empty() {
+                return;
+            }
+            loop {
+                let mut line = String::new();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) if line.trim().is_empty() => break,
+                    Ok(_) => {}
+                }
+            }
+            let response =
+                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 1\r\nConnection: keep-alive\r\n\r\nx";
+            if writer
+                .write_all(response.as_bytes())
+                .and_then(|_| writer.flush())
+                .is_err()
+            {
+                return;
+            }
+        }
+    }
+
+    #[test]
+    fn test_poster_downloads_keep_connections_within_the_limit() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind keep-alive server");
+        listener.set_nonblocking(true).expect("nonblocking listener");
+        let addr = listener.local_addr().expect("local addr");
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let accepted_worker = Arc::clone(&accepted);
+        let stop_worker = Arc::clone(&stop);
+        let server_thread = thread::spawn(move || {
+            while !stop_worker.load(std::sync::atomic::Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        accepted_worker.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                        thread::spawn(move || serve_keep_alive(stream));
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        let agent = Arc::new(new_agent());
+        let barrier = Arc::new(Barrier::new(10));
+        let url = format!("http://{addr}/image.png");
+        let mut workers = Vec::new();
+        for _ in 0..10 {
+            let agent = Arc::clone(&agent);
+            let barrier = Arc::clone(&barrier);
+            let url = url.clone();
+            workers.push(thread::spawn(move || {
+                for _ in 0..3 {
+                    barrier.wait();
+                    let resp = agent.get(&url).call().expect("GET image");
+                    assert_eq!(resp.status().as_u16(), 200);
+                    let body = resp.into_body().read_to_vec().expect("body");
+                    assert_eq!(body, b"x");
+                }
+            }));
+        }
+        for worker in workers {
+            worker.join().expect("download thread");
+        }
+        drop(agent);
+        stop.store(true, std::sync::atomic::Ordering::Release);
+        server_thread.join().expect("keep-alive server");
+        let count = accepted.load(std::sync::atomic::Ordering::Acquire);
+        assert!(count > 0, "no connection was accepted");
+        assert!(
+            count <= MAX_OPEN_IMAGES,
+            "30 poster downloads opened {count} connections (limit {MAX_OPEN_IMAGES})"
         );
     }
 }

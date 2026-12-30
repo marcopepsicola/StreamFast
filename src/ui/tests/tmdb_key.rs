@@ -198,6 +198,21 @@ fn tmdb_keys_never_leak_to_files_messages_or_debug() {
     let cfg_path = dir.join("config.json");
     crate::config::save_config_at(&cfg_path, &app.current_config()).expect("save temp config");
 
+    // Image workers write their cache files before sending the answer: wait until every
+    // started download has answered so the folder is not listed while a file is renamed.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        app.process_messages(&ctx);
+        if app.images.in_flight() == 0 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "image downloads did not finish before listing the folder"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+
     let files = files_under(&dir);
     let mut saw_config = false;
     let mut saw_catalogs = false;

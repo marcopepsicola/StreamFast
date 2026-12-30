@@ -512,6 +512,10 @@ pub(crate) fn draw_poster_grid(
             .find(|&i| line_rect(i).intersects(near))
             .unwrap_or(first);
         ui.add_space(first as f32 * pitch);
+        // Each line's child Ui takes its auto id from the parent's running counter, so skip
+        // the lines above the near rectangle: every line gets the same counter at its index
+        // and its cards keep their ids when scrolling adds or drops lines above them.
+        ui.skip_ahead_auto_ids(first);
         for index in first..=last {
             let chunk = &items[index * cols..((index + 1) * cols).min(items.len())];
             ui.push_id(("poster_grid_line", index), |ui| {

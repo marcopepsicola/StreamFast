@@ -301,6 +301,13 @@ fn test_first_cards_do_not_move_when_pages_arrive() {
     }
     let first_name = app.page_titles.titles(false)[0].name.clone();
     let painted_before = browse_painted_texts(&mut app, &ctx, size());
+    let top_before = painted_before
+        .iter()
+        .find(|t| t.text == "Film")
+        .expect("page header not painted")
+        .rect
+        .min
+        .y;
     let before = painted_before
         .iter()
         .find(|t| t.text == first_name)
@@ -319,29 +326,44 @@ fn test_first_cards_do_not_move_when_pages_arrive() {
         false,
         Duration::from_secs(90),
     );
-    // Back to the top; let open requests finish.
-    let _ = browse_frame_with_events(
-        &mut app,
-        &ctx,
-        size(),
-        vec![egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: Vec2::new(0.0, 100_000.0),
-            modifiers: egui::Modifiers::NONE,
-        }],
-    );
+    // Back to the top: the test scrolls with wheel events whose smoothed input delta must
+    // cancel and decay, so wait for the scroll to be back at the top, with no scroll delta
+    // left and the catalog queue idle.
     let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
+    let mut last_label_y: Option<f32> = None;
+    let painted_after = loop {
         app.process_messages(&ctx);
-        let _ = browse_frame_with_events(&mut app, &ctx, size(), vec![]);
+        let at_top_now = last_label_y.is_some_and(|y| (y - top_before).abs() <= 0.5);
+        let events = if at_top_now {
+            Vec::new()
+        } else {
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, 100_000.0),
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+        let out = browse_frame_with_events(&mut app, &ctx, size(), events);
         app.process_messages(&ctx);
-        if !app.catalog_queue.is_busy() {
-            break;
+        let (_, texts) = collect_output(&out);
+        let label_y = texts
+            .iter()
+            .find(|t| t.text == "Film")
+            .map(|t| t.rect.min.y);
+        last_label_y = label_y;
+        let at_top = label_y.is_some_and(|y| (y - top_before).abs() <= 0.5);
+        let scroll_delta = ctx.input(|i| i.smooth_scroll_delta);
+        let scroll_idle = scroll_delta.y.abs() < 0.001;
+        let queue_idle = !app.catalog_queue.is_busy();
+        if at_top && scroll_idle && queue_idle {
+            break texts;
         }
-        assert!(Instant::now() < deadline, "page did not become idle");
+        assert!(
+            Instant::now() < deadline,
+            "did not get back to the top: label {label_y:?} vs {top_before}, scroll delta {scroll_delta:?}, queue idle {queue_idle}"
+        );
         thread::sleep(Duration::from_millis(2));
-    }
-    let painted_after = browse_painted_texts(&mut app, &ctx, size());
+    };
     let after = painted_after
         .iter()
         .find(|t| t.text == first_name)
@@ -615,4 +637,73 @@ fn test_home_error_below_the_top_is_asked_again() {
         "no new request for the failed catalog"
     );
     assert!(!app.catalog_errors.contains_key(&failed_id));
+}
+
+#[test]
+fn test_home_without_scrolling_does_not_ask_the_last_catalog() {
+    let server = MockJellyfinServer::start().expect("mock jellyfin");
+    let mut app = catalog_app(&server);
+    let ctx = egui::Context::default();
+    app.connect(&ctx);
+    wait_manifest(&mut app, &ctx);
+    app.nav = NavFilter::Home;
+    let _ = browse_frame_with_events(
+        &mut app,
+        &ctx,
+        size(),
+        vec![egui::Event::PointerMoved(Pos2::new(500.0, 350.0))],
+    );
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut last_state = (usize::MAX, usize::MAX);
+    loop {
+        app.process_messages(&ctx);
+        let _ = browse_frame_with_events(&mut app, &ctx, size(), vec![]);
+        app.process_messages(&ctx);
+        let catalog_requests = server
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "GET" && r.target.contains("ParentId="))
+            .count();
+        let state = (catalog_requests, app.catalog_rows.len());
+        if !app.catalog_queue.is_busy()
+            && app.catalog_rows.len() >= FIRST_CATALOGS
+            && state == last_state
+        {
+            break;
+        }
+        last_state = state;
+        assert!(
+            Instant::now() < deadline,
+            "home catalogs did not settle: rows {} requests {} busy {}",
+            app.catalog_rows.len(),
+            catalog_requests,
+            app.catalog_queue.is_busy()
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+    let catalogs = app.manifest.as_ref().unwrap().catalogs.clone();
+    assert!(
+        catalogs.len() > FIRST_CATALOGS + 1,
+        "too few catalogs in the manifest: {}",
+        catalogs.len()
+    );
+    let asked: Vec<String> = server
+        .requests()
+        .into_iter()
+        .filter(|r| r.method == "GET" && r.target.contains("ParentId="))
+        .map(|r| r.target)
+        .collect();
+    assert!(!asked.is_empty(), "no catalog was asked on Home");
+    let last_id = catalogs.last().unwrap().id.clone();
+    assert!(
+        !asked
+            .iter()
+            .any(|target| target.contains(&format!("ParentId={last_id}"))),
+        "last catalog {last_id} was asked without scrolling: {asked:?}"
+    );
+    assert!(
+        app.catalog_rows.len() < catalogs.len(),
+        "every catalog arrived without scrolling: {}",
+        app.catalog_rows.len()
+    );
 }

@@ -505,7 +505,8 @@ fn draw_grid_frame(
     scroll: Option<f32>,
     items: &[CatalogItem],
     shelf: &mut ImageShelf,
-) -> egui::FullOutput {
+) -> (egui::FullOutput, f32) {
+    let mut height = 0.0;
     let out = run_frame(ctx, size, vec![], |ctx| {
         egui::CentralPanel::default()
             .frame(egui::Frame::none())
@@ -519,17 +520,21 @@ fn draw_grid_frame(
                             .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
                             .vertical_scroll_offset(y)
                             .show(ui, |ui| {
+                                let start = ui.cursor().top();
                                 let _ = draw_poster_grid(ui, items, shelf, pad);
+                                height = ui.min_rect().bottom() - start;
                             });
                     }
                     None => {
+                        let start = ui.cursor().top();
                         let _ = draw_poster_grid(ui, items, shelf, pad);
+                        height = ui.min_rect().bottom() - start;
                     }
                 }
             });
     });
     let _ = shelf.end_frame(false);
-    out
+    (out, height)
 }
 
 // b. what a row and a grid ask, before and after scrolling, and ahead of an arrow click.
@@ -1387,4 +1392,247 @@ fn test_row_title_opens_catalog_placeholder_does_nothing() {
             "click on a placeholder title opened the catalog at {size:?}"
         );
     }
+}
+
+fn draw_grid_frame_events(
+    ctx: &egui::Context,
+    size: Vec2,
+    pad: f32,
+    scroll: f32,
+    events: Vec<egui::Event>,
+    items: &[CatalogItem],
+    shelf: &mut ImageShelf,
+) -> egui::FullOutput {
+    let out = run_frame(ctx, size, events, |ctx| {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none())
+            .show(ctx, |ui| {
+                ui.set_clip_rect(Rect::from_min_size(Pos2::ZERO, size));
+                egui::ScrollArea::vertical()
+                    .id_salt("grid_menu_test")
+                    .auto_shrink([false, false])
+                    .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
+                    .vertical_scroll_offset(scroll)
+                    .show(ui, |ui| {
+                        let _ = draw_poster_grid(ui, items, shelf, pad);
+                    });
+            });
+    });
+    let _ = shelf.end_frame(false);
+    out
+}
+
+// h. a 1000-title grid keeps formula positions and total height at top, middle and end.
+#[test]
+fn test_large_grid_card_rects_and_total_height_match_formula() {
+    let ctx = home_ctx();
+    let items: Vec<CatalogItem> = (0..1000)
+        .map(|i| {
+            poster_test_item(
+                &format!("big{i:04}"),
+                "movie",
+                &format!("Titolo {i:04}"),
+                &format!("/p/big{i:04}.png"),
+            )
+        })
+        .collect();
+    for size in sizes() {
+        let clip = Rect::from_min_size(Pos2::ZERO, size);
+        let pad = theme::page_padding(size.x);
+        let gap = theme::POSTER_GAP_DESKTOP;
+        let avail = (size.x - pad * 2.0).max(240.0);
+        let cols = ((avail + gap) / (theme::POSTER_W + gap))
+            .round()
+            .max(2.0) as usize;
+        let card_w = ((avail - gap * (cols.saturating_sub(1) as f32)) / cols as f32)
+            .floor()
+            .clamp(140.0, 260.0);
+        let poster_h = (card_w * theme::POSTER_H / theme::POSTER_W).round();
+        let pitch = poster_h + gap;
+        let lines = items.len().div_ceil(cols);
+        let total_height = lines as f32 * pitch;
+        let max_scroll = (total_height - size.y).max(0.0);
+        let near = crate::ui::near_rect_for(clip, NEAR_CARDS_W, crate::ui::NEAR_AHEAD_VIEW);
+        for (label, scroll) in [
+            ("top", 0.0_f32),
+            ("middle", max_scroll * 0.5),
+            ("end", max_scroll),
+        ] {
+            let mut shelf = ImageShelf::new();
+            let (out, height) =
+                draw_grid_frame(&ctx, size, clip, pad, Some(scroll), &items, &mut shelf);
+            assert!(
+                (height - total_height).abs() <= 0.5,
+                "{label} at {size:?}: height {height} != {total_height}"
+            );
+            let card_rect = |i: usize| {
+                let row = i / cols;
+                let col = i % cols;
+                Rect::from_min_size(
+                    Pos2::new(
+                        pad + col as f32 * (card_w + gap),
+                        row as f32 * pitch - scroll,
+                    ),
+                    Vec2::new(card_w, poster_h),
+                )
+            };
+            let mut expected: Vec<Rect> = (0..items.len())
+                .map(card_rect)
+                .filter(|rect| rect.intersects(clip))
+                .collect();
+            let (rects, _) = collect_output(&out);
+            let mut painted: Vec<Rect> = rects
+                .iter()
+                .filter(|r| {
+                    r.fill == theme::SURFACE
+                        && (r.rect.width() - card_w).abs() <= 0.01
+                        && (r.rect.height() - poster_h).abs() <= 0.01
+                })
+                .map(|r| r.rect)
+                .collect();
+            let by_pos = |a: &Rect, b: &Rect| {
+                a.top()
+                    .partial_cmp(&b.top())
+                    .unwrap()
+                    .then(a.left().partial_cmp(&b.left()).unwrap())
+            };
+            expected.sort_by(by_pos);
+            painted.sort_by(by_pos);
+            assert_eq!(
+                painted.len(),
+                expected.len(),
+                "{label} at {size:?}: painted {} cards, expected {}",
+                painted.len(),
+                expected.len()
+            );
+            for (got, want) in painted.iter().zip(expected.iter()) {
+                assert!(
+                    (got.min - want.min).length() <= 0.01
+                        && (got.max - want.max).length() <= 0.01,
+                    "{label} at {size:?}: card {got:?} != {want:?}"
+                );
+            }
+            let expected_wanted = expected_wanted_order(
+                &(0..items.len())
+                    .map(|i| (format!("big{i:04}"), card_rect(i)))
+                    .collect::<Vec<_>>(),
+                clip,
+                near,
+            );
+            assert_eq!(
+                poster_wanted(&shelf),
+                expected_wanted,
+                "{label} at {size:?}: near cards differ"
+            );
+        }
+    }
+}
+
+// i. a right-click menu stays open after a small scroll crosses a near boundary.
+#[test]
+fn test_right_click_menu_stays_open_after_small_scroll_across_near_boundary() {
+    let ctx = home_ctx();
+    let size = Vec2::new(1000.0, 700.0);
+    let pad = theme::page_padding(size.x);
+    let gap = theme::POSTER_GAP_DESKTOP;
+    let avail = (size.x - pad * 2.0).max(240.0);
+    let cols = ((avail + gap) / (theme::POSTER_W + gap))
+        .round()
+        .max(2.0) as usize;
+    let card_w = ((avail - gap * (cols.saturating_sub(1) as f32)) / cols as f32)
+        .floor()
+        .clamp(140.0, 260.0);
+    let poster_h = (card_w * theme::POSTER_H / theme::POSTER_W).round();
+    let pitch = poster_h + gap;
+    let items: Vec<CatalogItem> = (0..100)
+        .map(|i| {
+            poster_test_item(
+                &format!("menu{i:02}"),
+                "movie",
+                &format!("Menu {i:02}"),
+                &format!("/p/menu{i:02}.png"),
+            )
+        })
+        .collect();
+    let scroll_before = 700.0_f32;
+    let scroll_after = 600.0_f32;
+    let mut shelf = ImageShelf::new();
+    let card_row3 = Rect::from_min_size(
+        Pos2::new(pad, 3.0 * pitch - scroll_before),
+        Vec2::new(card_w, poster_h),
+    );
+    let click = card_row3.center();
+    let _ = draw_grid_frame_events(
+        &ctx,
+        size,
+        pad,
+        scroll_before,
+        vec![egui::Event::PointerMoved(click)],
+        &items,
+        &mut shelf,
+    );
+    assert!(
+        !poster_wanted(&shelf).iter().any(|id| id == "menu00"),
+        "row 0 already near at scroll {scroll_before}"
+    );
+    for pressed in [true, false] {
+        let _ = draw_grid_frame_events(
+            &ctx,
+            size,
+            pad,
+            scroll_before,
+            vec![egui::Event::PointerButton {
+                pos: click,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &items,
+            &mut shelf,
+        );
+    }
+    let mut menu_open = false;
+    for _ in 0..5 {
+        let out = draw_grid_frame_events(
+            &ctx,
+            size,
+            pad,
+            scroll_before,
+            vec![],
+            &items,
+            &mut shelf,
+        );
+        if shape_texts(&out)
+            .iter()
+            .any(|t| t.text == "Aggiungi ai preferiti")
+        {
+            menu_open = true;
+            break;
+        }
+    }
+    assert!(menu_open, "context menu did not open");
+    let out_after = draw_grid_frame_events(
+        &ctx,
+        size,
+        pad,
+        scroll_after,
+        vec![],
+        &items,
+        &mut shelf,
+    );
+    let wanted_after = poster_wanted(&shelf);
+    assert!(
+        wanted_after.iter().any(|id| id == "menu00"),
+        "row 0 did not enter near at scroll {scroll_after}: {wanted_after:?}"
+    );
+    assert!(
+        wanted_after.iter().any(|id| id == "menu15"),
+        "right-clicked card row is not drawn: {wanted_after:?}"
+    );
+    assert!(
+        shape_texts(&out_after)
+            .iter()
+            .any(|t| t.text == "Aggiungi ai preferiti"),
+        "context menu closed after a small scroll"
+    );
 }

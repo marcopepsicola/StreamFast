@@ -1181,4 +1181,112 @@ mod tests {
         s.want(ImageKind::Logo, "t", &urls, Priority::Visible);
         assert_eq!(job_ids(&s.end_frame(true)), vec!["t".to_string()]);
     }
+
+    #[test]
+    fn w_order_featured_visible_near_side() {
+        let mut s = ImageShelf::new();
+        want(&mut s, "side1", "u", Priority::Side);
+        want(&mut s, "near1", "u", Priority::Near);
+        want(&mut s, "vis1", "u", Priority::Visible);
+        want(&mut s, "feat1", "u", Priority::Featured);
+        want(&mut s, "near2", "u", Priority::Near);
+        want(&mut s, "side2", "u", Priority::Side);
+        let jobs = s.end_frame(true);
+        assert_eq!(
+            job_ids(&jobs),
+            vec![
+                "feat1".to_string(),
+                "vis1".to_string(),
+                "near1".to_string(),
+                "near2".to_string(),
+                "side1".to_string(),
+                "side2".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn x_near_and_side_cap_reserves_three_places() {
+        let mut s = ImageShelf::with_limits(MAX_IMAGE_BYTES, 10);
+        for i in 0..5 {
+            want(&mut s, &format!("near{i}"), "u", Priority::Near);
+            want(&mut s, &format!("side{i}"), "u", Priority::Side);
+        }
+        let jobs = s.end_frame(true);
+        assert_eq!(
+            job_ids(&jobs),
+            vec![
+                "near0".to_string(),
+                "near1".to_string(),
+                "near2".to_string(),
+                "near3".to_string(),
+                "near4".to_string(),
+                "side0".to_string(),
+                "side1".to_string(),
+            ]
+        );
+        assert_eq!(s.in_flight(), 7);
+
+        // Visible pictures use the three places left free.
+        for i in 0..5 {
+            want(&mut s, &format!("near{i}"), "u", Priority::Near);
+            want(&mut s, &format!("side{i}"), "u", Priority::Side);
+        }
+        for i in 0..3 {
+            want(&mut s, &format!("vis{i}"), "u", Priority::Visible);
+        }
+        let jobs = s.end_frame(true);
+        assert_eq!(
+            job_ids(&jobs),
+            vec!["vis0".to_string(), "vis1".to_string(), "vis2".to_string()]
+        );
+        assert_eq!(s.in_flight(), 10);
+
+        // A finished near picture frees one reserved place for the next side picture.
+        s.arrived(key("near0"), tex());
+        for i in 0..5 {
+            want(&mut s, &format!("near{i}"), "u", Priority::Near);
+            want(&mut s, &format!("side{i}"), "u", Priority::Side);
+        }
+        for i in 0..3 {
+            want(&mut s, &format!("vis{i}"), "u", Priority::Visible);
+        }
+        let jobs = s.end_frame(true);
+        assert_eq!(job_ids(&jobs), vec!["side2".to_string()]);
+        assert_eq!(s.in_flight(), 10);
+    }
+
+    #[test]
+    fn y_visible_and_featured_start_ten() {
+        let mut s = ImageShelf::with_limits(MAX_IMAGE_BYTES, 10);
+        for i in 0..10 {
+            want(&mut s, &format!("vis{i}"), "u", Priority::Visible);
+        }
+        let jobs = s.end_frame(true);
+        assert_eq!(jobs.len(), 10);
+        assert_eq!(s.in_flight(), 10);
+
+        let mut s = ImageShelf::with_limits(MAX_IMAGE_BYTES, 10);
+        for i in 0..5 {
+            want(&mut s, &format!("vis{i}"), "u", Priority::Visible);
+            want(&mut s, &format!("feat{i}"), "u", Priority::Featured);
+        }
+        let jobs = s.end_frame(true);
+        assert_eq!(jobs.len(), 10);
+        assert_eq!(s.in_flight(), 10);
+    }
+
+    #[test]
+    fn z_bytes_budget_covers_side() {
+        let mut s = ImageShelf::with_limits(2 * POSTER_EST, 10);
+        for i in 0..3 {
+            want(&mut s, &format!("side{i}"), "u", Priority::Side);
+        }
+        let jobs = s.end_frame(true);
+        assert_eq!(
+            job_ids(&jobs),
+            vec!["side0".to_string(), "side1".to_string()]
+        );
+        assert_eq!(s.wanted().len(), 2);
+    }
 }
