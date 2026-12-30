@@ -90,6 +90,22 @@ pub const FIELD_PAD: f32 = 12.0;
 pub const FIELD_ICON: f32 = 16.0;
 /// Gap between the search lens and the text.
 pub const FIELD_ICON_GAP: f32 = 8.0;
+/// Gap under a form field's label.
+pub const FIELD_LABEL_GAP: f32 = 6.0;
+/// Side of a check box square.
+pub const CHECK_BOX: f32 = 18.0;
+/// Gap between a check box and its label.
+pub const CHECK_GAP: f32 = 10.0;
+/// Height of a slider widget (egui's handle radius is height / 2.5).
+pub const SLIDER_HEIGHT: f32 = 20.0;
+/// Height of a slider rail.
+pub const SLIDER_RAIL: f32 = 4.0;
+/// Inner padding of a select option row.
+pub const ITEM_PAD: f32 = 12.0;
+/// Inner padding of an open select list frame.
+pub const POPUP_PAD: f32 = 6.0;
+/// Minimum gap between an open select list and the window edge.
+pub const POPUP_MARGIN: f32 = 8.0;
 /// Padding of the notice around its text.
 pub const NOTICE_PAD: f32 = 14.0;
 /// Size of the notice icon.

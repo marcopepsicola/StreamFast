@@ -5,6 +5,7 @@
 mod buttons;
 mod cards;
 mod field;
+mod form;
 mod hero;
 mod icons;
 mod notice;
@@ -13,6 +14,8 @@ mod rows;
 mod top_bar;
 mod window;
 
+#[cfg(test)]
+mod form_tests;
 #[cfg(test)]
 mod hero_tests;
 #[cfg(test)]
@@ -28,6 +31,7 @@ pub use cards::{
     loading_card, missing_image_card, poster_card, poster_card_texture, rank_number, rank_width,
 };
 pub use field::search_field;
+pub use form::{check_box, field_label, select, slider, text_field, SelectResponse, TextField};
 pub use hero::{hero, hero_facts, hero_name, hero_overview, HeroPicture};
 pub use icons::{draw_icon, Icon};
 pub use notice::{notice, NoticeKind, NoticeResponse};

@@ -191,6 +191,16 @@ pub(super) fn paint_focus(painter: &egui::Painter, rect: Rect, radius: f32) {
     );
 }
 
+/// Keyboard focus ring just outside `rect`: `FOCUS_WIDTH` of TEXT_PRIMARY hugging its edge.
+pub(super) fn paint_focus_outside(painter: &egui::Painter, rect: Rect, radius: f32) {
+    let half = FOCUS_WIDTH * 0.5;
+    painter.rect_stroke(
+        rect.expand(half),
+        Rounding::same(radius + half),
+        Stroke::new(FOCUS_WIDTH, TEXT_PRIMARY),
+    );
+}
+
 /// Side of a soft fade that is fully opaque; the opposite side is transparent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FadeSide {
