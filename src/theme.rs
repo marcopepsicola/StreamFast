@@ -94,6 +94,30 @@ pub const FIELD_ICON: f32 = 16.0;
 pub const FIELD_ICON_GAP: f32 = 8.0;
 /// Gap under a form field's label.
 pub const FIELD_LABEL_GAP: f32 = 6.0;
+/// Width of the settings sidebar on wide windows.
+pub const SETTINGS_SIDEBAR_W: f32 = 220.0;
+/// Width of the settings sidebar on compact windows.
+pub const SETTINGS_SIDEBAR_W_COMPACT: f32 = 160.0;
+/// Gap between the settings sidebar and its content column.
+pub const SETTINGS_GAP: f32 = 28.0;
+/// Gap between the settings sidebar and its content column on compact windows.
+pub const SETTINGS_GAP_COMPACT: f32 = 16.0;
+/// Maximum width of the settings content column.
+pub const SETTINGS_TEXT_W: f32 = 720.0;
+/// Width of a settings control in an option row.
+pub const SETTINGS_CONTROL_W: f32 = 280.0;
+/// Space between settings sidebar groups.
+pub const SETTINGS_GROUP_GAP: f32 = 20.0;
+/// Space between a settings group name and its first entry.
+pub const SETTINGS_GROUP_LABEL_GAP: f32 = 6.0;
+/// Space between settings sidebar entries.
+pub const SETTINGS_ITEM_GAP: f32 = 2.0;
+/// Vertical space between lines in a settings section.
+pub const SETTINGS_ROW_GAP: f32 = 8.0;
+/// Left inset of the settings section content, keeping focus rings inside the scroll clip.
+pub const SETTINGS_CONTENT_INSET: f32 = 4.0;
+/// Width of the TMDB logo in the settings info section.
+pub const SETTINGS_LOGO_W: f32 = 108.0;
 /// Side of a check box square.
 pub const CHECK_BOX: f32 = 18.0;
 /// Gap between a check box and its label.

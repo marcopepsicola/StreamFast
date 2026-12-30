@@ -1,0 +1,586 @@
+//! Full-window settings page: header, scrolling sidebar and scrolling section column.
+
+use std::time::Instant;
+
+use eframe::egui::{self, Align, Color32, Layout, Pos2, Rect, RichText, Sense, Vec2};
+
+use crate::cache;
+use crate::config;
+use crate::theme;
+use crate::tmdb::{state_text, ATTRIBUTION, ATTRIBUTION_IT, KEY_MEMORY, KEY_PURPOSE, KEY_WHERE};
+use crate::updater;
+use crate::widgets::{
+    check_box, loading_line, plain_icon_button, primary_button, secondary_button, section_header,
+    select, sidebar_item, slider, Icon,
+};
+
+use super::{AppMode, StreamFastApp, View, AUDIO_LANG_OPTIONS, SUB_LANG_OPTIONS};
+
+fn section_title(tab: usize) -> &'static str {
+    match tab {
+        0 => "Riproduzione",
+        1 => "Lettore",
+        2 => "Audio",
+        3 => "Sottotitoli",
+        4 => "Esplorazione",
+        5 => "Account",
+        6 => "Cache",
+        _ => "Informazioni",
+    }
+}
+
+fn sidebar_group_label(ui: &mut egui::Ui, ctx: &egui::Context, text: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(theme::ITEM_PAD);
+        ui.label(
+            RichText::new(text)
+                .font(egui::FontId::new(theme::FONT_META, theme::semi_family(ctx)))
+                .color(theme::TEXT_MUTED),
+        );
+    });
+}
+
+fn body_text(ui: &mut egui::Ui, text: &str, color: Color32) {
+    ui.add(
+        egui::Label::new(
+            RichText::new(text)
+                .size(theme::FONT_BODY)
+                .color(color),
+        )
+        .wrap(),
+    );
+}
+
+/// A row `MIN_HIT` high with its label at the left and a right-aligned control.
+fn option_row(
+    ui: &mut egui::Ui,
+    text: &str,
+    control_size: Vec2,
+    add_control: impl FnOnce(&mut egui::Ui),
+) {
+    let row_w = ui.available_width().max(0.0);
+    let (row_rect, _) = ui.allocate_exact_size(Vec2::new(row_w, theme::MIN_HIT), Sense::hover());
+    let control_rect = Rect::from_min_size(
+        Pos2::new(
+            row_rect.right() - control_size.x,
+            row_rect.center().y - control_size.y * 0.5,
+        ),
+        control_size,
+    );
+    let text_w = (control_rect.left() - row_rect.left() - theme::SETTINGS_ROW_GAP).max(0.0);
+    let text_rect = Rect::from_min_size(row_rect.min, Vec2::new(text_w, theme::MIN_HIT));
+    let mut text_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("settings_option_text", text))
+            .max_rect(text_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    text_ui.set_clip_rect(ui.clip_rect());
+    text_ui.add(
+        egui::Label::new(
+            RichText::new(text)
+                .size(theme::FONT_BODY)
+                .color(theme::TEXT_PRIMARY),
+        )
+        .truncate(),
+    );
+    let mut control_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("settings_option_control", text))
+            .max_rect(control_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    control_ui.set_clip_rect(ui.clip_rect());
+    add_control(&mut control_ui);
+}
+
+impl StreamFastApp {
+    pub(super) fn render_settings_modal(&mut self, ctx: &egui::Context) {
+        if !self.show_settings_modal {
+            return;
+        }
+        let screen = ctx.screen_rect();
+        let pad = theme::page_padding(screen.width());
+        let compact = theme::is_compact(screen.width());
+        let sidebar_w = if compact {
+            theme::SETTINGS_SIDEBAR_W_COMPACT
+        } else {
+            theme::SETTINGS_SIDEBAR_W
+        };
+        let gap = if compact {
+            theme::SETTINGS_GAP_COMPACT
+        } else {
+            theme::SETTINGS_GAP
+        };
+
+        let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let popup_open = ctx.memory(|m| m.any_popup_open());
+        let mut close = esc && !popup_open;
+        // Esc with a drop-down open only closes the drop-down, not the page.
+        if esc && popup_open {
+            ctx.memory_mut(|m| m.close_popup());
+        }
+        let mut changed = false;
+
+        egui::Area::new(egui::Id::new("settings_modal"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .fade_in(false)
+            .constrain(false)
+            .show(ctx, |ui| {
+                ui.set_clip_rect(screen);
+                ui.visuals_mut().clip_rect_margin = 0.0;
+                let _ = ui.allocate_exact_size(screen.size(), Sense::click());
+                ui.painter().rect_filled(screen, theme::SQUARE, theme::BG);
+
+                let header_rect = Rect::from_min_max(
+                    Pos2::new(screen.left(), screen.top()),
+                    Pos2::new(screen.right(), screen.top() + theme::TOP_BAR_HEIGHT),
+                );
+                let title_rect = Rect::from_min_max(
+                    Pos2::new(screen.left() + pad, screen.top()),
+                    Pos2::new(screen.right(), screen.top() + theme::TOP_BAR_HEIGHT),
+                );
+                let mut title_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("settings_title")
+                        .max_rect(title_rect)
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
+                title_ui.set_clip_rect(header_rect);
+                title_ui.label(
+                    RichText::new("Impostazioni")
+                        .size(theme::FONT_HERO_TITLE_LONG)
+                        .family(theme::bold_family(ctx))
+                        .color(theme::TEXT_PRIMARY),
+                );
+
+                let icon_margin = (theme::MIN_HIT - theme::ICON_PLAIN) * 0.5;
+                let close_left = screen.right() - pad + icon_margin - theme::MIN_HIT;
+                let close_rect = Rect::from_min_size(
+                    Pos2::new(
+                        close_left,
+                        screen.top() + (theme::TOP_BAR_HEIGHT - theme::MIN_HIT) * 0.5,
+                    ),
+                    Vec2::splat(theme::MIN_HIT),
+                );
+                let mut close_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("settings_close")
+                        .max_rect(close_rect)
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
+                close_ui.set_clip_rect(header_rect);
+                if plain_icon_button(&mut close_ui, Icon::Close, theme::ICON_PLAIN, "Chiudi")
+                    .clicked()
+                {
+                    close = true;
+                }
+
+                let body_top = screen.top() + theme::TOP_BAR_HEIGHT + theme::WINDOW_TITLE_GAP;
+
+                let sidebar_rect = Rect::from_min_max(
+                    Pos2::new(screen.left() + pad, body_top),
+                    Pos2::new(screen.left() + pad + sidebar_w, screen.bottom()),
+                );
+                let mut sidebar_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("settings_sidebar_ui")
+                        .max_rect(sidebar_rect)
+                        .layout(Layout::top_down(Align::LEFT)),
+                );
+                sidebar_ui.set_clip_rect(sidebar_rect);
+                sidebar_ui.visuals_mut().clip_rect_margin = 0.0;
+                egui::ScrollArea::vertical()
+                    .id_salt("settings_sidebar")
+                    .auto_shrink([false, false])
+                    .show(&mut sidebar_ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        let groups: [(&str, &[(usize, &str)]); 3] = [
+                            (
+                                "VISIONE",
+                                &[
+                                    (0, "Riproduzione"),
+                                    (1, "Lettore"),
+                                    (2, "Audio"),
+                                    (3, "Sottotitoli"),
+                                ],
+                            ),
+                            ("ASPETTO E STILE", &[(4, "Esplorazione")]),
+                            (
+                                "APP",
+                                &[(5, "Account"), (6, "Cache"), (7, "Informazioni")],
+                            ),
+                        ];
+                        for (gi, (group, entries)) in groups.iter().enumerate() {
+                            if gi > 0 {
+                                ui.add_space(theme::SETTINGS_GROUP_GAP);
+                            }
+                            sidebar_group_label(ui, ctx, group);
+                            ui.add_space(theme::SETTINGS_GROUP_LABEL_GAP);
+                            for (ei, (idx, label)) in entries.iter().enumerate() {
+                                if ei > 0 {
+                                    ui.add_space(theme::SETTINGS_ITEM_GAP);
+                                }
+                                if sidebar_item(ui, label, self.settings_tab == *idx).clicked()
+                                    && self.settings_tab != *idx
+                                {
+                                    self.settings_tab = *idx;
+                                    ctx.memory_mut(|m| m.close_popup());
+                                }
+                            }
+                        }
+                        ui.add_space(theme::WINDOW_PAD);
+                    });
+
+                let content_left = screen.left() + pad + sidebar_w + gap;
+                let content_w =
+                    theme::SETTINGS_TEXT_W.min((screen.right() - pad - content_left).max(0.0));
+
+                let title_rect = Rect::from_min_max(
+                    Pos2::new(content_left, body_top),
+                    Pos2::new(content_left + content_w, screen.bottom()),
+                );
+                let mut section_header_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("settings_section_header")
+                        .max_rect(title_rect)
+                        .layout(Layout::top_down(Align::LEFT)),
+                );
+                section_header_ui.set_clip_rect(title_rect);
+                section_header(&mut section_header_ui, section_title(self.settings_tab));
+                let section_title_h = section_header_ui.min_rect().height();
+                let scroll_top = body_top + section_title_h + theme::WINDOW_TITLE_GAP;
+
+                let viewport = Rect::from_min_max(
+                    Pos2::new(content_left - theme::SETTINGS_CONTENT_INSET, scroll_top),
+                    Pos2::new(screen.right(), screen.bottom()),
+                );
+                let mut content_parent = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("settings_content_parent")
+                        .max_rect(viewport)
+                        .layout(Layout::top_down(Align::LEFT)),
+                );
+                content_parent.set_clip_rect(viewport);
+                content_parent.visuals_mut().clip_rect_margin = 0.0;
+                let tab = self.settings_tab;
+                egui::ScrollArea::vertical()
+                    .id_salt(("settings_content", tab))
+                    .auto_shrink([false, false])
+                    .show(&mut content_parent, |ui| {
+                        let origin = ui.max_rect().min;
+                        let body_rect = Rect::from_min_size(
+                            Pos2::new(content_left, origin.y),
+                            Vec2::new(content_w.max(0.0), ui.max_rect().height().max(1.0)),
+                        );
+                        let mut body_ui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .id_salt("settings_section_body")
+                                .max_rect(body_rect)
+                                .layout(Layout::top_down(Align::LEFT)),
+                        );
+                        body_ui.spacing_mut().item_spacing.y = theme::SETTINGS_ROW_GAP;
+                        body_ui.set_clip_rect(ui.clip_rect());
+                        self.render_settings_tab_content(
+                            &mut body_ui,
+                            ctx,
+                            &mut changed,
+                            &mut close,
+                        );
+                        let used = body_ui.min_rect();
+                        ui.advance_cursor_after_rect(Rect::from_min_max(
+                            Pos2::new(origin.x, origin.y),
+                            Pos2::new(
+                                origin.x + content_w.max(1.0) + theme::SETTINGS_CONTENT_INSET,
+                                used.bottom(),
+                            ),
+                        ));
+                    });
+            });
+
+        if changed {
+            self.save_preferences();
+        }
+        if close {
+            self.show_settings_modal = false;
+            ctx.memory_mut(|m| m.close_popup());
+        }
+    }
+
+    pub(super) fn render_settings_tab_content(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        changed: &mut bool,
+        close: &mut bool,
+    ) {
+        match self.settings_tab {
+            0 => {
+                if check_box(
+                    ui,
+                    &mut self.auto_play_first_stream,
+                    "Riproduci automaticamente la prima versione",
+                )
+                .changed()
+                {
+                    *changed = true;
+                }
+            }
+            1 => {
+                let mut volume = self.default_volume;
+                let mut volume_changed = false;
+                let label = format!("Volume iniziale: {volume}%");
+                option_row(
+                    ui,
+                    &label,
+                    Vec2::new(theme::SETTINGS_CONTROL_W, theme::SLIDER_HEIGHT),
+                    |row_ui| {
+                        volume_changed = slider(
+                            row_ui,
+                            &mut volume,
+                            0..=100,
+                            theme::SETTINGS_CONTROL_W,
+                            true,
+                        )
+                        .changed();
+                    },
+                );
+                if volume_changed {
+                    self.default_volume = volume;
+                    self.volume = self.default_volume as f32;
+                    self.player.set_volume(self.volume as f64);
+                    *changed = true;
+                }
+
+                let backend_name = self.player.capabilities().backend_name.to_string();
+                body_text(
+                    ui,
+                    &format!("Backend attivo: {backend_name}"),
+                    theme::TEXT_BODY,
+                );
+
+                if backend_name != "libmpv" {
+                    if self.libmpv_installing {
+                        loading_line(ui, "");
+                    } else if secondary_button(ui, "Installa libmpv (codec universali)", None)
+                        .clicked()
+                    {
+                        self.install_libmpv_async(ctx);
+                    }
+                }
+            }
+            2 => {
+                let selected = AUDIO_LANG_OPTIONS
+                    .iter()
+                    .position(|opt| *opt == self.default_audio_lang.as_str());
+                let picked = select(
+                    ui,
+                    "pref_audio_lang",
+                    &self.default_audio_lang,
+                    AUDIO_LANG_OPTIONS,
+                    selected,
+                    theme::SETTINGS_CONTROL_W,
+                )
+                .picked;
+                if let Some(i) = picked {
+                    let lang = AUDIO_LANG_OPTIONS[i];
+                    if self.default_audio_lang != lang {
+                        self.default_audio_lang = lang.to_string();
+                        *changed = true;
+                    }
+                }
+            }
+            3 => {
+                let selected = SUB_LANG_OPTIONS
+                    .iter()
+                    .position(|opt| *opt == self.default_sub_lang.as_str());
+                let picked = select(
+                    ui,
+                    "pref_sub_lang",
+                    &self.default_sub_lang,
+                    SUB_LANG_OPTIONS,
+                    selected,
+                    theme::SETTINGS_CONTROL_W,
+                )
+                .picked;
+                if let Some(i) = picked {
+                    let lang = SUB_LANG_OPTIONS[i];
+                    if self.default_sub_lang != lang {
+                        self.default_sub_lang = lang.to_string();
+                        *changed = true;
+                    }
+                }
+            }
+            4 => {
+                let current = match self.top10_mode.as_str() {
+                    "auto" => "Automatico",
+                    "manual" => "Manuale",
+                    _ => "Disattivato",
+                };
+                let selected = match self.top10_mode.as_str() {
+                    "auto" => Some(1),
+                    "manual" => Some(2),
+                    _ => Some(0),
+                };
+                let labels = ["Disattivato", "Automatico", "Manuale"];
+                let mut picked = None;
+                option_row(
+                    ui,
+                    "Cataloghi con numeroni Top 10",
+                    Vec2::new(theme::SETTINGS_CONTROL_W, theme::FIELD_HEIGHT),
+                    |row_ui| {
+                        picked = select(
+                            row_ui,
+                            "top10_mode_combo",
+                            current,
+                            &labels,
+                            selected,
+                            theme::SETTINGS_CONTROL_W,
+                        )
+                        .picked;
+                    },
+                );
+                if let Some(i) = picked {
+                    let value = ["off", "auto", "manual"][i];
+                    if self.top10_mode != value {
+                        self.top10_mode = value.to_string();
+                        *changed = true;
+                    }
+                }
+                if self.top10_mode == "manual" {
+                    if let Some(ref m) = self.manifest {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        for cat in &m.catalogs {
+                            let mut checked = self.top10_catalog_ids.contains(&cat.id);
+                            if check_box(ui, &mut checked, &cat.name).changed() {
+                                if checked {
+                                    if !self.top10_catalog_ids.contains(&cat.id) {
+                                        self.top10_catalog_ids.push(cat.id.clone());
+                                    }
+                                } else {
+                                    self.top10_catalog_ids.retain(|id| id != &cat.id);
+                                }
+                                *changed = true;
+                            }
+                        }
+                        ui.spacing_mut().item_spacing.y = theme::SETTINGS_ROW_GAP;
+                    }
+                }
+                // DISABLED: "Etichette sui poster" checkbox — phase 1.3
+                // Original intent: turn labels on the posters ("Nuova uscita", "Con X", ...) on and off.
+                // Why disabled: nothing draws the labels, so the option had no effect.
+                // Re-enable if: the poster labels are drawn and read `poster_labels_enabled`.
+            }
+            5 => {
+                if let Some(p) = self
+                    .profiles
+                    .iter()
+                    .find(|p| self.active_profile_id.as_deref() == Some(p.id.as_str()))
+                {
+                    let name = p.name.clone();
+                    body_text(
+                        ui,
+                        &format!("Profilo attivo: {name}"),
+                        theme::TEXT_BODY,
+                    );
+                }
+                ui.horizontal(|ui| {
+                    if secondary_button(ui, "Cambia profilo", None).clicked() {
+                        self.profile_picked = false;
+                        self.view = View::Profiles;
+                        *close = true;
+                    }
+                    if secondary_button(ui, "Disconnetti", None).clicked() {
+                        self.generation = self.generation.wrapping_add(1);
+                        self.forget_tmdb_key();
+                        self.manifest_loading = false;
+                        self.catalog_queue.clear();
+                        self.show_profile_menu = false;
+                        self.profile_picked = false;
+                        self.last_versions.clear();
+                        self.resume_positions.clear();
+                        if let Some(ref store) = self.watch_store {
+                            store.clear();
+                        }
+                        self.watch_tracker = None;
+                        self.watch_use = None;
+                        self.play_reports = None;
+                        if self.mode == AppMode::Normal {
+                            config::clear_config();
+                            cache::clear_profiles();
+                            self.forget_saved_catalogs();
+                            cache::clear_last_versions();
+                        }
+                        self.forget_saved_images();
+                        self.view = View::Login;
+                        *close = true;
+                    }
+                });
+            }
+            6 => {
+                if secondary_button(ui, "Svuota cache", None).clicked() {
+                    self.forget_saved_catalogs();
+                    self.forget_saved_images();
+                    self.streams_cache.clear();
+                    self.seasons_cache.clear();
+                    self.episodes_cache.clear();
+                }
+            }
+            _ => {
+                let backend_name = self.player.capabilities().backend_name.to_string();
+                body_text(
+                    ui,
+                    &format!("Versione: {}", updater::CURRENT_VERSION),
+                    theme::TEXT_BODY,
+                );
+                body_text(ui, &format!("Backend: {backend_name}"), theme::TEXT_BODY);
+                body_text(ui, &format!("Server: {}", self.base_url), theme::TEXT_BODY);
+
+                if secondary_button(ui, "Cerca aggiornamenti", None).clicked() {
+                    self.last_update_check = Instant::now();
+                    self.check_update_async(ctx);
+                }
+
+                if let Some(s) = self.update_status.clone() {
+                    body_text(ui, &s, theme::TEXT_BODY);
+                }
+
+                if let Some(upd) = self.available_update.clone() {
+                    if primary_button(ui, &format!("Aggiorna v{}", upd.version), None).clicked()
+                    {
+                        self.install_update_async(upd, ctx);
+                    }
+                }
+
+                body_text(ui, state_text(&self.tmdb_key), theme::TEXT_PRIMARY);
+                body_text(ui, KEY_PURPOSE, theme::TEXT_BODY);
+                body_text(ui, KEY_WHERE, theme::TEXT_BODY);
+                body_text(ui, KEY_MEMORY, theme::TEXT_BODY);
+                if let Some(tex) = self.tmdb_logo_texture(ctx) {
+                    let ts = tex.size_vec2();
+                    let draw_w = theme::SETTINGS_LOGO_W;
+                    let draw_h = if ts.x > 0.0 {
+                        draw_w * ts.y / ts.x
+                    } else {
+                        0.0
+                    };
+                    let (rect, _) = ui.allocate_exact_size(
+                        Vec2::new(draw_w, draw_h),
+                        Sense::hover(),
+                    );
+                    ui.painter().image(
+                        tex.id(),
+                        rect,
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        theme::IMAGE_TINT,
+                    );
+                }
+                body_text(ui, ATTRIBUTION, theme::TEXT_BODY);
+                body_text(ui, ATTRIBUTION_IT, theme::TEXT_MUTED);
+            }
+        }
+        ui.add_space(theme::WINDOW_PAD);
+    }
+}

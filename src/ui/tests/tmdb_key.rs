@@ -10,6 +10,7 @@ use crate::mock_jellyfin::{
 };
 use crate::posters::ImageKind;
 use crate::tmdb::TmdbKeyState;
+use crate::theme;
 use crate::types::{CatalogItem, CatalogRef};
 
 use super::*;
@@ -443,15 +444,28 @@ fn scroll_to_last_line(
         vec![egui::Event::PointerMoved(center)],
         |ctx| app.render_settings_modal(ctx),
     );
-    let modal_size = Vec2::new(
-        900.0_f32.min((size.x - 32.0).max(320.0)),
-        580.0_f32.min((size.y - 32.0).max(260.0)),
-    );
-    let screen = Rect::from_min_size(Pos2::ZERO, size);
-    let modal = Rect::from_min_size(screen.center() - modal_size * 0.5, modal_size);
+    let pad = theme::page_padding(size.x);
+    let compact = theme::is_compact(size.x);
+    let sidebar_w = if compact {
+        theme::SETTINGS_SIDEBAR_W_COMPACT
+    } else {
+        theme::SETTINGS_SIDEBAR_W
+    };
+    let gap = if compact {
+        theme::SETTINGS_GAP_COMPACT
+    } else {
+        theme::SETTINGS_GAP
+    };
+    let content_left = pad + sidebar_w + gap;
+    let content_w = theme::SETTINGS_TEXT_W.min((size.x - pad - content_left).max(0.0));
+    let (_, header_texts) = collect_output(&out);
+    let section = header_texts
+        .iter()
+        .find(|t| t.text == "Informazioni" && t.rect.min.x >= content_left - 0.5)
+        .expect("Informazioni section header must be painted");
     let visible = Rect::from_min_max(
-        Pos2::new(modal.left() + 4.0, modal.top() + 60.0),
-        Pos2::new(modal.right() - 4.0, modal.bottom() - 2.0),
+        Pos2::new(content_left, section.rect.max.y + theme::WINDOW_TITLE_GAP),
+        Pos2::new(content_left + content_w, size.y),
     );
     let mut last_seen = None;
     for _ in 0..120 {
@@ -481,7 +495,7 @@ fn scroll_to_last_line(
         );
     }
     panic!(
-        "last line of Informazioni could not be brought into view: last={last_seen:?} visible={visible:?} modal={modal:?}"
+        "last line of Informazioni could not be brought into view: last={last_seen:?} visible={visible:?}"
     );
 }
 
@@ -535,7 +549,11 @@ fn test_settings_info_tab_shows_each_state_texts_logo_and_is_reachable() {
             .find(|(t, _)| t == expected)
             .map(|(_, c)| *c)
             .expect("state sentence has no colour");
-        assert_eq!(state_color, TEXT_PRIMARY, "state sentence colour changed");
+        assert_eq!(
+            state_color,
+            theme::TEXT_PRIMARY,
+            "state sentence colour changed"
+        );
         for (text, color) in &colored {
             if all_states.contains(&text.as_str()) {
                 assert_ne!(
@@ -577,7 +595,11 @@ fn test_settings_info_tab_shows_each_state_texts_logo_and_is_reachable() {
             .find(|(t, _)| t == crate::tmdb::ATTRIBUTION_IT)
             .map(|(_, c)| *c)
             .expect("italian attribution has no colour");
-        assert_eq!(muted_color, TEXT_MUTED, "italian attribution not muted");
+        assert_eq!(
+            muted_color,
+            theme::TEXT_MUTED,
+            "italian attribution not muted"
+        );
 
         let meshes = painted_mesh_infos(&bottom_out, &ctx);
         let logos: Vec<&PaintedMeshInfo> =

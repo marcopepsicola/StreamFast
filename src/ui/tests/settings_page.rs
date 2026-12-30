@@ -1,0 +1,1211 @@
+use std::collections::BTreeSet;
+
+use eframe::egui::{self, Pos2, Rect, Vec2};
+
+use crate::theme;
+use crate::types::CatalogRef;
+use crate::updater::UpdateInfo;
+
+use super::*;
+
+fn settings_ctx() -> egui::Context {
+    let ctx = egui::Context::default();
+    theme::load_fonts(&ctx);
+    ctx
+}
+
+fn settings_sizes() -> [Vec2; 3] {
+    [
+        Vec2::new(900.0, 560.0),
+        Vec2::new(1240.0, 760.0),
+        Vec2::new(1920.0, 1080.0),
+    ]
+}
+
+fn app_with_36_catalogs() -> StreamFastApp {
+    let mut app = make_home_app(vec![], vec![]);
+    app.manifest = Some(Manifest {
+        id: "m".into(),
+        name: "AIO".into(),
+        version: "1.0".into(),
+        description: None,
+        logo: None,
+        types: vec!["movie".into()],
+        catalogs: (1..=36)
+            .map(|i| CatalogRef {
+                media_type: "movie".into(),
+                id: format!("cat{i:02}"),
+                name: format!("Catalogo {i:02}"),
+            })
+            .collect(),
+        search_catalogs: Vec::new(),
+    });
+    app.top10_mode = "manual".into();
+    app.settings_tab = 4;
+    app.show_settings_modal = true;
+    app.base_url = "https://esempio.test".into();
+    app
+}
+
+fn catalog_names() -> Vec<String> {
+    (1..=36).map(|i| format!("Catalogo {i:02}")).collect()
+}
+
+fn is_visible_in_clip(rect: Rect, clip: Rect) -> bool {
+    let r = rect.intersect(clip);
+    r.width() > 0.5 && r.height() > 0.5
+}
+
+/// Checks that the list really uses the window at rest; returns the failure message, if any.
+fn list_uses_window_failure(out: &egui::FullOutput, screen: Rect) -> Option<String> {
+    let names = catalog_names();
+    let all_whole = names.iter().all(|name| {
+        painted_text_with_clips(out, name)
+            .iter()
+            .any(|(rect, clip)| rect_inside_clip(*rect, *clip))
+    });
+    if all_whole {
+        for name in &names {
+            if !painted_text_with_clips(out, name)
+                .iter()
+                .any(|(rect, clip)| is_visible_in_clip(*rect, *clip))
+            {
+                return Some(format!(
+                    "all 36 catalogs are supposed to fit, but {name:?} is not visible"
+                ));
+            }
+        }
+        return None;
+    }
+    let mut lowest: Option<f32> = None;
+    for name in &names {
+        for (rect, clip) in painted_text_with_clips(out, name) {
+            if is_visible_in_clip(rect, clip) {
+                let bottom = rect.intersect(clip).max.y;
+                lowest = Some(match lowest {
+                    Some(cur) => cur.max(bottom),
+                    None => bottom,
+                });
+            }
+        }
+    }
+    let Some(lowest) = lowest else {
+        return Some("no catalog name is visible".to_owned());
+    };
+    let gap = screen.bottom() - lowest;
+    if lowest > screen.bottom() + 0.5 || gap > 60.0 {
+        return Some(format!(
+            "assertion failed: catalog list does not use the window: lowest visible catalog name bottom {:.2} px is {:.2} px from the window bottom {:.2} px (more than 60 px), while 36 catalogs do not all fit",
+            lowest,
+            gap,
+            screen.bottom()
+        ));
+    }
+    None
+}
+
+fn check_catalog_list_at_size(size: Vec2) -> Result<(), String> {
+    let ctx = settings_ctx();
+    let mut app = app_with_36_catalogs();
+    let screen = Rect::from_min_size(Pos2::ZERO, size);
+    let mut out = run_settled_frame(&ctx, size, |ctx| app.render_settings_modal(ctx));
+
+    let rest_failure = list_uses_window_failure(&out, screen);
+
+    let pointer = {
+        let start = painted_text_with_clips(&out, "Catalogo 01")
+            .into_iter()
+            .find(|(rect, clip)| is_visible_in_clip(*rect, *clip))
+            .map(|(_, clip)| clip.center());
+        match start {
+            Some(p) => p,
+            None => Pos2::new(size.x * 0.5, size.y * 0.5),
+        }
+    };
+    out = run_frame(
+        &ctx,
+        size,
+        vec![egui::Event::PointerMoved(pointer)],
+        |ctx| app.render_settings_modal(ctx),
+    );
+
+    let last_name = "Catalogo 36";
+    let last_id = "cat36";
+    let mut found: Option<Rect> = None;
+    if let Some((rect, _)) = painted_text_with_clips(&out, last_name)
+        .into_iter()
+        .find(|(rect, clip)| rect_inside_clip(*rect, *clip))
+    {
+        found = Some(rect);
+    }
+    for _ in 0..120 {
+        if found.is_some() {
+            break;
+        }
+        out = run_frame(
+            &ctx,
+            size,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -40.0),
+                modifiers: egui::Modifiers::NONE,
+            }],
+            |ctx| app.render_settings_modal(ctx),
+        );
+        for _ in 0..4 {
+            out = run_frame(&ctx, size, vec![], |ctx| app.render_settings_modal(ctx));
+            if found.is_none() {
+                if let Some((rect, _)) = painted_text_with_clips(&out, last_name)
+                    .into_iter()
+                    .find(|(rect, clip)| rect_inside_clip(*rect, *clip))
+                {
+                    found = Some(rect);
+                }
+            }
+        }
+        if found.is_none() {
+            if let Some((rect, _)) = painted_text_with_clips(&out, last_name)
+                .into_iter()
+                .find(|(rect, clip)| rect_inside_clip(*rect, *clip))
+            {
+                found = Some(rect);
+            }
+        }
+    }
+    let Some(last_rect) = found else {
+        return Err(format!(
+            "at {size:?}: {last_name:?} was never drawn whole inside its clip rect while scrolling"
+        ));
+    };
+    let pos = last_rect.center();
+    let _ = run_frame(
+        &ctx,
+        size,
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        |ctx| app.render_settings_modal(ctx),
+    );
+    let _ = run_frame(
+        &ctx,
+        size,
+        vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        |ctx| app.render_settings_modal(ctx),
+    );
+    let _ = run_frame(&ctx, size, vec![], |ctx| app.render_settings_modal(ctx));
+    if !app.top10_catalog_ids.contains(&last_id.to_string()) {
+        return Err(format!(
+            "at {size:?}: clicking {last_name:?} at {pos:?} did not put {last_id:?} in {:?}",
+            app.top10_catalog_ids
+        ));
+    }
+    if let Some(message) = rest_failure {
+        return Err(format!("at {size:?}: {message}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn test_last_of_36_catalogs_is_reached_and_ticked() {
+    let failures: Vec<String> = settings_sizes()
+        .into_iter()
+        .filter_map(|size| check_catalog_list_at_size(size).err())
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "36 catalog list checks failed:\n{}",
+        failures.join("\n")
+    );
+}
+
+fn b_app() -> StreamFastApp {
+    let mut app = make_home_app(
+        vec![("c1", "Film"), ("c2", "Serie"), ("c3", "Anime")],
+        vec![],
+    );
+    app.base_url = "https://esempio.test".into();
+    app.active_profile_id = Some("p1".into());
+    app.profiles = vec![Profile {
+        id: "p1".into(),
+        name: "Profilo Uno".into(),
+        uuid: "u1".into(),
+        password: None,
+        avatar_url: None,
+        avatar_rgba: None,
+    }];
+    app
+}
+
+fn make_b_app(name: &str, tab: usize) -> StreamFastApp {
+    let mut app = b_app();
+    app.show_settings_modal = true;
+    app.settings_tab = tab;
+    match name {
+        "tab1_installing" => app.libmpv_installing = true,
+        "tab4_off" => app.top10_mode = "off".into(),
+        "tab4_manual" => app.top10_mode = "manual".into(),
+        "tab7" => {
+            app.update_status = Some("Aggiornamento pronto".into());
+            app.available_update = Some(UpdateInfo {
+                version: "9.9.9".into(),
+                download_url: "https://esempio.test/dl".into(),
+                asset_name: "StreamFast.exe".into(),
+                digest: None,
+            });
+        }
+        _ => {}
+    }
+    app
+}
+
+fn b_scenarios() -> Vec<(&'static str, usize, &'static [&'static str])> {
+    vec![
+        (
+            "tab0",
+            0,
+            &[
+                "APP",
+                "ASPETTO E STILE",
+                "Account",
+                "Audio",
+                "Cache",
+                "Esplorazione",
+                "Informazioni",
+                "Lettore",
+                "Riproduci automaticamente la prima versione",
+                "Riproduzione",
+                "Sottotitoli",
+                "VISIONE",
+            ],
+        ),
+        (
+            "tab1_idle",
+            1,
+            &[
+                "100",
+                "APP",
+                "ASPETTO E STILE",
+                "Account",
+                "Audio",
+                "Backend attivo: mock",
+                "Cache",
+                "Esplorazione",
+                "Informazioni",
+                "Installa libmpv (codec universali)",
+                "Lettore",
+                "Riproduzione",
+                "Sottotitoli",
+                "VISIONE",
+                "Volume iniziale: 100%",
+            ],
+        ),
+        (
+            "tab1_installing",
+            1,
+            &[
+                "100",
+                "APP",
+                "ASPETTO E STILE",
+                "Account",
+                "Audio",
+                "Backend attivo: mock",
+                "Cache",
+                "Esplorazione",
+                "Informazioni",
+                "Lettore",
+                "Riproduzione",
+                "Sottotitoli",
+                "VISIONE",
+                "Volume iniziale: 100%",
+            ],
+        ),
+        (
+            "tab2",
+            2,
+            &[
+                "APP",
+                "ASPETTO E STILE",
+                "Account",
+                "Audio",
+                "Cache",
+                "Esplorazione",
+                "IT",
+                "Informazioni",
+                "Lettore",
+                "Riproduzione",
+                "Sottotitoli",
+                "VISIONE",
+            ],
+        ),
+        (
+            "tab3",
+            3,
+            &[
+                "APP",
+                "ASPETTO E STILE",
+                "Account",
+                "Audio",
+                "Cache",
+                "Esplorazione",
+                "IT",
+                "Informazioni",
+                "Lettore",
+                "Riproduzione",
+                "Sottotitoli",
+                "VISIONE",
+            ],
+        ),
+        (
+            "tab4_off",
+            4,
+            &[
+                "APP",
+                "ASPETTO E STILE",
+                "Account",
+                "Audio",
+                "Cache",
+                "Cataloghi con numeroni Top 10",
+                "Disattivato",
+                "Esplorazione",
+                "Informazioni",
+                "Lettore",
+                "Riproduzione",
+                "Sottotitoli",
+                "VISIONE",
+            ],
+        ),
+        (
+            "tab4_manual",
+            4,
+            &[
+                "APP",
+                "ASPETTO E STILE",
+                "Account",
+                "Anime",
+                "Audio",
+                "Cache",
+                "Cataloghi con numeroni Top 10",
+                "Esplorazione",
+                "Film",
+                "Informazioni",
+                "Lettore",
+                "Manuale",
+                "Riproduzione",
+                "Serie",
+                "Sottotitoli",
+                "VISIONE",
+            ],
+        ),
+        (
+            "tab5",
+            5,
+            &[
+                "APP",
+                "ASPETTO E STILE",
+                "Account",
+                "Audio",
+                "Cache",
+                "Cambia profilo",
+                "Disconnetti",
+                "Esplorazione",
+                "Informazioni",
+                "Lettore",
+                "Profilo attivo: Profilo Uno",
+                "Riproduzione",
+                "Sottotitoli",
+                "VISIONE",
+            ],
+        ),
+        (
+            "tab6",
+            6,
+            &[
+                "APP",
+                "ASPETTO E STILE",
+                "Account",
+                "Audio",
+                "Cache",
+                "Esplorazione",
+                "Informazioni",
+                "Lettore",
+                "Riproduzione",
+                "Sottotitoli",
+                "Svuota cache",
+                "VISIONE",
+            ],
+        ),
+        (
+            "tab7",
+            7,
+            &[
+                "APP",
+                "ASPETTO E STILE",
+                "Account",
+                "Aggiorna v9.9.9",
+                "Aggiornamento pronto",
+                "Audio",
+                "Backend: mock",
+                "Cache",
+                "Cerca aggiornamenti",
+                "Chiave TMDB: non ancora letta dalla tua istanza.",
+                "Esplorazione",
+                "Informazioni",
+                "Lettore",
+                "Questa applicazione usa TMDB e le API di TMDB, ma non è sostenuta, certificata o in altro modo approvata da TMDB.",
+                "Riproduzione",
+                "Serve a trovare loghi, sfondi e immagini degli episodi quando la tua istanza non li ha.",
+                "Server: https://esempio.test",
+                "Si mette nella configurazione della tua istanza AIOStreams: menu Services, scheda TMDB, campo \"TMDB API Key\" oppure \"TMDB Read Access Token\". Salva e riapri StreamFast. La chiave si crea dal proprio account su themoviedb.org, nelle impostazioni, alla voce API.",
+                "Sottotitoli",
+                "StreamFast la tiene solo in memoria e non la salva sul computer.",
+                "This application uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.",
+                "VISIONE",
+                "Versione: 1.3.0",
+            ],
+        ),
+    ]
+}
+
+fn content_viewport_center(out: &egui::FullOutput, sidebar_texts: &[&str]) -> Option<Pos2> {
+    fn walk(
+        shape: &egui::epaint::Shape,
+        clip: Rect,
+        sidebar: &[&str],
+        out: &mut Vec<Rect>,
+    ) {
+        match shape {
+            egui::epaint::Shape::Text(t) => {
+                let text = t.galley.job.text.as_str();
+                if !text.is_empty() && text != "Impostazioni" && !sidebar.contains(&text) {
+                    out.push(clip);
+                }
+            }
+            egui::epaint::Shape::Vec(v) => {
+                for inner in v {
+                    walk(inner, clip, sidebar, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut clips = Vec::new();
+    for cs in &out.shapes {
+        walk(&cs.shape, cs.clip_rect, sidebar_texts, &mut clips);
+    }
+    clips.sort_by(|a, b| {
+        (b.width() * b.height()).total_cmp(&(a.width() * a.height()))
+    });
+    clips.first().map(|clip| clip.center())
+}
+
+fn collect_painted_texts_scrolling(
+    app: &mut StreamFastApp,
+    ctx: &egui::Context,
+    size: Vec2,
+) -> BTreeSet<String> {
+    let mut set = BTreeSet::new();
+    let add = |out: &egui::FullOutput, set: &mut BTreeSet<String>| {
+        let (_, texts) = collect_output(out);
+        for t in texts {
+            if !t.text.is_empty() {
+                set.insert(t.text);
+            }
+        }
+    };
+    let out = run_settled_frame(ctx, size, |ctx| app.render_settings_modal(ctx));
+    add(&out, &mut set);
+    let sidebar_texts = [
+        "VISIONE",
+        "ASPETTO E STILE",
+        "APP",
+        "Riproduzione",
+        "Lettore",
+        "Audio",
+        "Sottotitoli",
+        "Esplorazione",
+        "Account",
+        "Cache",
+        "Informazioni",
+    ];
+    let pointer = content_viewport_center(&out, &sidebar_texts)
+        .unwrap_or_else(|| Pos2::new(size.x * 0.5, size.y * 0.5));
+    let out = run_frame(
+        ctx,
+        size,
+        vec![egui::Event::PointerMoved(pointer)],
+        |ctx| app.render_settings_modal(ctx),
+    );
+    add(&out, &mut set);
+    for _ in 0..40 {
+        let out = run_frame(
+            ctx,
+            size,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -40.0),
+                modifiers: egui::Modifiers::NONE,
+            }],
+            |ctx| app.render_settings_modal(ctx),
+        );
+        add(&out, &mut set);
+        for _ in 0..3 {
+            let out = run_frame(ctx, size, vec![], |ctx| app.render_settings_modal(ctx));
+            add(&out, &mut set);
+        }
+    }
+    set
+}
+
+#[test]
+fn test_every_section_keeps_its_texts() {
+    let size = Vec2::new(1000.0, 700.0);
+    let mut failures = Vec::new();
+    for (name, tab, expected) in b_scenarios() {
+        let ctx = settings_ctx();
+        let mut app = make_b_app(name, tab);
+        let mut actual = collect_painted_texts_scrolling(&mut app, &ctx, size);
+        // The page title is the only text the move may add.
+        actual.remove("Impostazioni");
+        let expected: BTreeSet<String> = expected.iter().map(|s| s.to_string()).collect();
+        if actual != expected {
+            failures.push(format!(
+                "{name} (tab {tab}):\n  expected {expected:?}\n  got      {actual:?}"
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "settings section texts changed:\n{}",
+        failures.join("\n")
+    );
+}
+
+const SIDEBAR_TEXTS: [&str; 11] = [
+    "VISIONE",
+    "ASPETTO E STILE",
+    "APP",
+    "Riproduzione",
+    "Lettore",
+    "Audio",
+    "Sottotitoli",
+    "Esplorazione",
+    "Account",
+    "Cache",
+    "Informazioni",
+];
+
+fn content_column(size: Vec2) -> (f32, f32) {
+    let pad = theme::page_padding(size.x);
+    let compact = theme::is_compact(size.x);
+    let sidebar_w = if compact {
+        theme::SETTINGS_SIDEBAR_W_COMPACT
+    } else {
+        theme::SETTINGS_SIDEBAR_W
+    };
+    let gap = if compact {
+        theme::SETTINGS_GAP_COMPACT
+    } else {
+        theme::SETTINGS_GAP
+    };
+    let left = pad + sidebar_w + gap;
+    let width = theme::SETTINGS_TEXT_W.min((size.x - pad - left).max(0.0));
+    (left, width)
+}
+
+fn rich_settings_app() -> StreamFastApp {
+    let mut app = b_app();
+    app.top10_mode = "manual".into();
+    app.update_status = Some("Aggiornamento pronto".into());
+    app.available_update = Some(UpdateInfo {
+        version: "9.9.9".into(),
+        download_url: "https://esempio.test/dl".into(),
+        asset_name: "StreamFast.exe".into(),
+        digest: None,
+    });
+    app.show_settings_modal = true;
+    app
+}
+
+fn click_pos(
+    ctx: &egui::Context,
+    size: Vec2,
+    pos: Pos2,
+    mut render: impl FnMut(&egui::Context),
+) {
+    let _ = run_frame(ctx, size, vec![egui::Event::PointerMoved(pos)], &mut render);
+    for pressed in [true, false] {
+        let _ = run_frame(
+            ctx,
+            size,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut render,
+        );
+    }
+}
+
+#[test]
+fn test_page_geometry_at_three_sizes_and_all_tabs() {
+    let ctx = settings_ctx();
+    let mut app = rich_settings_app();
+    let sizes = [
+        Vec2::new(900.0, 560.0),
+        Vec2::new(1240.0, 760.0),
+        Vec2::new(1920.0, 1080.0),
+        Vec2::new(900.0, 560.0),
+        Vec2::new(1920.0, 1080.0),
+    ];
+    for (pass, size) in sizes.into_iter().enumerate() {
+        let screen = Rect::from_min_size(Pos2::ZERO, size);
+        let (content_left, _) = content_column(size);
+        for tab in 0..=7usize {
+            app.show_settings_modal = true;
+            app.settings_tab = tab;
+            let out = run_settled_frame(&ctx, size, |ctx| app.render_settings_modal(ctx));
+            let (rects, texts) = collect_output(&out);
+            let full_bg = rects.iter().any(|r| {
+                r.fill == theme::BG
+                    && (r.rect.min - screen.min).length() <= 0.5
+                    && (r.rect.max - screen.max).length() <= 0.5
+            });
+            assert!(
+                full_bg,
+                "pass {pass} size {size:?} tab {tab}: page does not paint a theme::BG rectangle over the whole window"
+            );
+            for t in &texts {
+                assert!(
+                    t.rect.min.x >= screen.left() - 0.5
+                        && t.rect.max.x <= screen.right() + 0.5,
+                    "pass {pass} size {size:?} tab {tab}: text {:?} leaves the window horizontally: {:?}",
+                    t.text,
+                    t.rect
+                );
+                let is_header = t.text == "Impostazioni";
+                let is_sidebar = SIDEBAR_TEXTS.contains(&t.text.as_str())
+                    && t.rect.min.x < content_left - 0.5;
+                if !is_header && !is_sidebar {
+                    assert!(
+                        t.rect.min.x >= content_left - 0.5,
+                        "pass {pass} size {size:?} tab {tab}: content text {:?} starts left of the content column {content_left}: {:?}",
+                        t.text,
+                        t.rect
+                    );
+                }
+                if t.rect.min.x >= content_left - 0.5 {
+                    assert!(
+                        t.rect.width() <= theme::SETTINGS_TEXT_W + 0.5,
+                        "pass {pass} size {size:?} tab {tab}: content text {:?} is wider than {}: width {} at {:?}",
+                        t.text,
+                        theme::SETTINGS_TEXT_W,
+                        t.rect.width(),
+                        t.rect
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn take_scroll_clip(
+    out: &egui::FullOutput,
+    scroll_top: f32,
+    content_left: f32,
+    screen: Rect,
+) -> Vec<Rect> {
+    let mut clips = Vec::new();
+    for cs in &out.shapes {
+        let clip = cs.clip_rect;
+        if clip.min.y >= scroll_top - 4.0
+            && clip.min.y <= scroll_top + 0.5
+            && clip.min.x >= content_left - theme::SETTINGS_CONTENT_INSET - 4.0
+            && clip.min.x <= content_left + 0.5
+            && clip.max.x <= screen.right() + 0.5
+            && clip.max.y <= screen.bottom() + 0.5
+        {
+            clips.push(clip);
+        }
+    }
+    clips
+}
+
+fn check_scrolled_drawing(
+    out: &egui::FullOutput,
+    scroll_top: f32,
+    content_left: f32,
+    screen: Rect,
+    saw_crossing: &mut bool,
+) {
+    let clips = take_scroll_clip(out, scroll_top, content_left, screen);
+    for cs in &out.shapes {
+        if !clips.iter().any(|c| {
+            (*c).min.x == cs.clip_rect.min.x
+                && (*c).min.y == cs.clip_rect.min.y
+                && (*c).max.x == cs.clip_rect.max.x
+                && (*c).max.y == cs.clip_rect.max.y
+        }) {
+            continue;
+        }
+        let mut leaves = Vec::new();
+        clipped_leaves(&cs.shape, cs.clip_rect, &mut leaves);
+        for (shape, clip) in leaves {
+            let raw = shape.visual_bounding_rect();
+            let drawn = raw.intersect(clip);
+            if drawn.width() <= 0.5 || drawn.height() <= 0.5 {
+                continue;
+            }
+            if raw.min.y < scroll_top - 0.5 && raw.max.y > scroll_top + 0.5 {
+                *saw_crossing = true;
+            }
+            assert!(
+                drawn.min.y >= scroll_top - 0.5,
+                "scrolled shape draws above the scroll viewport top {scroll_top}: drawn {:?}, clip {:?}",
+                drawn,
+                clip
+            );
+        }
+    }
+}
+
+#[test]
+fn test_scrolling_draws_nothing_over_header_or_section_name() {
+    for size in settings_sizes() {
+        let ctx = settings_ctx();
+        let (content_left, _) = content_column(size);
+        let screen = Rect::from_min_size(Pos2::ZERO, size);
+        let mut app = app_with_36_catalogs();
+        let out = run_settled_frame(&ctx, size, |ctx| app.render_settings_modal(ctx));
+        let (_, texts) = collect_output(&out);
+        let section = texts
+            .iter()
+            .find(|t| t.text == "Esplorazione" && t.rect.min.x >= content_left - 0.5)
+            .expect("section name must be painted")
+            .rect;
+        let scroll_top = section.max.y + theme::WINDOW_TITLE_GAP;
+        let mut saw_crossing = false;
+        check_scrolled_drawing(&out, scroll_top, content_left, screen, &mut saw_crossing);
+        let pointer = Pos2::new(
+            (content_left - theme::SETTINGS_CONTENT_INSET + screen.right()) * 0.5,
+            (scroll_top + screen.bottom()) * 0.5,
+        );
+        let out = run_frame(
+            &ctx,
+            size,
+            vec![egui::Event::PointerMoved(pointer)],
+            |ctx| app.render_settings_modal(ctx),
+        );
+        check_scrolled_drawing(&out, scroll_top, content_left, screen, &mut saw_crossing);
+        for _ in 0..30 {
+            let out = run_frame(
+                &ctx,
+                size,
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, -40.0),
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                |ctx| app.render_settings_modal(ctx),
+            );
+            check_scrolled_drawing(&out, scroll_top, content_left, screen, &mut saw_crossing);
+            for _ in 0..8 {
+                let out = run_frame(&ctx, size, vec![], |ctx| app.render_settings_modal(ctx));
+                check_scrolled_drawing(
+                    &out,
+                    scroll_top,
+                    content_left,
+                    screen,
+                    &mut saw_crossing,
+                );
+            }
+        }
+        assert!(
+            saw_crossing,
+            "at {size:?}: no catalog row crossed the scroll top edge while scrolling"
+        );
+    }
+}
+
+#[test]
+fn test_escape_closes_dropdown_then_page_and_section_change_clears_dropdown() {
+    let size = Vec2::new(1000.0, 700.0);
+    let ctx = settings_ctx();
+    let mut app = b_app();
+    app.show_settings_modal = true;
+    app.settings_tab = 2;
+    let _ = run_settled_frame(&ctx, size, |ctx| app.render_settings_modal(ctx));
+    click_text(&ctx, size, "IT", |ctx| app.render_settings_modal(ctx));
+    let _ = run_settled_frame(&ctx, size, |ctx| app.render_settings_modal(ctx));
+    assert!(
+        ctx.memory(|m| m.any_popup_open()),
+        "audio select popup did not open"
+    );
+    let _ = run_frame(
+        &ctx,
+        size,
+        vec![key_event(egui::Key::Escape)],
+        |ctx| app.render_settings_modal(ctx),
+    );
+    assert!(
+        !ctx.memory(|m| m.any_popup_open()),
+        "first Esc must close the drop-down"
+    );
+    assert!(
+        app.show_settings_modal,
+        "first Esc must not close the page while a drop-down was open"
+    );
+    let _ = run_frame(
+        &ctx,
+        size,
+        vec![key_event(egui::Key::Escape)],
+        |ctx| app.render_settings_modal(ctx),
+    );
+    assert!(
+        !app.show_settings_modal,
+        "second Esc must close the page"
+    );
+
+    // A drop-down closed by changing section must not swallow the next Esc.
+    let mut app = b_app();
+    app.show_settings_modal = true;
+    app.settings_tab = 2;
+    let _ = run_settled_frame(&ctx, size, |ctx| app.render_settings_modal(ctx));
+    click_text(&ctx, size, "IT", |ctx| app.render_settings_modal(ctx));
+    let _ = run_settled_frame(&ctx, size, |ctx| app.render_settings_modal(ctx));
+    assert!(ctx.memory(|m| m.any_popup_open()), "popup did not open");
+    click_text(&ctx, size, "Cache", |ctx| app.render_settings_modal(ctx));
+    let _ = run_settled_frame(&ctx, size, |ctx| app.render_settings_modal(ctx));
+    assert_eq!(app.settings_tab, 6, "sidebar click must change section");
+    assert!(
+        !ctx.memory(|m| m.any_popup_open()),
+        "changing section must close the drop-down"
+    );
+    let _ = run_frame(
+        &ctx,
+        size,
+        vec![key_event(egui::Key::Escape)],
+        |ctx| app.render_settings_modal(ctx),
+    );
+    assert!(
+        !app.show_settings_modal,
+        "one Esc after a section change must close the page"
+    );
+}
+
+fn home_markers(out: &egui::FullOutput) -> Vec<(String, Pos2)> {
+    let (_, texts) = collect_output(out);
+    let wanted: Vec<String> = (1..=5)
+        .flat_map(|i| [format!("Catalogo {i}"), format!("Film c{i}")])
+        .collect();
+    let mut seen = BTreeSet::new();
+    let mut markers = Vec::new();
+    for t in texts {
+        if wanted.contains(&t.text) && seen.insert(t.text.clone()) {
+            markers.push((t.text, t.rect.min));
+        }
+    }
+    markers
+}
+
+#[test]
+fn test_closing_settings_keeps_catalog_home_and_scroll() {
+    let size = Vec2::new(1000.0, 700.0);
+    let ctx = settings_ctx();
+    let mut rows = Vec::new();
+    for ci in ["c0", "c1", "c2", "c3", "c4", "c5"] {
+        rows.push((
+            ci,
+            vec![CatalogItem {
+                id: format!("film_{ci}"),
+                media_type: "movie".into(),
+                name: format!("Film {ci}"),
+                ..Default::default()
+            }],
+        ));
+    }
+    let catalogs = vec![
+        ("c0", "Catalogo 0"),
+        ("c1", "Catalogo 1"),
+        ("c2", "Catalogo 2"),
+        ("c3", "Catalogo 3"),
+        ("c4", "Catalogo 4"),
+        ("c5", "Catalogo 5"),
+    ];
+    let mut app = make_home_app(catalogs, rows);
+    let out = run_settled_frame(&ctx, size, |ctx| app.draw_frame(ctx));
+    let before_scroll = home_markers(&out);
+    let _ = run_frame(
+        &ctx,
+        size,
+        vec![egui::Event::PointerMoved(Pos2::new(size.x * 0.5, size.y * 0.6))],
+        |ctx| app.draw_frame(ctx),
+    );
+    for _ in 0..8 {
+        let _ = run_frame(
+            &ctx,
+            size,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -60.0),
+                modifiers: egui::Modifiers::NONE,
+            }],
+            |ctx| app.draw_frame(ctx),
+        );
+        for _ in 0..3 {
+            let _ = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
+        }
+    }
+    let out = run_settled_frame(&ctx, size, |ctx| app.draw_frame(ctx));
+    let markers = home_markers(&out);
+    assert!(!markers.is_empty(), "no Home text visible after scrolling");
+    assert!(
+        markers != before_scroll,
+        "Home did not scroll: markers unchanged at {markers:?}"
+    );
+
+    let check_state = |app: &mut StreamFastApp, label: &str| {
+        assert_eq!(
+            app.catalog_modal.as_ref().map(|m| m.0.as_str()),
+            Some("c0"),
+            "{label}: catalog must stay open"
+        );
+        assert_eq!(app.nav, NavFilter::Home, "{label}: nav changed");
+        assert_eq!(app.view, View::Browse, "{label}: view changed");
+        let out = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
+        let now = home_markers(&out);
+        for (text, pos) in &markers {
+            assert!(
+                now.iter().any(|(t, p)| t == text && (*p - *pos).length() <= 0.01),
+                "{label}: Home text {text:?} moved from {pos:?}; now {now:?}"
+            );
+        }
+    };
+
+    app.catalog_modal = Some(("c0".into(), "Catalogo 0".into()));
+    app.show_settings_modal = true;
+    let _ = run_settled_frame(&ctx, size, |ctx| app.draw_frame(ctx));
+    let _ = run_frame(
+        &ctx,
+        size,
+        vec![key_event(egui::Key::Escape)],
+        |ctx| app.draw_frame(ctx),
+    );
+    assert!(!app.show_settings_modal, "Esc must close settings");
+    check_state(&mut app, "closed with Esc");
+
+    app.show_settings_modal = true;
+    let _ = run_settled_frame(&ctx, size, |ctx| app.draw_frame(ctx));
+    let close_center = Pos2::new(
+        size.x - theme::page_padding(size.x) - theme::ICON_PLAIN * 0.5,
+        theme::TOP_BAR_HEIGHT * 0.5,
+    );
+    click_pos(&ctx, size, close_center, |ctx| app.draw_frame(ctx));
+    let _ = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
+    assert!(
+        !app.show_settings_modal,
+        "close icon click must close settings"
+    );
+    check_state(&mut app, "closed with the icon");
+}
+
+#[test]
+fn test_versions_window_waits_while_settings_are_open() {
+    let size = Vec2::new(1000.0, 700.0);
+    let ctx = settings_ctx();
+    let mut app = b_app();
+    app.show_settings_modal = true;
+    app.show_versions_modal = true;
+    let out = run_settled_frame(&ctx, size, |ctx| app.draw_frame(ctx));
+    let (rects, texts) = collect_output(&out);
+    let version_texts: Vec<String> = texts
+        .iter()
+        .filter(|t| t.text == "Scegli versione" || t.text.contains("versioni"))
+        .map(|t| t.text.clone())
+        .collect();
+    assert!(
+        version_texts.is_empty(),
+        "versions window painted while settings open: {version_texts:?}"
+    );
+    assert!(
+        !rects.iter().any(|r| r.fill == BG_SURFACE),
+        "versions window surface painted while settings open"
+    );
+    let _ = run_frame(
+        &ctx,
+        size,
+        vec![key_event(egui::Key::Escape)],
+        |ctx| app.draw_frame(ctx),
+    );
+    assert!(!app.show_settings_modal, "Esc must close settings");
+    assert!(app.show_versions_modal, "settings close must not drop versions");
+    let out = run_settled_frame(&ctx, size, |ctx| app.draw_frame(ctx));
+    let texts = painted_texts(&out);
+    assert!(
+        texts.iter().any(|t| t == "Scegli versione"),
+        "versions window not painted after settings closed: {texts:?}"
+    );
+}
+
+fn run_settings_content_frame(
+    app: &mut StreamFastApp,
+    ctx: &egui::Context,
+    size: Vec2,
+    events: Vec<egui::Event>,
+    changed: &mut bool,
+    close: &mut bool,
+) -> egui::FullOutput {
+    run_frame(ctx, size, events, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let mut content_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt("settings_test_content")
+                    .max_rect(Rect::from_min_size(
+                        Pos2::new(20.0, 20.0),
+                        Vec2::new(theme::SETTINGS_TEXT_W, 600.0),
+                    ))
+                    .layout(egui::Layout::top_down(egui::Align::LEFT)),
+            );
+            content_ui.spacing_mut().item_spacing.y = theme::SETTINGS_ROW_GAP;
+            app.render_settings_tab_content(&mut content_ui, ctx, changed, close);
+        });
+    })
+}
+
+fn settle_settings_content(
+    app: &mut StreamFastApp,
+    ctx: &egui::Context,
+    size: Vec2,
+    changed: &mut bool,
+    close: &mut bool,
+    count: usize,
+) {
+    for _ in 0..count {
+        let _ = run_settings_content_frame(app, ctx, size, vec![], changed, close);
+    }
+}
+
+fn click_settings_content(
+    app: &mut StreamFastApp,
+    ctx: &egui::Context,
+    size: Vec2,
+    pos: Pos2,
+    changed: &mut bool,
+    close: &mut bool,
+) {
+    let _ = run_settings_content_frame(
+        app,
+        ctx,
+        size,
+        vec![egui::Event::PointerMoved(pos)],
+        changed,
+        close,
+    );
+    for pressed in [true, false] {
+        let _ = run_settings_content_frame(
+            app,
+            ctx,
+            size,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            changed,
+            close,
+        );
+    }
+}
+
+#[test]
+fn test_language_select_reports_change_only_for_another_value() {
+    let size = Vec2::new(1000.0, 700.0);
+    let ctx = settings_ctx();
+    let mut app = b_app();
+    app.settings_tab = 2;
+    assert_eq!(app.default_audio_lang, "IT");
+    assert_eq!(app.mode, AppMode::MockDemo);
+    let mut changed = false;
+    let mut close = false;
+    settle_settings_content(&mut app, &ctx, size, &mut changed, &mut close, 6);
+    let out = run_settings_content_frame(&mut app, &ctx, size, vec![], &mut changed, &mut close);
+    let (_, texts) = collect_output(&out);
+    let control_pos = texts
+        .iter()
+        .find(|t| t.text == "IT")
+        .expect("selected audio language text")
+        .rect
+        .center();
+    changed = false;
+    click_settings_content(
+        &mut app,
+        &ctx,
+        size,
+        control_pos,
+        &mut changed,
+        &mut close,
+    );
+    settle_settings_content(&mut app, &ctx, size, &mut changed, &mut close, 4);
+    assert!(ctx.memory(|m| m.any_popup_open()), "select popup must open");
+    let out = run_settings_content_frame(&mut app, &ctx, size, vec![], &mut changed, &mut close);
+    let (_, texts) = collect_output(&out);
+    let current_option = texts
+        .iter()
+        .filter(|t| t.text == "IT")
+        .map(|t| t.rect.center())
+        .find(|c| (*c - control_pos).length() > 1.0)
+        .expect("current option in popup");
+    changed = false;
+    click_settings_content(
+        &mut app,
+        &ctx,
+        size,
+        current_option,
+        &mut changed,
+        &mut close,
+    );
+    settle_settings_content(&mut app, &ctx, size, &mut changed, &mut close, 4);
+    assert_eq!(app.default_audio_lang, "IT");
+    assert!(
+        !changed,
+        "picking the current audio language must not report a change"
+    );
+
+    changed = false;
+    click_settings_content(
+        &mut app,
+        &ctx,
+        size,
+        control_pos,
+        &mut changed,
+        &mut close,
+    );
+    settle_settings_content(&mut app, &ctx, size, &mut changed, &mut close, 4);
+    assert!(ctx.memory(|m| m.any_popup_open()), "select popup must reopen");
+    let out = run_settings_content_frame(&mut app, &ctx, size, vec![], &mut changed, &mut close);
+    let (_, texts) = collect_output(&out);
+    let es_pos = texts
+        .iter()
+        .find(|t| t.text == "ES")
+        .expect("ES option in popup")
+        .rect
+        .center();
+    changed = false;
+    click_settings_content(&mut app, &ctx, size, es_pos, &mut changed, &mut close);
+    settle_settings_content(&mut app, &ctx, size, &mut changed, &mut close, 4);
+    assert_eq!(app.default_audio_lang, "ES");
+    assert!(changed, "picking another audio language must report a change");
+}
