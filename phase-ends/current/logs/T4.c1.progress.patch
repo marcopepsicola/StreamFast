@@ -1,0 +1,5 @@
+# T4.c1 progress patch placeholder
+
+All work done so far is green and committed in the T4.c1 commit (see handoff report).
+No uncommitted code remains in the working tree; Step 3 tests H-L were not started.
+The only untracked/uncommitted files are this progress note and its patch file.

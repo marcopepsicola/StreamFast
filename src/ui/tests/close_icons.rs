@@ -283,6 +283,10 @@ fn test_no_character_used_as_icon_in_ui_and_home_view() {
             "src/ui/settings_view.rs",
             include_str!("../../ui/settings_view.rs"),
         ),
+        (
+            "src/ui/detail_view.rs",
+            include_str!("../../ui/detail_view.rs"),
+        ),
     ] {
         let hits = scan_icon_literals(src);
         assert!(
@@ -529,13 +533,13 @@ fn test_sheet_close_icon_fits_and_takes_no_room() {
         let (rects, texts) = collect_output(&out);
         let sheet = rects
             .iter()
-            .filter(|r| r.fill == BG_SURFACE && r.rect.width() > 300.0)
+            .filter(|r| r.fill == theme::SURFACE && r.rect.width() > 300.0)
             .map(|r| r.rect)
-            .max_by(|a, b| a.width().partial_cmp(&b.width()).unwrap())
+            .max_by(|a, b| a.height().partial_cmp(&b.height()).unwrap())
             .unwrap_or_else(|| panic!("detail sheet not painted at {size:?}"));
         let header = rects
             .iter()
-            .filter(|r| r.fill == BG_HERO && r.rect.width() > 300.0)
+            .filter(|r| r.fill == theme::SURFACE_HOVER && r.rect.width() > 300.0)
             .map(|r| r.rect)
             .max_by(|a, b| a.width().partial_cmp(&b.width()).unwrap())
             .unwrap_or_else(|| panic!("detail header not painted at {size:?}"));
@@ -592,17 +596,16 @@ fn test_sheet_close_icon_fits_and_takes_no_room() {
         let play = rects
             .iter()
             .find(|r| {
-                r.fill == Color32::WHITE
-                    && (r.rect.width() - 144.0).abs() <= 1.0
-                    && (r.rect.height() - 38.0).abs() <= 0.5
+                r.fill == theme::BUTTON_LIGHT
+                    && (r.rect.height() - theme::BUTTON_HEIGHT).abs() <= 0.5
             })
             .unwrap_or_else(|| panic!("Riproduci button not painted at {size:?}"));
         assert!(
-            (play.rect.left() - (header.left() + 28.0)).abs() <= 0.5,
-            "button left {} != header left + 28 at {size:?}",
+            (play.rect.left() - (header.left() + theme::WINDOW_PAD)).abs() <= 0.5,
+            "button left {} != header left + pad at {size:?}",
             play.rect.left()
         );
-        let gap = 8.0 + ctx.style().spacing.item_spacing.y;
+        let gap = theme::SHEET_TITLE_BUTTON_GAP;
         assert!(
             (play.rect.top() - (title.rect.bottom() + gap)).abs() <= 0.5,
             "button top {} != title bottom + {gap} ({}) at {size:?}",
@@ -618,11 +621,11 @@ fn test_sheet_close_icon_fits_and_takes_no_room() {
             .iter()
             .find(|t| t.text == "Film")
             .unwrap_or_else(|| panic!("meta line not painted at {size:?}"));
-        // Content after the header stays right under the CTA block, unaffected by the icon.
-        let below = play.rect.bottom() + ctx.style().spacing.item_spacing.y + 12.0;
+        // Content after the header starts 12 px under it, unaffected by the icon.
+        let below = header.bottom() + theme::SHEET_HEADER_GAP;
         assert!(
             (meta.rect.top() - below).abs() <= 0.5,
-            "meta top {} != button bottom + spacing + 12 ({below}) at {size:?}",
+            "meta top {} != header bottom + gap ({below}) at {size:?}",
             meta.rect.top()
         );
     }

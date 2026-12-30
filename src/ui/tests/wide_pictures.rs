@@ -150,7 +150,7 @@ fn sheet_header_rect(out: &egui::FullOutput) -> Option<Rect> {
     rects
         .iter()
         .filter(|r| {
-            r.fill == BG_HERO && r.rect.height() > 100.0 && r.rect.height() < 459.0
+            r.fill == theme::SURFACE_HOVER && r.rect.height() > 100.0 && r.rect.height() < 459.0
         })
         .map(|r| r.rect)
         .max_by(|a, b| a.width().partial_cmp(&b.width()).unwrap())

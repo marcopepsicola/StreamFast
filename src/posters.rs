@@ -83,6 +83,7 @@ pub enum Priority {
 pub struct ImageJob {
     pub key: ImageKey,
     pub urls: Vec<String>,
+    pub priority: Priority,
 }
 
 struct FrameWant {
@@ -273,6 +274,7 @@ impl ImageShelf {
             .map(|entry| ImageJob {
                 key: entry.key,
                 urls: entry.urls,
+                priority: entry.priority,
             })
             .collect();
         for job in &self.wanted {
@@ -316,6 +318,10 @@ impl ImageShelf {
                     self.queue.finish(&key);
                     continue;
                 }
+                let priority = priorities
+                    .get(&key)
+                    .copied()
+                    .unwrap_or(Priority::Near);
                 self.in_flight += 1;
                 if matches!(
                     priorities.get(&key).copied(),
@@ -328,7 +334,11 @@ impl ImageShelf {
                 } else {
                     self.download_from_tmdb.remove(&key);
                 }
-                out.push(ImageJob { key, urls });
+                out.push(ImageJob {
+                    key,
+                    urls,
+                    priority,
+                });
             }
         }
         out

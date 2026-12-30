@@ -117,7 +117,8 @@ pub(super) fn ramp_texture_id(ctx: &egui::Context) -> egui::TextureId {
 
 /// Fades `rect` (with rounded corners) from transparent at the top to `bottom` at the bottom.
 /// `start_frac` is the fraction of the rect's height that stays clear above the fade (0 fades
-/// the whole rect). One textured `RectShape`, so egui keeps the corners soft.
+/// the whole rect; a negative value starts the fade above the rect). One textured `RectShape`,
+/// so egui keeps the corners soft.
 pub(super) fn paint_rounded_fade(
     painter: &egui::Painter,
     rect: Rect,
@@ -129,8 +130,9 @@ pub(super) fn paint_rounded_fade(
         return;
     }
     let texture_id = ramp_texture_id(painter.ctx());
-    // The ramp texture clamps, so a negative top stays clear above the fade.
-    let uv_min_y = if start_frac > 0.0 {
+    // The ramp texture clamps: the same linear uv map serves a clear start above the rect
+    // (`start_frac > 0`) and a fade already under way at its top (`start_frac < 0`).
+    let uv_min_y = if start_frac != 0.0 {
         1.0 - 1.0 / (1.0 - start_frac)
     } else {
         0.5 / 256.0

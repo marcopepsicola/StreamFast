@@ -1,10 +1,12 @@
 use std::sync::Arc;
 
-use eframe::egui::{self, FontId, Pos2, Rect, Rounding, Vec2};
+use eframe::egui::{self, FontId, Pos2, Rect, Rounding, Stroke, Vec2};
 
 use crate::theme::*;
 
-use super::paint::{paint_soft_fade_extended, paint_texture_cover, FadeSide};
+use super::paint::{
+    cover_uv, paint_rounded_fade, paint_soft_fade_extended, paint_texture_cover, FadeSide,
+};
 
 /// Picture drawn on the right of the hero banner.
 #[derive(Clone, Copy)]
@@ -115,6 +117,45 @@ pub fn hero(
     add_text(&mut text_ui);
 
     rect
+}
+
+/// Draws the title sheet's header picture: only the part of `full` below `view_top`, with
+/// `RADIUS_WINDOW` corners, a `SURFACE_HOVER` fill, the cover-cropped texture whose uv starts at
+/// the scrolled-off share (so the picture does not slide) and a bottom fade to `SURFACE`.
+/// Paints nothing when the visible part is shorter than two corner radii.
+pub fn sheet_picture(
+    painter: &egui::Painter,
+    full: Rect,
+    view_top: f32,
+    tex: Option<&egui::TextureHandle>,
+) {
+    let vis = Rect::from_min_max(
+        Pos2::new(full.left(), full.top().max(view_top)),
+        full.right_bottom(),
+    );
+    if vis.width() <= 0.0 || vis.height() < 2.0 * RADIUS_WINDOW {
+        return;
+    }
+    let rounding = Rounding::same(RADIUS_WINDOW);
+    painter.rect_filled(vis, rounding, SURFACE_HOVER);
+    if let Some(tex) = tex {
+        let mut uv = cover_uv(tex.size_vec2(), full.size(), 0.20);
+        let hidden = (vis.top() - full.top()).max(0.0);
+        if full.height() > 0.0 {
+            uv.min.y += (hidden / full.height()) * uv.height();
+        }
+        painter.add(egui::epaint::RectShape {
+            rect: vis,
+            rounding,
+            fill: IMAGE_TINT,
+            stroke: Stroke::NONE,
+            blur_width: 0.0,
+            fill_texture_id: tex.id(),
+            uv,
+        });
+    }
+    let start_frac = 1.0 - SHEET_HEADER_FADE / vis.height();
+    paint_rounded_fade(painter, vis, RADIUS_WINDOW, SURFACE, start_frac);
 }
 
 /// Hero title galley: bold, TEXT_PRIMARY, `FONT_HERO_TITLE` with -0.5 letter spacing when it

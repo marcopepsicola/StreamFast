@@ -8,6 +8,7 @@ use crate::mock_jellyfin::{
     MOVIE_LOGO_TALL, MOVIE_LOGO_WIDE, MOVIE_NO_LOGO,
 };
 use crate::posters::ImageKey;
+use crate::theme;
 use crate::title_logo::{BANNER_LOGO_MAX, SHEET_LOGO_MAX};
 use crate::types::{CatalogItem, CatalogRef};
 use super::*;
@@ -232,7 +233,7 @@ fn sheet_header_rect(out: &egui::FullOutput) -> Option<Rect> {
     rects
         .iter()
         .filter(|r| {
-            r.fill == BG_HERO && r.rect.height() > 100.0 && r.rect.height() < 459.0
+            r.fill == theme::SURFACE_HOVER && r.rect.height() > 100.0 && r.rect.height() < 459.0
         })
         .map(|r| r.rect)
         .max_by(|a, b| a.width().partial_cmp(&b.width()).unwrap())
@@ -387,7 +388,8 @@ fn test_logo_banner_and_sheet_keep_ratio_size_and_uv() {
             .expect("sheet logo painted");
         check_logo(&mesh, vw, vh, SHEET_LOGO_MAX, header, ctx.pixels_per_point());
         assert!(
-            find_text_inside(&out, &name, 26.0, header).is_none(),
+            find_text_inside(&out, &name, theme::FONT_HERO_TITLE_LONG, header).is_none()
+                && find_text_inside(&out, &name, theme::FONT_WINDOW_TITLE, header).is_none(),
             "written sheet name painted while the logo is shown: {name:?}"
         );
         app.show_detail_modal = false;
@@ -448,12 +450,14 @@ fn test_unusable_logo_shows_written_name_in_banner_and_sheet() {
         app.open_detail(id.to_string(), &ctx);
         let out = run_until(&mut app, &ctx, size, Duration::from_secs(20), |out| {
             sheet_header_rect(out).is_some_and(|header| {
-                find_text_inside(out, &name, 26.0, header).is_some()
+                find_text_inside(out, &name, theme::FONT_HERO_TITLE_LONG, header).is_some()
+                    || find_text_inside(out, &name, theme::FONT_WINDOW_TITLE, header).is_some()
             })
         });
         let header = sheet_header_rect(&out).expect("sheet header painted");
         assert!(
-            find_text_inside(&out, &name, 26.0, header).is_some(),
+            find_text_inside(&out, &name, theme::FONT_HERO_TITLE_LONG, header).is_some()
+                || find_text_inside(&out, &name, theme::FONT_WINDOW_TITLE, header).is_some(),
             "sheet name not painted for {id}"
         );
         assert!(
@@ -767,7 +771,7 @@ fn test_small_windows_keep_banner_and_sheet_contents_inside() {
             logo.rect
         );
         assert!(
-            find_text_inside(&out, "Riproduci", 14.5, header).is_some(),
+            find_text_inside(&out, "Riproduci", theme::FONT_BUTTON, header).is_some(),
             "sheet Riproduci outside header at {size:?}"
         );
         let close_rect = Rect::from_center_size(
@@ -787,13 +791,18 @@ fn test_small_windows_keep_banner_and_sheet_contents_inside() {
         }
         let out = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
         let header = sheet_header_rect(&out).expect("sheet header painted");
-        let header_name = find_text_where(&out, 26.0, header, |t| {
+        let header_name = find_text_where(&out, theme::FONT_HERO_TITLE_LONG, header, |t| {
             t.starts_with("Un Titolo Molto Lungo")
+        })
+        .or_else(|| {
+            find_text_where(&out, theme::FONT_WINDOW_TITLE, header, |t| {
+                t.starts_with("Un Titolo Molto Lungo")
+            })
         })
         .unwrap_or_else(|| panic!("sheet name outside header at {size:?}"));
         assert_eq!(header_name.rows, 1, "sheet name wrapped at {size:?}");
         assert!(
-            find_text_inside(&out, "Riproduci", 14.5, header).is_some(),
+            find_text_inside(&out, "Riproduci", theme::FONT_BUTTON, header).is_some(),
             "sheet Riproduci outside header without logo at {size:?}"
         );
         assert!(

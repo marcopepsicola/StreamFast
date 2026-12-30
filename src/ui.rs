@@ -27,15 +27,15 @@ use crate::posters::{ImageJob, ImageKey, ImageKind, ImageShelf, Priority};
 use crate::server_reports::{Report, ReportSchedule};
 use crate::start_screen::StartScreen;
 use crate::home_view::{
-    draw_banner, draw_catalog_row, draw_continue_row, draw_poster_card, draw_poster_grid,
-    BannerClick, CATALOG_ROW_H, NEAR_CARDS_W,
+    draw_banner, draw_catalog_row, draw_continue_row, draw_poster_grid, BannerClick, CATALOG_ROW_H,
+    NEAR_CARDS_W,
 };
-use crate::theme::{self, bold_family};
+use crate::theme;
 use crate::widgets::{
     cover_uv, notice, paint_vertical_gradient, plain_icon_button, top_bar, Icon, NoticeKind,
     TopBar, TopBarProfile, TopBarUpdate,
 };
-use crate::title_logo::{show_title, TitleLogoWaits, SHEET_LOGO_MAX};
+use crate::title_logo::TitleLogoWaits;
 use crate::types::{
     AioConfig, AudioCodec, CatalogItem, DynamicRange, Episode, ImageRgba, LastVersion, Manifest,
     PlaybackState, PlayerStatus, Profile, Season, StreamVersion, VideoCodec,
@@ -56,9 +56,9 @@ mod screens;
 #[cfg(feature = "screens")]
 pub use screens::run as run_screens;
 
+mod detail_view;
 mod settings_view;
 
-const BG_HERO: Color32 = Color32::from_rgb(16, 18, 25);
 const BG_SURFACE: Color32 = Color32::from_rgb(16, 19, 26);
 const BG_CARD: Color32 = Color32::from_rgb(28, 33, 44);
 const BG_CARD_HOVER: Color32 = Color32::from_rgb(40, 47, 62);
@@ -70,9 +70,8 @@ const PLACEHOLDER_COLOR: Color32 = Color32::from_rgb(102, 110, 124);
 
 const MAX_OPEN_CATALOGS: usize = 4;
 const FIRST_CATALOGS: usize = 4;
-const ROUND_SM: Rounding = Rounding::same(6.0);
 const ROUND_LG: Rounding = Rounding::same(12.0);
-const SCRIM_COLOR: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 128);
+const SCRIM_COLOR: Color32 = theme::SCRIM;
 const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(90);
 const NOTICE_DURATION: Duration = Duration::from_secs(6);
 
@@ -3761,814 +3760,6 @@ impl StreamFastApp {
         }
     }
 
-    fn render_detail_modal(&mut self, ctx: &egui::Context) {
-        if !self.show_detail_modal {
-            return;
-        }
-        let Some(item_id) = self.selected_item_id.clone() else {
-            self.show_detail_modal = false;
-            return;
-        };
-        let Some(item) = self.items_by_id.get(&item_id).cloned() else {
-            self.show_detail_modal = false;
-            return;
-        };
-
-        let header_picture = want_wide_picture(&mut self.images, &item);
-        self.images.want(
-            ImageKind::Logo,
-            &item.id,
-            item.logo.as_slice(),
-            Priority::Featured,
-        );
-        self.images
-            .note_missing(ImageKind::Logo, &item.id, item.logo.as_slice());
-
-        let logo_tex = self.images.get(ImageKind::Logo, &item.id).cloned();
-        let logo_cannot = self
-            .images
-            .cannot_come(ImageKind::Logo, &item.id, item.logo.as_slice());
-        let title_look = self.title_logos.look(
-            &item.id,
-            !logo_cannot,
-            logo_tex.is_some(),
-            logo_cannot,
-            Instant::now(),
-        );
-
-        let series_mode = is_series(&item.media_type);
-        let mut close = !self.show_versions_modal && ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        let mut fetch_movie_versions = false;
-        let mut next_season: Option<(usize, Season)> = None;
-        let mut clicked_ep: Option<Episode> = None;
-        let mut switch_detail_id: Option<String> = None;
-
-        let screen = ctx.screen_rect();
-        // Scrim MUST be strictly BELOW the modal box (Middle < Foreground) so clicks work!
-        egui::Area::new(egui::Id::new("detail_modal_backdrop"))
-            .order(egui::Order::Middle)
-            .fixed_pos(screen.min)
-            .show(ctx, |ui| {
-                let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-                ui.painter().rect_filled(rect, Rounding::ZERO, SCRIM_COLOR);
-                if resp.clicked() && !self.show_versions_modal && !self.show_settings_modal {
-                    close = true;
-                }
-            });
-
-        let modal_w = (screen.width() - 48.0)
-            .clamp(320.0, 860.0)
-            .min((screen.width() - 16.0).max(200.0));
-        let modal_h = (screen.height() - 40.0)
-            .clamp(300.0, 820.0)
-            .min((screen.height() - 16.0).max(200.0));
-        let bd_h = if series_mode {
-            240.0_f32
-        } else {
-            (modal_h * 0.42).clamp(210.0, 320.0)
-        };
-
-        egui::Area::new(egui::Id::new("detail_modal_box"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(BG_SURFACE)
-                    .rounding(Rounding::ZERO)
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(76, 84, 100)))
-                    .inner_margin(Margin::ZERO)
-                    .show(ui, |ui| {
-                        ui.set_width(modal_w);
-                        ui.set_max_height(modal_h);
-
-                        // Keep scrolled content from painting past the sheet's edges.
-                        ui.visuals_mut().clip_rect_margin = 0.0;
-                        egui::ScrollArea::vertical()
-                            .id_salt(("detail_modal_scroll", &item.id))
-                            .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
-                            .max_height(modal_h)
-                            .show(ui, |ui| {
-                                // Top backdrop header with smooth fade
-                                let (top_rect, _) = ui.allocate_exact_size(
-                                    Vec2::new(modal_w, bd_h),
-                                    egui::Sense::hover(),
-                                );
-                                let p = ui.painter();
-                                p.rect_filled(top_rect, Rounding::ZERO, BG_HERO);
-
-                                if let Some(tex) = header_picture.as_ref() {
-                                    // Bias vertical crop upward (0.20) so actors' faces are never clipped.
-                                    let uv = cover_uv(tex.size_vec2(), top_rect.size(), 0.20);
-                                    p.image(tex.id(), top_rect, uv, Color32::WHITE);
-                                }
-                                paint_vertical_gradient(
-                                    p,
-                                    Rect::from_min_max(
-                                        Pos2::new(top_rect.left(), top_rect.bottom() - 160.0),
-                                        top_rect.right_bottom(),
-                                    ),
-                                    Color32::from_rgba_unmultiplied(
-                                        BG_SURFACE.r(),
-                                        BG_SURFACE.g(),
-                                        BG_SURFACE.b(),
-                                        0,
-                                    ),
-                                    BG_SURFACE,
-                                );
-
-                                // Close button top-right
-                                let close_center = Pos2::new(
-                                    top_rect.right() - 30.0,
-                                    top_rect.top() + 30.0,
-                                );
-                                ui.painter().circle_filled(
-                                    close_center,
-                                    18.0,
-                                    theme::PLAY_DISC,
-                                );
-                                let close_square = Rect::from_center_size(
-                                    close_center,
-                                    Vec2::splat(theme::MIN_HIT),
-                                );
-                                let mut close_ui = ui.new_child(
-                                    egui::UiBuilder::new()
-                                        .max_rect(close_square)
-                                        .id_salt("detail_close_btn"),
-                                );
-                                if plain_icon_button(
-                                    &mut close_ui,
-                                    Icon::Close,
-                                    theme::ICON_PLAIN,
-                                    "Chiudi",
-                                )
-                                .clicked()
-                                {
-                                    close = true;
-                                }
-
-                                // Title & Play CTA over bottom of backdrop
-                                let cta_rect = Rect::from_min_max(
-                                    Pos2::new(top_rect.left() + 28.0, top_rect.bottom() - 104.0),
-                                    Pos2::new(top_rect.right() - 28.0, top_rect.bottom() - 8.0),
-                                );
-                                #[allow(deprecated)]
-                                ui.allocate_ui_at_rect(cta_rect, |ui| {
-                                    ui.set_max_width(cta_rect.width());
-                                    ui.vertical(|ui| {
-                                        let max_chars =
-                                            (cta_rect.width() / 15.0).floor().max(16.0) as usize;
-                                        let title_text = truncate_text(&item.name, max_chars);
-                                        let mut title_job = egui::text::LayoutJob::default();
-                                        RichText::new(&title_text)
-                                            .size(26.0)
-                                            .strong()
-                                            .color(Color32::WHITE)
-                                            .append_to(
-                                                &mut title_job,
-                                                ui.style(),
-                                                egui::FontSelection::Default,
-                                                ui.text_valign(),
-                                            );
-                                        title_job.wrap.max_width = ui.available_width();
-                                        title_job.wrap.max_rows = 1;
-                                        title_job.wrap.break_anywhere = true;
-                                        let name_galley =
-                                            ui.fonts(|f| f.layout_job(title_job));
-                                        show_title(
-                                            ui,
-                                            name_galley,
-                                            &title_look,
-                                            logo_tex.as_ref(),
-                                            &item.name,
-                                            SHEET_LOGO_MAX,
-                                        );
-                                        ui.add_space(8.0);
-                                        if !series_mode {
-                                            ui.horizontal(|ui| {
-                                                let btn = egui::Button::new(
-                                                    RichText::new("Riproduci")
-                                                        .size(14.5)
-                                                        .strong()
-                                                        .color(Color32::BLACK),
-                                                )
-                                                .fill(Color32::WHITE)
-                                                .stroke(Stroke::NONE)
-                                                .rounding(Rounding::ZERO)
-                                                .min_size(Vec2::new(144.0, 38.0));
-                                                if ui
-                                                    .add(btn)
-                                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                                    .clicked()
-                                                {
-                                                    fetch_movie_versions = true;
-                                                }
-                                            });
-                                        }
-                                    });
-                                });
-
-                                // Meta + overview
-                                ui.add_space(6.0);
-                                egui::Frame::none()
-                                    .inner_margin(Margin::symmetric(28.0, 6.0))
-                                    .show(ui, |ui| {
-                                        let mut meta = Vec::new();
-                                        meta.push(
-                                            if series_mode { "Serie TV" } else { "Film" }
-                                                .to_string(),
-                                        );
-                                        if let Some(ref yr) = item.release_info {
-                                            meta.push(yr.clone());
-                                        }
-                                        if let Some(ref r) = item.imdb_rating {
-                                            meta.push(format!("IMDb {r}"));
-                                        }
-                                        ui.label(
-                                            RichText::new(meta.join("  |  "))
-                                                .size(13.5)
-                                                .color(TEXT_MUTED),
-                                        );
-                                        ui.add_space(8.0);
-                                        if let Some(ref desc) = item.description {
-                                            let shown_desc = if series_mode {
-                                                desc.clone()
-                                            } else {
-                                                truncate_text(desc, 340)
-                                            };
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(shown_desc)
-                                                        .size(13.5)
-                                                        .color(Color32::from_rgb(220, 224, 232)),
-                                                )
-                                                .wrap(),
-                                            );
-                                        }
-                                        if !item.genres.is_empty() || !item.cast.is_empty() {
-                                            ui.add_space(8.0);
-                                            if !item.cast.is_empty() {
-                                                ui.horizontal_wrapped(|ui| {
-                                                    ui.label(
-                                                        RichText::new("Cast:")
-                                                            .size(12.5)
-                                                            .color(PLACEHOLDER_COLOR),
-                                                    );
-                                                    ui.label(
-                                                        RichText::new(item.cast.join(", "))
-                                                            .size(12.5)
-                                                            .color(TEXT_MUTED),
-                                                    );
-                                                });
-                                            }
-                                            if !item.genres.is_empty() {
-                                                ui.horizontal_wrapped(|ui| {
-                                                    ui.label(
-                                                        RichText::new("Generi:")
-                                                            .size(12.5)
-                                                            .color(PLACEHOLDER_COLOR),
-                                                    );
-                                                    ui.label(
-                                                        RichText::new(item.genres.join(", "))
-                                                            .size(12.5)
-                                                            .color(TEXT_MUTED),
-                                                    );
-                                                });
-                                            }
-                                        }
-
-                                        // Series Seasons Dropdown & Episodes
-                                        if series_mode {
-                                            ui.add_space(20.0);
-                                            ui.horizontal(|ui| {
-                                                ui.label(
-                                                    RichText::new("Episodi")
-                                                        .size(20.0)
-                                                        .strong()
-                                                        .color(Color32::WHITE),
-                                                );
-                                                ui.with_layout(
-                                                    Layout::right_to_left(Align::Center),
-                                                    |ui| {
-                                                        if !self.seasons.is_empty() {
-                                                            let cur_name = self
-                                                                .seasons
-                                                                .get(self.selected_season_idx)
-                                                                .map(|s| s.name.as_str())
-                                                                .unwrap_or("Stagione");
-                                                            egui::ComboBox::from_id_salt(
-                                                                "detail_season_dropdown",
-                                                            )
-                                                            .selected_text(cur_name)
-                                                            .width(160.0)
-                                                            .show_ui(ui, |ui| {
-                                                                for (idx, s) in
-                                                                    self.seasons.iter().enumerate()
-                                                                {
-                                                                    if ui
-                                                                        .selectable_label(
-                                                                            idx == self
-                                                                                .selected_season_idx,
-                                                                            &s.name,
-                                                                        )
-                                                                        .on_hover_cursor(
-                                                                            CursorIcon::PointingHand,
-                                                                        )
-                                                                        .clicked()
-                                                                    {
-                                                                        next_season =
-                                                                            Some((idx, s.clone()));
-                                                                    }
-                                                                }
-                                                            });
-                                                        }
-                                                    },
-                                                );
-                                            });
-                                            ui.add_space(12.0);
-
-                                            if self.episodes_loading {
-                                                ui.horizontal(|ui| {
-                                                    ui.spinner();
-                                                    ui.label(
-                                                        RichText::new("Caricamento episodi...")
-                                                            .color(TEXT_MUTED),
-                                                    );
-                                                });
-                                            } else if let Some(ref err) = self.episodes_error {
-                                                ui.label(
-                                                    RichText::new(err).color(Color32::from_rgb(
-                                                        255, 120, 120,
-                                                    )),
-                                                );
-                                            } else if self.episodes.is_empty() {
-                                                ui.label(
-                                                    RichText::new("Nessun episodio disponibile.")
-                                                        .color(TEXT_MUTED),
-                                                );
-                                            } else {
-                                                let row_w = ui.available_width();
-                                                let season_key = format!(
-                                                    "{}:{}",
-                                                    item.id,
-                                                    self.selected_season_id
-                                                        .as_deref()
-                                                        .unwrap_or("default")
-                                                );
-                                                let has_more = self.episodes.len() > 10;
-                                                let is_expanded =
-                                                    self.expanded_seasons.contains(&season_key);
-                                                let visible_count = if has_more && !is_expanded {
-                                                    10
-                                                } else {
-                                                    self.episodes.len()
-                                                };
-                                                for (idx, ep) in
-                                                    self.episodes.iter().take(visible_count).enumerate()
-                                                {
-                                                    let inner_pad = Margin::symmetric(14.0, 12.0);
-                                                    let mut prepared = egui::Frame::none()
-                                                        .fill(BG_CARD)
-                                                        .stroke(Stroke::new(
-                                                            1.0_f32,
-                                                            BORDER_SUBTLE,
-                                                        ))
-                                                        .rounding(ROUND_SM)
-                                                        .inner_margin(inner_pad)
-                                                        .outer_margin(Margin {
-                                                            left: 0.0,
-                                                            right: 0.0,
-                                                            top: 0.0,
-                                                            bottom: 12.0,
-                                                        })
-                                                        .begin(ui);
-                                                    {
-                                                        let ui = &mut prepared.content_ui;
-                                                        let content_w = (row_w - 28.0).max(200.0);
-                                                        ui.set_width(content_w);
-                                                        ui.horizontal(|ui| {
-                                                            ui.spacing_mut().item_spacing.x = 14.0;
-                                                            let (num_rect, _) = ui
-                                                                .allocate_exact_size(
-                                                                    Vec2::new(26.0, 76.0),
-                                                                    egui::Sense::hover(),
-                                                                );
-                                                            ui.painter().text(
-                                                                num_rect.center(),
-                                                                egui::Align2::CENTER_CENTER,
-                                                                format!("{}", ep.episode_number),
-                                                                FontId::proportional(18.0),
-                                                                TEXT_MUTED,
-                                                            );
-
-                                                            let (thumb_rect, _) = ui
-                                                                .allocate_exact_size(
-                                                                    Vec2::new(134.0, 76.0),
-                                                                    egui::Sense::hover(),
-                                                                );
-                                                            let episode_priority =
-                                                                if thumb_rect.intersects(ui.clip_rect()) {
-                                                                    Some(Priority::Featured)
-                                                                } else if thumb_rect.intersects(near_rect(ui)) {
-                                                                    Some(Priority::Near)
-                                                                } else {
-                                                                    None
-                                                                };
-                                                            if let Some(priority) = episode_priority {
-                                                                self.images.want(
-                                                                    ImageKind::Episode,
-                                                                    &ep.id,
-                                                                    ep.image_url.as_slice(),
-                                                                    priority,
-                                                                );
-                                                                if priority != Priority::Near {
-                                                                    self.images.note_missing(
-                                                                        ImageKind::Episode,
-                                                                        &ep.id,
-                                                                        ep.image_url.as_slice(),
-                                                                    );
-                                                                }
-                                                                let episode_tex = self
-                                                                    .images
-                                                                    .get(ImageKind::Episode, &ep.id);
-                                                                let stand_in = self
-                                                                    .images
-                                                                    .get(ImageKind::Backdrop, &item.id)
-                                                                    .or_else(|| {
-                                                                        self.images.get(
-                                                                            ImageKind::Poster,
-                                                                            &item.id,
-                                                                        )
-                                                                    });
-                                                                if let Some(tex) = episode_tex.or(stand_in) {
-                                                                    let tint = if episode_tex.is_some() {
-                                                                        Color32::WHITE
-                                                                    } else {
-                                                                        Color32::from_gray(165)
-                                                                    };
-                                                                    ui.painter().image(
-                                                                        tex.id(),
-                                                                        thumb_rect,
-                                                                        cover_uv(
-                                                                            tex.size_vec2(),
-                                                                            thumb_rect.size(),
-                                                                            0.5,
-                                                                        ),
-                                                                        tint,
-                                                                    );
-                                                                } else {
-                                                                    ui.painter().rect_filled(
-                                                                        thumb_rect,
-                                                                        ROUND_SM,
-                                                                        Color32::from_gray(30),
-                                                                    );
-                                                                }
-                                                            }
-                                                            let row_hovered = ui
-                                                                .ctx()
-                                                                .pointer_hover_pos()
-                                                                .map(|p| {
-                                                                    thumb_rect
-                                                                        .expand2(Vec2::new(
-                                                                            content_w, 12.0,
-                                                                        ))
-                                                                        .contains(p)
-                                                                })
-                                                                .unwrap_or(false);
-                                                            if row_hovered {
-                                                                ui.painter().rect_filled(
-                                                                    thumb_rect,
-                                                                    Rounding::ZERO,
-                                                                    Color32::from_rgba_unmultiplied(
-                                                                        0, 0, 0, 110,
-                                                                    ),
-                                                                );
-                                                                ui.painter().circle_filled(
-                                                                    thumb_rect.center(),
-                                                                    18.0,
-                                                                    Color32::from_rgba_unmultiplied(
-                                                                        18, 21, 28, 210,
-                                                                    ),
-                                                                );
-                                                                draw_icon_play(
-                                                                    ui.painter(),
-                                                                    thumb_rect.center()
-                                                                        + Vec2::new(1.0, 0.0),
-                                                                    Color32::WHITE,
-                                                                );
-                                                            }
-
-                                                            let text_w = (content_w
-                                                                - 26.0
-                                                                - 134.0
-                                                                - 28.0)
-                                                                .max(120.0);
-                                                            ui.vertical(|ui| {
-                                                                ui.set_width(text_w);
-                                                                ui.set_max_width(text_w);
-                                                                let runtime_text = ep
-                                                                    .runtime_minutes
-                                                                    .map(format_duration_minutes);
-                                                                let runtime_w = runtime_text
-                                                                    .as_deref()
-                                                                    .map(|rt| {
-                                                                        ui.painter()
-                                                                            .layout_no_wrap(
-                                                                                rt.to_string(),
-                                                                                FontId::proportional(
-                                                                                    12.5,
-                                                                                ),
-                                                                                TEXT_MUTED,
-                                                                            )
-                                                                            .size()
-                                                                            .x
-                                                                            + 10.0
-                                                                    })
-                                                                    .unwrap_or(0.0);
-                                                                let title_w = if runtime_w > 0.0 {
-                                                                    (text_w - runtime_w - 6.0)
-                                                                        .max(60.0)
-                                                                } else {
-                                                                    text_w
-                                                                };
-                                                                let mut title_center_y = 0.0_f32;
-                                                                let mut rt_right = 0.0_f32;
-                                                                ui.horizontal(|ui| {
-                                                                    ui.spacing_mut()
-                                                                        .item_spacing
-                                                                        .x = 6.0;
-                                                                    let title_out = ui
-                                                                        .allocate_ui_with_layout(
-                                                                            Vec2::new(title_w, 0.0),
-                                                                            Layout::top_down(
-                                                                                Align::LEFT,
-                                                                            ),
-                                                                            |ui| {
-                                                                                ui.set_max_width(
-                                                                                    title_w,
-                                                                                );
-                                                                                ui.add(
-                                                                                    egui::Label::new(
-                                                                                        RichText::new(
-                                                                                            truncate_text(
-                                                                                                &ep.name,
-                                                                                                72,
-                                                                                            ),
-                                                                                        )
-                                                                                        .family(
-                                                                                            bold_family(ui.ctx()),
-                                                                                        )
-                                                                                        .size(14.5)
-                                                                                        .color(
-                                                                                            Color32::WHITE,
-                                                                                        ),
-                                                                                    )
-                                                                                    .wrap(),
-                                                                                );
-                                                                            },
-                                                                        );
-                                                                    title_center_y =
-                                                                        title_out.response.rect.top()
-                                                                            + 9.5;
-                                                                    if runtime_w > 0.0 {
-                                                                        let (r, _) = ui
-                                                                            .allocate_exact_size(
-                                                                                Vec2::new(
-                                                                                    runtime_w, 19.0,
-                                                                                ),
-                                                                                egui::Sense::hover(),
-                                                                            );
-                                                                        rt_right = r.right();
-                                                                    }
-                                                                });
-                                                                if let Some(ref rt) = runtime_text {
-                                                                    ui.painter().text(
-                                                                        Pos2::new(
-                                                                            rt_right,
-                                                                            title_center_y,
-                                                                        ),
-                                                                        egui::Align2::RIGHT_CENTER,
-                                                                        rt,
-                                                                        FontId::proportional(12.5),
-                                                                        TEXT_MUTED,
-                                                                    );
-                                                                }
-                                                                let desc_text = ep
-                                                                    .description
-                                                                    .as_deref()
-                                                                    .filter(|s| {
-                                                                        !s.trim().is_empty()
-                                                                    })
-                                                                    .map(|s| truncate_text(s, 175))
-                                                                    .or_else(|| {
-                                                                        ep.premiere_date
-                                                                            .as_deref()
-                                                                            .map(|d| {
-                                                                                format!(
-                                                                                    "In arrivo: {d}"
-                                                                                )
-                                                                            })
-                                                                    });
-                                                                if let Some(d) = desc_text {
-                                                                    ui.add_space(4.0);
-                                                                    ui.add(
-                                                                        egui::Label::new(
-                                                                            RichText::new(d)
-                                                                                .size(12.5)
-                                                                                .color(TEXT_MUTED),
-                                                                        )
-                                                                        .wrap(),
-                                                                    );
-                                                                }
-                                                            });
-                                                        });
-                                                    }
-                                                    let card_rect = prepared
-                                                        .content_ui
-                                                        .min_rect()
-                                                        .expand2(Vec2::new(14.0, 12.0));
-                                                    let resp = ui.interact(
-                                                        card_rect,
-                                                        egui::Id::new(("ep_row", idx, &ep.id)),
-                                                        egui::Sense::click(),
-                                                    );
-                                                    if resp.hovered() {
-                                                        prepared.frame.fill = BG_CARD_HOVER;
-                                                        prepared.frame.stroke =
-                                                            Stroke::new(1.0_f32, Color32::WHITE);
-                                                    }
-                                                    prepared.end(ui);
-                                                    if resp
-                                                        .on_hover_cursor(CursorIcon::PointingHand)
-                                                        .clicked()
-                                                    {
-                                                        clicked_ep = Some(ep.clone());
-                                                    }
-                                                }
-                                                if has_more {
-                                                    ui.add_space(4.0);
-                                                    let (div_rect, _) = ui.allocate_exact_size(
-                                                        Vec2::new(row_w, 36.0),
-                                                        egui::Sense::hover(),
-                                                    );
-                                                    let cy = div_rect.center().y;
-                                                    let cx = div_rect.center().x;
-                                                    let btn_r = 16.0_f32;
-                                                    let line_stroke =
-                                                        Stroke::new(1.0_f32, BORDER_SUBTLE);
-                                                    let p = ui.painter();
-                                                    p.line_segment(
-                                                        [
-                                                            Pos2::new(div_rect.left(), cy),
-                                                            Pos2::new(cx - btn_r - 8.0, cy),
-                                                        ],
-                                                        line_stroke,
-                                                    );
-                                                    p.line_segment(
-                                                        [
-                                                            Pos2::new(cx + btn_r + 8.0, cy),
-                                                            Pos2::new(div_rect.right(), cy),
-                                                        ],
-                                                        line_stroke,
-                                                    );
-                                                    let btn_rect = Rect::from_center_size(
-                                                        Pos2::new(cx, cy),
-                                                        Vec2::splat(btn_r * 2.0),
-                                                    );
-                                                    let btn_resp = ui.interact(
-                                                        btn_rect,
-                                                        egui::Id::new(("ep_expand", &season_key)),
-                                                        egui::Sense::click(),
-                                                    );
-                                                    p.circle_filled(
-                                                        Pos2::new(cx, cy),
-                                                        btn_r,
-                                                        if btn_resp.hovered() {
-                                                            BG_CARD_HOVER
-                                                        } else {
-                                                            BG_CARD
-                                                        },
-                                                    );
-                                                    p.circle_stroke(
-                                                        Pos2::new(cx, cy),
-                                                        btn_r,
-                                                        Stroke::new(
-                                                            1.2_f32,
-                                                            if btn_resp.hovered() {
-                                                                Color32::WHITE
-                                                            } else {
-                                                                Color32::from_rgb(130, 140, 160)
-                                                            },
-                                                        ),
-                                                    );
-                                                    let chev_s = Stroke::new(2.0_f32, Color32::WHITE);
-                                                    let dy = if is_expanded { -3.0 } else { 3.0 };
-                                                    p.line_segment(
-                                                        [
-                                                            Pos2::new(cx - 5.5, cy - dy),
-                                                            Pos2::new(cx, cy + dy),
-                                                        ],
-                                                        chev_s,
-                                                    );
-                                                    p.line_segment(
-                                                        [
-                                                            Pos2::new(cx, cy + dy),
-                                                            Pos2::new(cx + 5.5, cy - dy),
-                                                        ],
-                                                        chev_s,
-                                                    );
-                                                    if btn_resp
-                                                        .on_hover_cursor(CursorIcon::PointingHand)
-                                                        .clicked()
-                                                    {
-                                                        if is_expanded {
-                                                            self.expanded_seasons
-                                                                .remove(&season_key);
-                                                        } else {
-                                                            self.expanded_seasons
-                                                                .insert(season_key);
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-
-                                        // "Altri titoli simili" shown on both Movies and Series (after episodes).
-                                        let similar =
-                                            select_similar_movies(&item, &self.items_by_id, 8);
-                                        if !similar.is_empty() {
-                                            ui.add_space(20.0);
-                                            ui.label(
-                                                RichText::new("Altri titoli simili")
-                                                    .size(18.0)
-                                                    .strong()
-                                                    .color(Color32::WHITE),
-                                            );
-                                            ui.add_space(10.0);
-                                            let avail_w = ui.available_width();
-                                            let gap = 14.0_f32;
-                                            let aspect = theme::POSTER_W / theme::POSTER_H;
-                                            let cols = ((avail_w + gap) / (96.0 + gap))
-                                                .floor()
-                                                .clamp(1.0, 4.0);
-                                            let sim_w = ((avail_w - gap * (cols - 1.0)) / cols)
-                                                .floor();
-                                            let sim_h = (sim_w / aspect).round();
-                                            let near = near_rect(ui);
-                                            for chunk in similar.chunks(cols as usize) {
-                                                ui.horizontal(|ui| {
-                                                    ui.spacing_mut().item_spacing.x = gap;
-                                                    for sim in chunk {
-                                                        if draw_poster_card(
-                                                            ui,
-                                                            sim,
-                                                            &mut self.images,
-                                                            Priority::Featured,
-                                                            near,
-                                                            Vec2::new(sim_w, sim_h),
-                                                        ) {
-                                                            switch_detail_id = Some(sim.id.clone());
-                                                        }
-                                                    }
-                                                });
-                                                ui.add_space(gap - ui.spacing().item_spacing.y);
-                                            }
-                                        }
-                                        ui.add_space(20.0);
-                                    });
-                            });
-                    });
-            });
-
-        if let Some(next_id) = switch_detail_id {
-            self.open_detail(next_id, ctx);
-            return;
-        }
-        if close {
-            self.show_detail_modal = false;
-            if !self.show_versions_modal {
-                self.selected_episode_id = None;
-                self.selected_episode_label = None;
-            }
-        }
-        if fetch_movie_versions {
-            self.selected_episode_id = None;
-            self.selected_episode_label = None;
-            let yr = item.release_info.as_deref().unwrap_or("");
-            self.load_streams(&item.media_type, &item.id, &item.name, yr, ctx);
-        }
-        if let Some((idx, s)) = next_season {
-            self.selected_season_idx = idx;
-            self.load_episodes(&item.id, s, ctx);
-        }
-        if let Some(ep) = clicked_ep {
-            let lbl = format!("S{:02}E{:02} · {}", ep.season_number, ep.episode_number, ep.name);
-            let yr = item.release_info.as_deref().unwrap_or("");
-            self.selected_episode_id = Some(ep.id.clone());
-            self.selected_episode_label = Some(lbl.clone());
-            self.load_streams("series", &ep.id, &lbl, yr, ctx);
-        }
-    }
-
     fn render_versions_modal(&mut self, ctx: &egui::Context) {
         if !self.show_versions_modal {
             self.versions_scroll_pending = true;
@@ -7471,29 +6662,59 @@ mod tests {
 
         let modal_rect = rects
             .iter()
-            .find(|r| r.fill == BG_SURFACE && r.rect.width() > 500.0)
+            .filter(|r| r.fill == theme::SURFACE && r.rect.width() > 500.0)
+            .max_by(|a, b| a.rect.height().partial_cmp(&b.rect.height()).unwrap())
             .expect("modal surface rect")
             .rect;
 
-        let mut ep_cards: Vec<Rect> = rects
+        let mut pics: Vec<Rect> = rects
             .iter()
-            .filter(|r| r.fill == BG_CARD && r.rect.width() > 400.0 && r.rect.height() >= 80.0)
+            .filter(|r| {
+                (r.rect.width() - theme::EPISODE_PIC_W).abs() < 0.5
+                    && (r.rect.height() - theme::EPISODE_PIC_H).abs() < 0.5
+            })
             .map(|r| r.rect)
             .collect();
-        ep_cards.sort_by(|a, b| a.top().total_cmp(&b.top()));
-        assert_eq!(ep_cards.len(), 3, "expected 3 episode cards, got {}", ep_cards.len());
+        pics.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        assert_eq!(pics.len(), 3, "expected 3 episode rows, got {}", pics.len());
+
+        let mut ep_cards: Vec<Rect> = Vec::new();
+        for (i, pic) in pics.iter().enumerate() {
+            let top_bound = if i > 0 {
+                (pics[i - 1].center().y + pic.center().y) * 0.5
+            } else {
+                f32::NEG_INFINITY
+            };
+            let bot_bound = if i + 1 < pics.len() {
+                (pic.center().y + pics[i + 1].center().y) * 0.5
+            } else {
+                f32::INFINITY
+            };
+            let mut content = *pic;
+            for t in &texts {
+                let c = t.rect.center();
+                if c.y > top_bound
+                    && c.y < bot_bound
+                    && c.x > modal_rect.left()
+                    && c.x < modal_rect.right()
+                {
+                    content = content.union(t.rect);
+                }
+            }
+            ep_cards.push(content.expand2(Vec2::new(0.0, theme::EPISODE_ROW_PAD_Y)));
+        }
 
         for (i, card) in ep_cards.iter().enumerate() {
             assert!(
                 card.right() <= modal_rect.right() + 0.5,
-                "episode card {i} overflows modal right edge: {} > {}",
+                "episode row {i} overflows modal right edge: {} > {}",
                 card.right(),
                 modal_rect.right()
             );
             if i > 0 {
                 let gap = card.top() - ep_cards[i - 1].bottom();
                 assert!(
-                    gap >= 12.0,
+                    gap >= theme::EPISODE_ROW_GAP - 0.01,
                     "episode vertical gap too small between {}/{i}: {gap:.2}px",
                     i - 1
                 );
@@ -7505,7 +6726,7 @@ mod tests {
             .expect("runtime label must remain visible");
         assert!(
             runtime_lbl.rect.right() <= ep_cards[0].right() + 1.0,
-            "runtime label pushed outside ep card: {} > {}",
+            "runtime label pushed outside episode row: {} > {}",
             runtime_lbl.rect.right(),
             ep_cards[0].right()
         );
@@ -7573,14 +6794,15 @@ mod tests {
             let (rects, _) = collect_output(&out);
             let modal = rects
                 .iter()
-                .find(|r| r.fill == BG_SURFACE && r.rect.width() > 300.0)
+                .filter(|r| r.fill == theme::SURFACE && r.rect.width() > 300.0)
+                .max_by(|a, b| a.rect.height().partial_cmp(&b.rect.height()).unwrap())
                 .expect("detail modal surface")
                 .rect;
             let mut seen: Vec<(String, Rect)> = Vec::new();
             let record = |out: &egui::FullOutput, seen: &mut Vec<(String, Rect)>| {
                 let (rects, texts) = collect_output(out);
                 for r in rects.iter().filter(|r| {
-                    r.fill == theme::SURFACE
+                    r.fill == theme::CONTROL
                         && r.rect.width() >= 80.0
                         && r.rect.width() <= 240.0
                         && r.rect.height() >= 120.0
@@ -7691,7 +6913,7 @@ mod tests {
     }
 
     fn is_poster_rect(r: &PaintedRect) -> bool {
-        r.fill == theme::SURFACE
+        r.fill == theme::CONTROL
             && r.rect.width() >= 80.0
             && r.rect.width() <= 240.0
             && r.rect.height() >= 120.0
@@ -7706,7 +6928,8 @@ mod tests {
         let (rects, _) = collect_output(&out);
         let modal = rects
             .iter()
-            .find(|r| r.fill == BG_SURFACE && r.rect.width() > 300.0)
+            .filter(|r| r.fill == theme::SURFACE && r.rect.width() > 300.0)
+            .max_by(|a, b| a.rect.height().partial_cmp(&b.rect.height()).unwrap())
             .expect("detail sheet surface")
             .rect;
 
@@ -7720,10 +6943,10 @@ mod tests {
                 clipped_leaves(&cs.shape, cs.clip_rect, &mut leaves);
                 for (shape, clip) in leaves {
                     if let egui::epaint::Shape::Rect(r) = shape {
-                        if r.fill == SCRIM_COLOR || r.fill == BG_SURFACE {
+                        if r.fill == theme::SCRIM || r.fill == theme::SURFACE {
                             continue;
                         }
-                        if r.fill == theme::SURFACE
+                        if r.fill == theme::CONTROL
                             && r.rect.width() >= 80.0
                             && r.rect.width() <= 240.0
                             && r.rect.height() >= 120.0
@@ -7843,7 +7066,8 @@ mod tests {
         let (rects, _) = collect_output(&out);
         let modal = rects
             .iter()
-            .find(|r| r.fill == BG_SURFACE && r.rect.width() > 300.0)
+            .filter(|r| r.fill == theme::SURFACE && r.rect.width() > 300.0)
+            .max_by(|a, b| a.rect.height().partial_cmp(&b.rect.height()).unwrap())
             .expect("detail sheet surface")
             .rect;
         assert!(
@@ -16823,6 +16047,7 @@ mod tests {
         let job = ImageJob {
             key: ImageKey::new(ImageKind::Poster, crate::mock_jellyfin::MOVIE_LOGO_WIDE),
             urls: vec![bad.clone(), good, never],
+            priority: Priority::Featured,
         };
         let image = fetch_first_image(&client, &job).expect("second address works");
         assert!(image.width > 0 && image.height > 0);
@@ -16855,6 +16080,7 @@ mod tests {
         let bad_job = ImageJob {
             key: ImageKey::new(ImageKind::Poster, "all_bad"),
             urls: vec![bad, url(crate::mock_jellyfin::MOVIE_NO_IMAGES)],
+            priority: Priority::Featured,
         };
         assert!(fetch_first_image(&client, &bad_job).is_none());
         let records = server.requests();
@@ -19233,4 +18459,5 @@ mod tests {
     mod home_frame;
     mod style_check;
     mod settings_page;
+    mod detail_sheet;
 }

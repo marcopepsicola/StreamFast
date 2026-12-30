@@ -14,6 +14,12 @@ pub const ERROR: Color32 = Color32::from_rgb(0xf2, 0x7a, 0x7a);
 pub const ACCENT: Color32 = Color32::from_rgb(229, 9, 20); // was Color32::from_rgb(0xe8, 0xb8, 0x6d)
 // Premultiplied values matching Color32::from_rgba_unmultiplied (not const in egui 0.29).
 pub const SCRIM_NAME: Color32 = Color32::from_rgba_premultiplied(10, 10, 12, 230); // was SCRIM_MID (4, 5, 9, 110)
+/// Scrim behind modal windows.
+pub const SCRIM: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 128);
+/// Dimming over an episode picture standing in for the title's own picture.
+pub const SCRIM_STAND_IN: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 90);
+/// Dimming over an episode picture while its row is hovered or focused.
+pub const SCRIM_THUMB: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 110);
 pub const BAR_TRACK: Color32 = Color32::from_rgba_premultiplied(70, 70, 72, 150); // was (9, 10, 15, 155)
 pub const SURFACE_HOVER: Color32 = Color32::from_rgb(32, 32, 36); // was Color32::from_rgb(27, 31, 42)
 /// Outline of standard egui controls on pages not redrawn yet.
@@ -178,6 +184,78 @@ pub const RANK_WIDTH: f32 = 80.0; // was 76.0
 pub const RANK_WIDTH_WIDE: f32 = 132.0; // was 124.0
 /// Letter spacing of a two-digit rank number.
 pub const RANK_LETTER_SPACING: f32 = -6.0;
+/// Height of the title sheet header picture's bottom fade.
+pub const SHEET_HEADER_FADE: f32 = 160.0;
+/// Radius of the title sheet close button disc.
+pub const SHEET_CLOSE_RADIUS: f32 = 18.0;
+/// Distance of the title sheet close disc centre from the header top and right.
+pub const SHEET_CLOSE_INSET: f32 = 30.0;
+/// Distance from the sheet header bottom to the film title block's top.
+pub const SHEET_TITLE_TOP_FILM: f32 = 104.0;
+/// Distance from the sheet header bottom to the series title block's top.
+pub const SHEET_TITLE_TOP_SERIES: f32 = 80.0;
+/// Gap between the sheet title and its play button.
+pub const SHEET_TITLE_BUTTON_GAP: f32 = 8.0;
+/// Gap between the sheet header and the flowing content below it.
+pub const SHEET_HEADER_GAP: f32 = 12.0;
+/// Gap between the sheet facts line and the overview.
+pub const SHEET_FACTS_GAP: f32 = 8.0;
+/// Gap between the sheet overview and the Cast and Genres lines.
+pub const SHEET_OVERVIEW_GAP: f32 = 12.0;
+/// Gap between the sheet Cast and Genres lines.
+pub const SHEET_META_GAP: f32 = 4.0;
+/// Gap between a Cast or Genres label and its value.
+pub const SHEET_LABEL_GAP: f32 = 8.0;
+/// Gap before the series episodes heading in the sheet.
+pub const SHEET_SERIES_GAP: f32 = 28.0;
+/// Gap between a sheet section heading and its contents.
+pub const SHEET_HEADING_GAP: f32 = 12.0;
+/// Gap before the similar titles section in the sheet.
+pub const SHEET_SIMILAR_GAP: f32 = 28.0;
+/// Character limit of a film overview in the sheet.
+pub const SHEET_OVERVIEW_CHARS: usize = 340;
+/// Minimum column width of the similar titles grid in the sheet.
+pub const SHEET_SIMILAR_MIN_W: f32 = 96.0;
+/// Maximum columns of the similar titles grid in the sheet.
+pub const SHEET_SIMILAR_MAX_COLS: f32 = 4.0;
+/// Number of similar titles shown in the sheet.
+pub const SHEET_SIMILAR_LIMIT: usize = 8;
+/// Width of the season select in the sheet.
+pub const SHEET_SEASON_SELECT_W: f32 = 160.0;
+/// Number of episode rows shown before expanding the season.
+pub const EPISODE_VISIBLE_COUNT: usize = 10;
+/// Minimum content height of an episode row (the picture height).
+pub const EPISODE_ROW_MIN_H: f32 = 76.0;
+/// Vertical padding of an episode row above and below its content.
+pub const EPISODE_ROW_PAD_Y: f32 = 12.0;
+/// Gap between consecutive episode rows.
+pub const EPISODE_ROW_GAP: f32 = 4.0;
+/// Width of the episode number column.
+pub const EPISODE_NUM_W: f32 = 28.0;
+/// Gap between the episode row parts.
+pub const EPISODE_GAP: f32 = 14.0;
+/// Width of an episode picture.
+pub const EPISODE_PIC_W: f32 = 134.0;
+/// Height of an episode picture.
+pub const EPISODE_PIC_H: f32 = 76.0;
+/// Gap between an episode name and its runtime.
+pub const EPISODE_RUNTIME_GAP: f32 = 10.0;
+/// Gap between an episode name line and its overview.
+pub const EPISODE_TEXT_GAP: f32 = 4.0;
+/// Character limit of an episode overview in its row.
+pub const EPISODE_OVERVIEW_CHARS: usize = 175;
+/// Maximum lines of an episode name in its row.
+pub const EPISODE_TITLE_LINES: usize = 2;
+/// Radius of the play disc over a hovered episode picture.
+pub const EPISODE_PLAY_RADIUS: f32 = 18.0;
+/// Size of the play icon over a hovered episode picture.
+pub const EPISODE_PLAY_ICON: f32 = 20.0;
+/// Gap above the round show-more button.
+pub const EPISODE_EXPAND_GAP: f32 = 8.0;
+/// Radius of the round show-more button disc.
+pub const EPISODE_EXPAND_RADIUS: f32 = 16.0;
+/// Size of the chevron icon of the round show-more button.
+pub const EPISODE_EXPAND_ICON: f32 = 18.0;
 
 // Font sizes
 pub const FONT_BODY: f32 = 15.0; // was 14.0

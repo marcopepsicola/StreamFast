@@ -231,18 +231,19 @@ pub fn loading_card(ui: &mut egui::Ui, size: Vec2) -> Response {
     response
 }
 
-/// Clickable card standing in for a missing image, showing its name centred in muted text.
-pub fn missing_image_card(
+fn missing_image_impl(
     ui: &mut egui::Ui,
     size: Vec2,
     name: &str,
     progress: Option<f32>,
+    bg: Color32,
+    bg_hover: Color32,
 ) -> Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     if ui.is_rect_visible(rect) {
         let hovered = ui.is_enabled() && response.hovered();
         let rounding = RADIUS_CARD;
-        let bg = if hovered { SURFACE_HOVER } else { SURFACE };
+        let bg = if hovered { bg_hover } else { bg };
         let fg = if hovered { TEXT_PRIMARY } else { TEXT_MUTED };
         let painter = ui.painter();
         painter.rect_filled(rect, Rounding::same(rounding), bg);
@@ -293,6 +294,27 @@ pub fn missing_image_card(
         }
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Clickable card standing in for a missing image, showing its name centred in muted text.
+pub fn missing_image_card(
+    ui: &mut egui::Ui,
+    size: Vec2,
+    name: &str,
+    progress: Option<f32>,
+) -> Response {
+    missing_image_impl(ui, size, name, progress, SURFACE, SURFACE_HOVER)
+}
+
+/// Clickable card standing in for a missing image on a `SURFACE` window: same as
+/// [`missing_image_card`] with `CONTROL` fill and `CONTROL_HOVER` on hover.
+pub fn missing_image_card_on_window(
+    ui: &mut egui::Ui,
+    size: Vec2,
+    name: &str,
+    progress: Option<f32>,
+) -> Response {
+    missing_image_impl(ui, size, name, progress, CONTROL, CONTROL_HOVER)
 }
 
 /// Width of a rank number: narrow for one digit, wide for two or more.

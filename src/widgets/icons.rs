@@ -6,6 +6,8 @@ pub enum Icon {
     Close,
     ChevronLeft,
     ChevronRight,
+    ChevronDown,
+    ChevronUp,
     Info,
     /// Circle with an exclamation mark, the sign of [`Icon::Info`] upside down.
     Alert,
@@ -41,6 +43,18 @@ pub fn draw_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32
         Icon::ChevronRight => {
             painter.add(egui::Shape::line(
                 vec![p(0.38, 0.24), p(0.64, 0.50), p(0.38, 0.76)],
+                stroke,
+            ));
+        }
+        Icon::ChevronDown => {
+            painter.add(egui::Shape::line(
+                vec![p(0.24, 0.38), p(0.50, 0.64), p(0.76, 0.38)],
+                stroke,
+            ));
+        }
+        Icon::ChevronUp => {
+            painter.add(egui::Shape::line(
+                vec![p(0.24, 0.62), p(0.50, 0.36), p(0.76, 0.62)],
                 stroke,
             ));
         }

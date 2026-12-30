@@ -14,9 +14,9 @@ use crate::types::CatalogItem;
 use crate::ui::{is_series, near_rect, near_rect_for, show_item_menu, NEAR_AHEAD_VIEW};
 use crate::widgets::{
     continue_card_height, continue_card_missing, continue_card_texture, hero, hero_facts,
-    hero_name, hero_overview, loading_card, missing_image_card, poster_card_texture,
-    primary_button, rank_number, rank_width, row_edges, row_header, secondary_button,
-    HeroPicture, Icon, RowEdges, RowHeader, RowStep,
+    hero_name, hero_overview, loading_card, missing_image_card, missing_image_card_on_window,
+    poster_card_texture, primary_button, rank_number, rank_width, row_edges, row_header,
+    secondary_button, HeroPicture, Icon, RowEdges, RowHeader, RowStep,
 };
 
 /// Least sideways reach of a row's near rectangle, at least one arrow step.
@@ -316,7 +316,8 @@ pub(crate) fn home_row(
 }
 
 /// Draws one poster card at the cursor, or only takes its room when far from `near`.
-/// Returns whether the card was clicked.
+/// Returns whether the card was clicked. `on_window` picks the missing-picture card for a
+/// `SURFACE` window instead of the page's `SURFACE` card.
 pub(crate) fn draw_poster_card(
     ui: &mut egui::Ui,
     item: &CatalogItem,
@@ -324,6 +325,7 @@ pub(crate) fn draw_poster_card(
     view_priority: Priority,
     near: Rect,
     size: Vec2,
+    on_window: bool,
 ) -> bool {
     let rect = Rect::from_min_size(ui.cursor().min, size);
     if !rect.intersects(near) {
@@ -349,6 +351,7 @@ pub(crate) fn draw_poster_card(
         .and_then(|p| p.is_finite().then_some(p / 100.0));
     let resp = match images.get(ImageKind::Poster, &item.id) {
         Some(tex) => poster_card_texture(ui, size, tex, &item.name, progress),
+        None if on_window => missing_image_card_on_window(ui, size, &item.name, progress),
         None => missing_image_card(ui, size, &item.name, progress),
     };
     show_item_menu(&resp, item);
@@ -459,7 +462,7 @@ pub(crate) fn draw_catalog_row(
             if show_top10 && rank_number(ui, index + 1, theme::POSTER_H).clicked() {
                 clicked = Some(item.id.clone());
             }
-            if draw_poster_card(ui, item, images, Priority::Visible, near, card_size) {
+            if draw_poster_card(ui, item, images, Priority::Visible, near, card_size, false) {
                 clicked = Some(item.id.clone());
             }
         }
@@ -533,6 +536,7 @@ pub(crate) fn draw_poster_grid(
                             Priority::Visible,
                             near,
                             Vec2::new(card_w, poster_h),
+                            false,
                         ) {
                             clicked = Some(item.id.clone());
                         }

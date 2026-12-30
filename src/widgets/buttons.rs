@@ -3,12 +3,53 @@ use eframe::egui::{self, Color32, FontId, Pos2, Rect, Response, Rounding, Sense,
 use crate::theme::*;
 
 use super::icons::{draw_icon, Icon};
-use super::paint::{one_line, paint_focus};
+use super::paint::{one_line, paint_focus, paint_focus_outside};
 
 /// Borderless icon button with a `MIN_HIT` square hit area; icon only, brighter on hover.
 pub fn plain_icon_button(ui: &mut egui::Ui, icon: Icon, icon_size: f32, tooltip: &str) -> Response {
     let (id, rect) = ui.allocate_space(Vec2::splat(MIN_HIT));
     plain_icon_at(ui, rect, id, icon, icon_size, tooltip)
+}
+
+/// Round show-more button centred in the column: `MIN_HIT` square hit area, disc of radius
+/// `EPISODE_EXPAND_RADIUS` (`CONTROL`, `CONTROL_HOVER` on hover), chevron icon and a focus ring
+/// outside the disc. Pointing hand, no tooltip.
+pub fn expand_button(ui: &mut egui::Ui, expanded: bool) -> Response {
+    let enabled = ui.is_enabled();
+    let width = ui.available_width().max(0.0);
+    let (row_rect, _) = ui.allocate_exact_size(Vec2::new(width, MIN_HIT), Sense::hover());
+    let hit = Rect::from_center_size(row_rect.center(), Vec2::splat(MIN_HIT));
+    let response = ui.interact(hit, ui.id().with("expand_button"), Sense::click());
+    if ui.is_rect_visible(row_rect) {
+        let hovered = enabled && response.hovered();
+        let fill = if hovered { CONTROL_HOVER } else { CONTROL };
+        let center = row_rect.center();
+        let painter = ui.painter();
+        painter.circle_filled(center, EPISODE_EXPAND_RADIUS, fill);
+        let icon = if expanded {
+            Icon::ChevronUp
+        } else {
+            Icon::ChevronDown
+        };
+        draw_icon(
+            painter,
+            Rect::from_center_size(center, Vec2::splat(EPISODE_EXPAND_ICON)),
+            icon,
+            TEXT_PRIMARY,
+        );
+        if enabled && response.has_focus() {
+            paint_focus_outside(
+                painter,
+                Rect::from_center_size(center, Vec2::splat(2.0 * EPISODE_EXPAND_RADIUS)),
+                EPISODE_EXPAND_RADIUS,
+            );
+        }
+    }
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
 }
 
 /// Paints and handles a borderless icon control on an existing `rect` (no box, focus ring only
