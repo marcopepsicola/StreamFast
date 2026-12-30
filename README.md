@@ -25,6 +25,9 @@ Download them from the **Actions** tab (latest run -> **Artifacts**), or from **
 
 # Connect to your real AIOStreams instance (the "Demo Mock" button in the UI opens the demo instead)
 ./streamfast
+
+# Preview the new Home built from the widget library
+cargo run --example home_preview
 ```
 
 ## Runtime Requirements
