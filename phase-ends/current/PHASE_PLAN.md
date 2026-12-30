@@ -176,3 +176,4 @@ Da R2.4-001 e R2.4-002, ricontrollato nel codice il 2026-12-30. Righe di `src/ui
 - 2026-12-30 router: T3 next -> done
 - 2026-12-30 router: T4 next -> done
 - 2026-12-30 router: T5 next -> done
+- 2026-12-30 router: Chiarito il punto 12 per il lavoro sulla velocità: nelle pagine Film e Serie dell'istanza vera, dopo aver scorso un bel po', smettono solo di arrivare titoli nuovi; l'app non si blocca. Cercare la causa nel caricamento a pagine dei titoli.
