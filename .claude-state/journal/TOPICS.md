@@ -1,5 +1,5 @@
 # Journal records -- rebuilt by tools/records.py index; one line per outcome
-# filed through: 2026-12-29T21:32:27.309Z
+# filed through: 2026-12-29T23:19:09.014Z
 # id | date | kind | status | topic | first sentence | entry
 R1 | 2026-12-29 | decision | in force | Coder esterno: OpenCode Go | Plan tasks' code is always written by opencode-go/deepseek, one lane, never the Claude coder; on fa… | .claude-state/journal/2026-12-29/135636-054r-claude-record.md
 R2 | 2026-12-29 | finding | in force | Coder esterno: OpenCode Go | OpenCode Go rejects PA3's setup test as shipped (Cloudflare 403 `error code: 1010` on urllib's defa… | .claude-state/journal/2026-12-29/135636-054r-claude-record.md
@@ -48,5 +48,10 @@ R44 | 2026-12-29 | decision | in force | Coder esterno: OpenCode Go | I coder es
 R45 | 2026-12-29 | decision | in force | Lavoro in parallelo con Antigravity | Antigravity lavora solo in `C:\\Users\\97pap\\Desktop\\StreamFast-antigravity` (ramo antigravity/badge)… | .claude-state/journal/2026-12-29/224737-261r-claude-record.md
 R46 | 2026-12-29 | finding | in force | Lavoro in parallelo con Antigravity | I badge sono scritti (`src/badges.rs`, `BADGE_NOTE.md`, una riga in `lib.rs`; commit cecb926..0ee9c… | .claude-state/journal/2026-12-29/224737-261r-claude-record.md
 R47 | 2026-12-29 | open | in force | Lavoro in parallelo con Antigravity | Portare i badge di Antigravity nel repo principale e collegarli (lingue, "?" sui dati dedotti, conf… | .claude-state/journal/2026-12-29/224737-261r-claude-record.md
-R48 | 2026-12-29 | open | in force | Lavoro in parallelo con Antigravity | Dopo l'anteprima dei badge (examples/badge_preview.rs), Antigravity prepara tre proposte della nuov… | .claude-state/journal/2026-12-29/224737-261r-claude-record.md
-R49 | 2026-12-29 | finding | in force | Limite settimanale e margine di conversazione | Il margine settimanale è di nuovo al 2%; il lavoro della 2.2 (approvata, da T2) riprende da solo al… | .claude-state/journal/2026-12-29/224737-261r-claude-record.md
+R48 | 2026-12-29 | open | superseded by R50 | Lavoro in parallelo con Antigravity | Dopo l'anteprima dei badge (examples/badge_preview.rs), Antigravity prepara tre proposte della nuov… | .claude-state/journal/2026-12-29/224737-261r-claude-record.md
+R49 | 2026-12-29 | finding | superseded by R53 | Limite settimanale e margine di conversazione | Il margine settimanale è di nuovo al 2%; il lavoro della 2.2 (approvata, da T2) riprende da solo al… | .claude-state/journal/2026-12-29/224737-261r-claude-record.md
+R50 | 2026-12-30 | decision | in force | Grafica nuova: bozze della Home con Antigravity | Base della Home nella fase 2.4 è `design/variant-1-refined*.png` nella copia StreamFast-antigravity… | .claude-state/journal/2026-12-30/003445-297r-claude-record.md
+R51 | 2026-12-30 | finding | in force | Grafica nuova: bozze della Home con Antigravity | Allo sviluppatore non piacciono i fondi marroni con accento oro, i titoli con grazie e i riquadri:… | .claude-state/journal/2026-12-30/003445-297r-claude-record.md
+R52 | 2026-12-30 | open | in force | Grafica nuova: bozze della Home con Antigravity | Chiedere o usare schermate di app o siti che gli piacciono, se ne manda, per il disegno della Home… | .claude-state/journal/2026-12-30/003445-297r-claude-record.md
+R53 | 2026-12-30 | decision | in force | Notte del 30 dicembre: spegnimento del PC | Quando tutti i lavori della fase 2.2 sono finiti (o si bloccano in modo da richiedere lui): verific… | .claude-state/journal/2026-12-30/003445-297r-claude-record.md
+R54 | 2026-12-30 | open | in force | Notte del 30 dicembre: spegnimento del PC | Al mattino lo sviluppatore riapre con `claude --continue`: dargli i punti da provare con target/tri… | .claude-state/journal/2026-12-30/003445-297r-claude-record.md
