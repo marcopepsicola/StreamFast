@@ -40,3 +40,4 @@ C0037 | Home banner and rows: wrapped text at a margin, true picture-less cases 
 C0038 | Screenshots of hover, scroll and windows with injected input; tests of poster cards without painted names | ui,egui,screenshot,test,posters,scroll,layout | 2026-12-30 | 2.4/T7 | -
 C0039 | Page a catalog to its real end and retry failures | http,catalogs,paging,retry,test | 2026-12-30 | 2.4/T10 | -
 C0040 | Measure and fix slow pictures while scrolling | images,timing,scroll,egui,ureq,test | 2026-12-30 | 2.4/T10 | -
+C0041 | Compare an app page with its approved preview by pixels; grainy pictures; a false title timing | ui,egui,screenshot,verify,images,timing | 2026-12-30 | 2.4/T8 | -

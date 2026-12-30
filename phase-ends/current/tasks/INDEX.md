@@ -8,3 +8,4 @@ T5 | done | Barra in alto nell'app: applicare lo stile approvato a barra, ricerc
 T6 | done | Banner e Continua a guardare: portarli nell'app con angoli smussati e pulsanti disegnati | - | tasks/T6.md | logs/T6.md | R2.4-002
 T7 | done | Righe e poster: applicare lo stile a cataloghi, griglie, Top 10, frecce e pulsanti di chiusura | - | tasks/T7.md | logs/T7.md | R2.4-002
 T10 | done | Velocità: immagini e cataloghi più rapidi, Film e Serie senza blocchi | - | tasks/T10.md | logs/T10.md | R2.1-009,R0-005,R2.3-003,R2.3-004,R2.3-005
+T8 | done | Prova completa della Home: confrontarla con l'anteprima, misurarla e preparare l'exe di prova | - | tasks/T8.md | logs/T8.md | -
