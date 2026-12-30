@@ -10,6 +10,8 @@ pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(0x1e, 0x23, 0x2e);
 pub const BORDER_HOVER: Color32 = Color32::from_rgb(0x39, 0x40, 0x52);
 pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xee, 0xf0, 0xf5);
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(0xa3, 0xab, 0xbd);
+/// Error text, alert icon and error notice border.
+pub const ERROR: Color32 = Color32::from_rgb(0xf2, 0x7a, 0x7a);
 pub const ACCENT: Color32 = Color32::from_rgb(0xe8, 0xb8, 0x6d);
 pub const ACCENT_TEXT: Color32 = Color32::from_rgb(0x14, 0x12, 0x0f);
 // Premultiplied values matching Color32::from_rgba_unmultiplied (not const in egui 0.29).
@@ -39,6 +41,8 @@ pub const RADIUS_CARD: f32 = 10.0;
 pub const RADIUS_BTN: f32 = 9.0;
 pub const RADIUS_ICON: f32 = 10.0;
 pub const RADIUS_DOT: f32 = 3.0;
+/// Corner radius of the window frame panel.
+pub const RADIUS_WINDOW: f32 = 12.0;
 
 // Spacing and sizing
 pub const MAX_WIDTH: f32 = 1380.0;
@@ -66,6 +70,30 @@ pub const BUTTON_MIN_W: f32 = 84.0;
 pub const CARD_TEXT_GAP: f32 = 6.0;
 pub const CARD_LINE_GAP: f32 = 2.0;
 pub const FOCUS_WIDTH: f32 = 2.0;
+/// Icon size of a plain icon button.
+pub const ICON_PLAIN: f32 = 18.0;
+/// Icon size of small inline icons (clear, notice close).
+pub const ICON_SMALL: f32 = 14.0;
+/// Height of the search field.
+pub const FIELD_HEIGHT: f32 = 36.0;
+/// Left padding of the search field.
+pub const FIELD_PAD: f32 = 12.0;
+/// Size of the search lens icon.
+pub const FIELD_ICON: f32 = 16.0;
+/// Gap between the search lens and the text.
+pub const FIELD_ICON_GAP: f32 = 8.0;
+/// Padding of the notice around its text.
+pub const NOTICE_PAD: f32 = 14.0;
+/// Size of the notice icon.
+pub const NOTICE_ICON: f32 = 18.0;
+/// Gap between notice parts.
+pub const NOTICE_GAP: f32 = 10.0;
+/// Minimum width of a notice.
+pub const NOTICE_MIN_W: f32 = 200.0;
+/// Inner padding of the window frame.
+pub const WINDOW_PAD: f32 = 24.0;
+/// Gap between the window title row and its contents.
+pub const WINDOW_TITLE_GAP: f32 = 16.0;
 
 // Font sizes
 pub const FONT_BODY: f32 = 14.0;
@@ -75,6 +103,8 @@ pub const FONT_META: f32 = 12.0;
 pub const FONT_HERO_TITLE: f32 = 38.0;
 pub const FONT_HERO_META: f32 = 12.0;
 pub const FONT_BUTTON: f32 = 14.0;
+/// Font size of the window frame title.
+pub const FONT_WINDOW_TITLE: f32 = 20.0;
 
 /// Returns whether the available width uses the compact layout.
 pub fn is_compact(width: f32) -> bool {

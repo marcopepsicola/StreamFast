@@ -16,6 +16,7 @@ fn all_icons_draw_shapes_without_panic() {
         Icon::ChevronLeft,
         Icon::ChevronRight,
         Icon::Info,
+        Icon::Alert,
         Icon::Search,
         Icon::Settings,
         Icon::User,
@@ -847,4 +848,806 @@ fn test_no_colour_is_written_by_hand_in_widgets() {
     assert_eq!(hand_written_colours("hex_color!(\"#fff\")").len(), 1);
     assert!(hand_written_colours("color: Color32,").is_empty());
     assert!(hand_written_colours("// Color32::WHITE").is_empty());
+}
+
+fn field_bg_rect(output: &egui::FullOutput) -> Rect {
+    clipped_shapes_of(output)
+        .into_iter()
+        .find_map(|(_, shape)| match shape {
+            egui::Shape::Rect(r)
+                if r.fill == SURFACE && r.rounding == Rounding::same(RADIUS_BTN) =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("search field background rect")
+}
+
+fn field_rect_from_response(resp: &Response) -> Rect {
+    let left = resp.rect.left() - (FIELD_PAD + FIELD_ICON + FIELD_ICON_GAP);
+    let right = resp.rect.right() + MIN_HIT;
+    let center_y = resp.rect.center().y;
+    Rect::from_min_max(
+        Pos2::new(left, center_y - FIELD_HEIGHT * 0.5),
+        Pos2::new(right, center_y + FIELD_HEIGHT * 0.5),
+    )
+}
+
+fn has_stroke_rect(output: &egui::FullOutput, color: Color32) -> bool {
+    clipped_shapes_of(output).into_iter().any(|(_, shape)| {
+        matches!(
+            shape,
+            egui::Shape::Rect(r) if r.stroke.width == 1.0 && r.stroke.color == color
+        )
+    })
+}
+
+fn plain_icon_fill(output: &egui::FullOutput) -> Color32 {
+    clipped_shapes_of(output)
+        .into_iter()
+        .find_map(|(_, shape)| match shape {
+            egui::Shape::Circle(c) if c.fill != Color32::TRANSPARENT => Some(c.fill),
+            _ => None,
+        })
+        .expect("filled icon circle")
+}
+
+fn window_close_center(rect: Rect) -> Pos2 {
+    let spill = (MIN_HIT - ICON_PLAIN) * 0.5;
+    Pos2::new(
+        rect.right() - WINDOW_PAD - MIN_HIT * 0.5 + spill,
+        rect.top() + WINDOW_PAD + MIN_HIT * 0.5,
+    )
+}
+
+#[derive(Clone, Copy, Debug)]
+enum NewWidget {
+    PlainIcon,
+    Field,
+    NoticeInfo,
+    NoticeError,
+    Window,
+}
+
+#[test]
+fn test_new_widgets_measure_expected_rects() {
+    let ctx = egui::Context::default();
+    let (r, _) = run_ui(&ctx, vec![], |ui| {
+        plain_icon_button(ui, Icon::Close, ICON_PLAIN, "Chiudi")
+    });
+    assert!((r.rect.width() - MIN_HIT).abs() < 1e-3, "icon w {:?}", r.rect);
+    assert!((r.rect.height() - MIN_HIT).abs() < 1e-3, "icon h {:?}", r.rect);
+
+    let mut text = String::new();
+    let ctx = egui::Context::default();
+    let (_, out) = run_ui(&ctx, vec![], |ui| {
+        search_field(ui, "measure", &mut text, "Cerca", 260.0)
+    });
+    let field = field_bg_rect(&out);
+    assert!((field.width() - 260.0).abs() < 1e-3, "field w {:?}", field);
+    assert!(
+        (field.height() - FIELD_HEIGHT).abs() < 1e-3,
+        "field h {:?}",
+        field
+    );
+
+    let ctx = egui::Context::default();
+    let narrow = Rect::from_min_size(Pos2::ZERO, Vec2::new(120.0, 400.0));
+    let (_, out) = run_ui_at(&ctx, narrow, vec![], |ui| {
+        search_field(ui, "narrow", &mut text, "Cerca", 260.0)
+    });
+    let field = field_bg_rect(&out);
+    assert!(
+        (field.width() - 120.0).abs() < 1e-3,
+        "narrow field w {:?}",
+        field
+    );
+    assert!((field.height() - FIELD_HEIGHT).abs() < 1e-3);
+
+    let ctx = egui::Context::default();
+    let (n, out) = run_ui(&ctx, vec![], |ui| {
+        notice(ui, NoticeKind::Info, "Ok", 400.0)
+    });
+    assert!((n.rect.width() - NOTICE_MIN_W).abs() < 1e-3, "notice w {:?}", n.rect);
+    let shapes = clipped_shapes_of(&out);
+    let t = text_shape(&shapes, "Ok").expect("notice text");
+    let expected_h = (t.galley.size().y + 2.0 * NOTICE_PAD).max(MIN_HIT);
+    assert!(
+        (n.rect.height() - expected_h).abs() < 1e-3,
+        "notice h {} expected {expected_h}",
+        n.rect.height()
+    );
+
+    let ctx = egui::Context::default();
+    let mut content_w = 0.0;
+    let (w, _) = run_ui(&ctx, vec![], |ui| {
+        window_frame(ui, "Titolo", 300.0, |ui| {
+            content_w = ui.available_width();
+            ui.allocate_space(Vec2::new(40.0, 20.0));
+        })
+    });
+    assert!((w.rect.width() - 300.0).abs() < 1e-3, "window w {:?}", w.rect);
+    assert!((content_w - (300.0 - 2.0 * WINDOW_PAD)).abs() < 1e-3);
+
+    let ctx = egui::Context::default();
+    let mut content_w = 0.0;
+    let (w, _) = run_ui(&ctx, vec![], |ui| {
+        window_frame(ui, "Titolo", 300.0, |ui| {
+            content_w = ui.available_width();
+            ui.allocate_space(Vec2::new(600.0, 40.0));
+        })
+    });
+    assert!(
+        (w.rect.width() - 300.0).abs() < 1e-3,
+        "wide contents widened window: {:?}",
+        w.rect
+    );
+    assert!((content_w - (300.0 - 2.0 * WINDOW_PAD)).abs() < 1e-3);
+
+    let ctx = egui::Context::default();
+    let (w, _) = run_ui(&ctx, vec![], |ui| {
+        window_frame(ui, "Titolo", 300.0, |ui| {
+            ui.allocate_space(Vec2::new(10.0, 100.0));
+        })
+    });
+    let expected_h = WINDOW_PAD + MIN_HIT + WINDOW_TITLE_GAP + 100.0 + WINDOW_PAD;
+    assert!(
+        (w.rect.height() - expected_h).abs() < 1e-3,
+        "window h {} expected {expected_h}",
+        w.rect.height()
+    );
+}
+
+#[test]
+fn test_new_widgets_paint_inside_their_rect() {
+    let kinds = [
+        NewWidget::PlainIcon,
+        NewWidget::Field,
+        NewWidget::NoticeInfo,
+        NewWidget::NoticeError,
+        NewWidget::Window,
+    ];
+    for kind in kinds {
+        let ctx = egui::Context::default();
+        ctx.style_mut(|s| s.interaction.tooltip_delay = 1000.0);
+        let mut text = String::from("ciao");
+        let mut render = |ui: &mut egui::Ui| -> (Rect, Option<Response>) {
+            match kind {
+                NewWidget::PlainIcon => {
+                    let r = plain_icon_button(ui, Icon::Close, ICON_PLAIN, "Chiudi");
+                    (r.rect, Some(r))
+                }
+                NewWidget::Field => {
+                    let r = search_field(ui, "inside", &mut text, "Cerca", 240.0);
+                    (field_rect_from_response(&r), Some(r))
+                }
+                NewWidget::NoticeInfo => {
+                    let n = notice(ui, NoticeKind::Info, "Avviso", 400.0);
+                    (n.rect, None)
+                }
+                NewWidget::NoticeError => {
+                    let n = notice(ui, NoticeKind::Error, "Avviso", 400.0);
+                    (n.rect, None)
+                }
+                NewWidget::Window => {
+                    let w = window_frame(ui, "Titolo", 300.0, |ui| {
+                        ui.label("Contenuto");
+                    });
+                    (w.rect, None)
+                }
+            }
+        };
+
+        let ((rest_rect, _), out0) = run_ui(&ctx, vec![], &mut render);
+        assert_shapes_inside(&out0, rest_rect, &format!("{kind:?} rest"));
+        if matches!(kind, NewWidget::Field) {
+            assert!(!has_stroke_rect(&out0, BORDER_HOVER));
+            assert!(!has_stroke_rect(&out0, TEXT_MUTED));
+        }
+        if matches!(kind, NewWidget::PlainIcon) {
+            assert!(!has_focus_ring(&clipped_shapes_of(&out0)));
+        }
+
+        let hover_pos = match kind {
+            NewWidget::PlainIcon | NewWidget::Field => rest_rect.center(),
+            NewWidget::NoticeInfo | NewWidget::NoticeError => Pos2::new(
+                rest_rect.right() - MIN_HIT * 0.5,
+                rest_rect.top() + MIN_HIT * 0.5,
+            ),
+            NewWidget::Window => window_close_center(rest_rect),
+        };
+        let ((hover_rect, r_hover), out_hover) = run_ui(
+            &ctx,
+            vec![egui::Event::PointerMoved(hover_pos)],
+            &mut render,
+        );
+        assert_shapes_inside(&out_hover, hover_rect, &format!("{kind:?} hover"));
+        if matches!(kind, NewWidget::PlainIcon) {
+            assert!(r_hover.as_ref().unwrap().hovered(), "{kind:?} not hovered");
+        }
+        if matches!(kind, NewWidget::Field) {
+            assert!(
+                has_stroke_rect(&out_hover, BORDER_HOVER),
+                "field hover border missing"
+            );
+        }
+
+        let events = match kind {
+            NewWidget::PlainIcon | NewWidget::Field => {
+                r_hover.as_ref().unwrap().request_focus();
+                vec![egui::Event::PointerGone]
+            }
+            NewWidget::NoticeInfo | NewWidget::NoticeError | NewWidget::Window => {
+                vec![egui::Event::PointerGone, key_event(egui::Key::Tab)]
+            }
+        };
+        let ((focus_rect, r_focus), out_focus) = run_ui(&ctx, events, &mut render);
+        assert_shapes_inside(&out_focus, focus_rect, &format!("{kind:?} focus"));
+        match kind {
+            NewWidget::PlainIcon => {
+                let r = r_focus.as_ref().unwrap();
+                assert!(r.has_focus(), "plain icon not focused");
+                assert!(
+                    has_focus_ring(&clipped_shapes_of(&out_focus)),
+                    "plain icon focus ring missing"
+                );
+            }
+            NewWidget::Field => {
+                let r = r_focus.as_ref().unwrap();
+                assert!(r.has_focus(), "field text not focused");
+                assert!(
+                    has_stroke_rect(&out_focus, TEXT_MUTED),
+                    "focused field border missing"
+                );
+                let has_cursor = clipped_shapes_of(&out_focus).iter().any(|(_, s)| {
+                    matches!(
+                        s,
+                        egui::Shape::LineSegment { points, .. }
+                            if (points[0].x - points[1].x).abs() < 1e-3
+                    )
+                });
+                assert!(has_cursor, "focused field must paint the text cursor");
+            }
+            _ => {
+                assert!(
+                    has_focus_ring(&clipped_shapes_of(&out_focus)),
+                    "{kind:?} focus ring missing after Tab"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn test_new_widgets_click_targets() {
+    let ctx = egui::Context::default();
+    let (r, _) = run_ui(&ctx, vec![], |ui| {
+        plain_icon_button(ui, Icon::Close, ICON_PLAIN, "Chiudi")
+    });
+    let icon_pos = r.rect.center();
+    let clicked = click_at(&ctx, icon_pos, |ui| {
+        plain_icon_button(ui, Icon::Close, ICON_PLAIN, "Chiudi").clicked()
+    });
+    assert!(clicked, "plain icon button must click");
+
+    let ctx = egui::Context::default();
+    let (n, _) = run_ui(&ctx, vec![], |ui| {
+        notice(ui, NoticeKind::Info, "Avviso", 400.0)
+    });
+    let close_pos = Pos2::new(n.rect.right() - MIN_HIT * 0.5, n.rect.top() + MIN_HIT * 0.5);
+    let closed = click_at(&ctx, close_pos, |ui| {
+        notice(ui, NoticeKind::Info, "Avviso", 400.0).closed
+    });
+    assert!(closed, "notice close button must close");
+    let body_pos = Pos2::new(
+        n.rect.left() + NOTICE_PAD + NOTICE_ICON + NOTICE_GAP + 5.0,
+        n.rect.center().y,
+    );
+    let closed_body = click_at(&ctx, body_pos, |ui| {
+        notice(ui, NoticeKind::Info, "Avviso", 400.0).closed
+    });
+    assert!(!closed_body, "click on notice body must not close it");
+
+    let ctx = egui::Context::default();
+    let (w, _) = run_ui(&ctx, vec![], |ui| {
+        window_frame(ui, "Titolo", 300.0, |_ui| ())
+    });
+    let closed = click_at(&ctx, window_close_center(w.rect), |ui| {
+        window_frame(ui, "Titolo", 300.0, |_ui| ()).closed
+    });
+    assert!(closed, "window close button must close");
+    let title_pos = Pos2::new(
+        w.rect.left() + WINDOW_PAD + 10.0,
+        w.rect.top() + WINDOW_PAD + MIN_HIT * 0.5,
+    );
+    let closed_title = click_at(&ctx, title_pos, |ui| {
+        window_frame(ui, "Titolo", 300.0, |_ui| ()).closed
+    });
+    assert!(!closed_title, "click on window title must not close it");
+
+    let ctx = egui::Context::default();
+    let btn_rect = std::cell::Cell::new(Rect::NOTHING);
+    let mut render = |ui: &mut egui::Ui| -> bool {
+        let w = window_frame(ui, "Titolo", 300.0, |ui| {
+            let b = ui.button("Apri");
+            btn_rect.set(b.rect);
+            b.clicked()
+        });
+        w.inner
+    };
+    let _ = run_ui(&ctx, vec![], &mut render);
+    let rect = btn_rect.get();
+    assert!(rect.is_positive(), "contents button missing");
+    let clicked = click_at(&ctx, rect.center(), &mut render);
+    assert!(clicked, "button inside window contents must receive its click");
+}
+
+#[test]
+fn test_search_field_focus_typing_and_clear() {
+    let ctx = egui::Context::default();
+    let mut text = String::new();
+    let mut text_id = Id::NULL;
+    let mut clear_id = Id::NULL;
+    let (_, out_empty) = run_ui(&ctx, vec![], |ui| {
+        text_id = ui.id().with(("field", "text"));
+        clear_id = ui.id().with(("field", "clear"));
+        search_field(ui, "field", &mut text, "Cerca", 240.0)
+    });
+    let field = field_bg_rect(&out_empty);
+    assert!(
+        ctx.read_response(clear_id).is_none(),
+        "clear button must be absent when text is empty"
+    );
+
+    let lens_pos = Pos2::new(
+        field.left() + FIELD_PAD + FIELD_ICON * 0.5,
+        field.center().y,
+    );
+    let _ = click_at(&ctx, lens_pos, |ui| {
+        search_field(ui, "field", &mut text, "Cerca", 240.0)
+    });
+    assert!(
+        ctx.memory(|m| m.has_focus(text_id)),
+        "click on the lens must focus the text"
+    );
+    let (resp, _) = run_ui(&ctx, vec![egui::Event::Text("ab".to_owned())], |ui| {
+        search_field(ui, "field", &mut text, "Cerca", 240.0)
+    });
+    assert_eq!(text, "ab");
+    assert!(resp.changed(), "typed text must mark changed");
+    assert!(
+        ctx.read_response(clear_id).is_some(),
+        "clear button must appear with text"
+    );
+
+    let clear_pos = Pos2::new(field.right() - MIN_HIT * 0.5, field.center().y);
+    let resp = click_at(&ctx, clear_pos, |ui| {
+        search_field(ui, "field", &mut text, "Cerca", 240.0)
+    });
+    assert!(text.is_empty(), "clear click must empty the text");
+    assert!(resp.changed(), "clear click must mark the response changed");
+    assert!(
+        ctx.memory(|m| m.has_focus(text_id)),
+        "clear must return focus to the text"
+    );
+    let (_, _) = run_ui(&ctx, vec![egui::Event::Text("nuovo".to_owned())], |ui| {
+        search_field(ui, "field", &mut text, "Cerca", 240.0)
+    });
+    assert_eq!(text, "nuovo", "typing after clear must enter the field");
+
+    let ctx = egui::Context::default();
+    let mut text = String::from("ciao");
+    let mut text_id = Id::NULL;
+    let mut clear_id = Id::NULL;
+    let _ = run_ui(&ctx, vec![], |ui| {
+        text_id = ui.id().with(("enter", "text"));
+        clear_id = ui.id().with(("enter", "clear"));
+        search_field(ui, "enter", &mut text, "Cerca", 240.0)
+    });
+    ctx.memory_mut(|m| m.request_focus(clear_id));
+    let (r_clear_enter, _) = run_ui(&ctx, vec![key_event(egui::Key::Enter)], |ui| {
+        search_field(ui, "enter", &mut text, "Cerca", 240.0)
+    });
+    assert!(text.is_empty(), "Enter on clear button must empty the text");
+    assert!(r_clear_enter.changed());
+    assert!(ctx.memory(|m| m.has_focus(text_id)));
+
+    let ctx = egui::Context::default();
+    let mut text = String::from("ciao");
+    let (r0, _) = run_ui(&ctx, vec![], |ui| {
+        search_field(ui, "enter_text", &mut text, "Cerca", 240.0)
+    });
+    r0.request_focus();
+    let (r1, _) = run_ui(&ctx, vec![], |ui| {
+        search_field(ui, "enter_text", &mut text, "Cerca", 240.0)
+    });
+    assert!(r1.has_focus(), "field text should be focused");
+    let (r2, _) = run_ui(&ctx, vec![key_event(egui::Key::Enter)], |ui| {
+        search_field(ui, "enter_text", &mut text, "Cerca", 240.0)
+    });
+    assert!(r2.lost_focus(), "Enter must make the field lose focus");
+    assert_eq!(text, "ciao", "Enter must not empty the field");
+    let (r3, _) = run_ui(&ctx, vec![], |ui| {
+        search_field(ui, "enter_text", &mut text, "Cerca", 240.0)
+    });
+    assert!(!r3.has_focus(), "field must not be focused again after Enter");
+}
+
+#[test]
+fn test_search_field_long_text_stays_between_lens_and_clear() {
+    let ctx = egui::Context::default();
+    let long: String = "parola ".repeat(80);
+    let mut text = String::new();
+    let (empty_resp, out_empty) = run_ui(&ctx, vec![], |ui| {
+        search_field(ui, "long", &mut text, "Cerca", 240.0)
+    });
+    let field = field_bg_rect(&out_empty);
+
+    text = long.clone();
+    let mut clear_id = Id::NULL;
+    let (resp, out) = run_ui(&ctx, vec![], |ui| {
+        clear_id = ui.id().with(("long", "clear"));
+        search_field(ui, "long", &mut text, "Cerca", 240.0)
+    });
+    assert!(
+        ctx.read_response(clear_id).is_some(),
+        "clear button must exist with long text"
+    );
+    let lens_right = field.left() + FIELD_PAD + FIELD_ICON;
+    let clear_left = field.right() - MIN_HIT;
+    let shapes = clipped_shapes_of(&out);
+    let mut checked = 0;
+    for (clip, shape) in &shapes {
+        if let egui::Shape::Text(t) = shape {
+            if t.galley.text() == long {
+                checked += 1;
+                assert!(
+                    t.galley.size().x > resp.rect.width(),
+                    "long text should overflow the visible text width"
+                );
+                let clipped = t.visual_bounding_rect().intersect(*clip);
+                assert!(clipped.is_positive(), "long text not visible");
+                assert!(
+                    clipped.min.x >= lens_right - 0.01,
+                    "long text starts at {} over lens right {lens_right}",
+                    clipped.min.x
+                );
+                assert!(
+                    clipped.max.x <= clear_left + 0.01,
+                    "long text ends at {} over clear left {clear_left}",
+                    clipped.max.x
+                );
+                assert!(
+                    clipped.min.x >= lens_right - 0.01,
+                    "long text clipped left {} over lens right {lens_right}",
+                    clipped.min.x
+                );
+                assert!(
+                    (t.pos.x - empty_resp.rect.left()).abs() < 1e-3,
+                    "text left edge {} differs from the text area left {} without the clear button",
+                    t.pos.x,
+                    empty_resp.rect.left()
+                );
+                assert!(
+                    (t.pos.x - (lens_right + FIELD_ICON_GAP)).abs() < 1e-3,
+                    "text left edge {} != lens gap end {}",
+                    t.pos.x,
+                    lens_right + FIELD_ICON_GAP
+                );
+            }
+        }
+    }
+    assert!(checked > 0, "long text shape not painted");
+
+    assert!(
+        (resp.rect.left() - empty_resp.rect.left()).abs() < 1e-3,
+        "text left edge moved with clear button: {} vs {}",
+        resp.rect.left(),
+        empty_resp.rect.left()
+    );
+    assert!(
+        (resp.rect.left() - (field.left() + FIELD_PAD + FIELD_ICON + FIELD_ICON_GAP)).abs()
+            < 1e-3
+    );
+}
+
+#[test]
+fn test_notice_wraps_and_marks_error() {
+    let ctx = egui::Context::default();
+    let long_text = "Questa e una notifica abbastanza lunga da dover andare a capo piu volte dentro il limite massimo di larghezza.";
+    let (short_n, _) = run_ui(&ctx, vec![], |ui| {
+        notice(ui, NoticeKind::Info, "Breve", 260.0)
+    });
+    let (long_n, long_out) = run_ui(&ctx, vec![], |ui| {
+        notice(ui, NoticeKind::Info, long_text, 260.0)
+    });
+    assert!(
+        long_n.rect.width() <= 260.0 + 1e-3,
+        "notice wider than max_width: {:?}",
+        long_n.rect
+    );
+    assert!(
+        long_n.rect.height() > short_n.rect.height(),
+        "wrapped notice must grow in height"
+    );
+    let long_shapes = clipped_shapes_of(&long_out);
+    let t = text_shape(&long_shapes, long_text).expect("long notice text");
+    assert!(t.galley.rows.len() > 1, "long notice text must wrap");
+
+    let word = "A".repeat(200);
+    let (word_n, word_out) = run_ui(&ctx, vec![], |ui| {
+        notice(ui, NoticeKind::Error, &word, 240.0)
+    });
+    assert!(
+        word_n.rect.width() <= 240.0 + 1e-3,
+        "word notice wider than max_width: {:?}",
+        word_n.rect
+    );
+    let word_shapes = clipped_shapes_of(&word_out);
+    let wt = text_shape(&word_shapes, &word).expect("word notice text");
+    assert!(wt.galley.rows.len() > 1, "unbroken word must break across lines");
+    assert!(!wt.galley.elided, "unbroken word must not be cut");
+    let chars: usize = wt
+        .galley
+        .rows
+        .iter()
+        .map(|r| r.char_count_excluding_newline())
+        .sum();
+    assert_eq!(chars, 200, "unbroken word lost characters");
+    let rest_w = NOTICE_PAD + NOTICE_ICON + NOTICE_GAP + NOTICE_GAP + MIN_HIT;
+    assert!(
+        wt.galley.size().x <= word_n.rect.width() - rest_w + 1.0,
+        "word text width {} exceeds text area {}",
+        wt.galley.size().x,
+        word_n.rect.width() - rest_w
+    );
+    assert_shapes_inside(&word_out, word_n.rect, "word notice");
+
+    let (info_n, info_out) = run_ui(&ctx, vec![], |ui| {
+        notice(ui, NoticeKind::Info, "Avviso", 400.0)
+    });
+    let (err_n, err_out) = run_ui(&ctx, vec![], |ui| {
+        notice(ui, NoticeKind::Error, "Avviso", 400.0)
+    });
+    let geometry = |out: &egui::FullOutput| -> Vec<String> {
+        clipped_shapes_of(out)
+            .into_iter()
+            .filter_map(|(_, shape)| match shape {
+                egui::Shape::Circle(c) => Some(format!(
+                    "C {:.3} {:.3} {:.3}",
+                    c.center.x, c.center.y, c.radius
+                )),
+                egui::Shape::LineSegment { points, .. } => Some(format!(
+                    "L {:.3} {:.3} {:.3} {:.3}",
+                    points[0].x, points[0].y, points[1].x, points[1].y
+                )),
+                _ => None,
+            })
+            .collect()
+    };
+    let info_geo = geometry(&info_out);
+    let err_geo = geometry(&err_out);
+    assert!(!info_geo.is_empty());
+    assert_ne!(
+        info_geo, err_geo,
+        "Info and Error must differ by icon shapes, not only colour"
+    );
+    assert!(
+        has_stroke_rect(&err_out, ERROR),
+        "Error notice must paint a 1px ERROR border"
+    );
+    assert!(
+        !has_stroke_rect(&info_out, ERROR),
+        "Info notice must not paint an ERROR border"
+    );
+    let bg_of = |out: &egui::FullOutput| -> Rect {
+        clipped_shapes_of(out)
+            .into_iter()
+            .find_map(|(_, shape)| match shape {
+                egui::Shape::Rect(r) if r.fill == SURFACE_HOVER => Some(r.rect),
+                _ => None,
+            })
+            .expect("notice background")
+    };
+    assert!((bg_of(&info_out).width() - info_n.rect.width()).abs() < 1e-3);
+    assert!((bg_of(&err_out).width() - err_n.rect.width()).abs() < 1e-3);
+    let info_bg = clipped_shapes_of(&info_out)
+        .into_iter()
+        .find_map(|(_, shape)| match shape {
+            egui::Shape::Rect(r) if r.fill == SURFACE_HOVER => Some(r.rounding),
+            _ => None,
+        })
+        .expect("notice background rounding");
+    assert_eq!(info_bg, Rounding::same(RADIUS_CARD));
+}
+
+#[test]
+fn test_window_title_elides_before_close_icon() {
+    let ctx = egui::Context::default();
+    let long_title =
+        "Un titolo di finestra davvero molto molto lungo che non ci sta tutto nel riquadro";
+    let (w, out) = run_ui(&ctx, vec![], |ui| {
+        window_frame(ui, long_title, 280.0, |_ui| ())
+    });
+    let shapes = clipped_shapes_of(&out);
+    let t = text_shape(&shapes, long_title).expect("window title");
+    assert!(t.galley.elided, "long window title must be elided");
+    assert_eq!(
+        t.galley.job.sections[0].format.font_id.size, FONT_WINDOW_TITLE
+    );
+    let close_icon_left = w.rect.right() - WINDOW_PAD - ICON_PLAIN;
+    assert!(
+        t.pos.x >= w.rect.left() + WINDOW_PAD - 1e-3,
+        "title starts at {} before content left {}",
+        t.pos.x,
+        w.rect.left() + WINDOW_PAD
+    );
+    assert!(
+        t.pos.x + t.galley.size().x <= close_icon_left + 1e-3,
+        "title ends at {} after close icon left {close_icon_left}",
+        t.pos.x + t.galley.size().x
+    );
+    assert!(
+        t.visual_bounding_rect().right() <= close_icon_left + 1e-3,
+        "title bounds end at {} after close icon left {close_icon_left}",
+        t.visual_bounding_rect().right()
+    );
+    let panel = clipped_shapes_of(&out)
+        .into_iter()
+        .find_map(|(_, shape)| match shape {
+            egui::Shape::Rect(r) if r.fill == SURFACE => Some(r),
+            _ => None,
+        })
+        .expect("window panel");
+    assert_eq!(panel.rounding, Rounding::same(RADIUS_WINDOW));
+    assert_eq!(panel.stroke.width, 0.0);
+}
+
+#[test]
+fn test_disabled_new_widgets_ignore_clicks() {
+    let ctx = egui::Context::default();
+    let mut render_icon = |ui: &mut egui::Ui| -> Response {
+        let mut resp = None;
+        ui.add_enabled_ui(false, |ui| {
+            resp = Some(plain_icon_button(ui, Icon::Info, ICON_PLAIN, "Chiudi"));
+        });
+        resp.unwrap()
+    };
+    let (ri, out_rest) = run_ui(&ctx, vec![], &mut render_icon);
+    let rest_fill = plain_icon_fill(&out_rest);
+    assert_ne!(
+        rest_fill, TEXT_PRIMARY,
+        "disabled plain icon must not use the hover colour"
+    );
+    let center = ri.rect.center();
+    let (ri_hover, out_hover) = run_ui(
+        &ctx,
+        vec![egui::Event::PointerMoved(center)],
+        &mut render_icon,
+    );
+    assert!(!ri_hover.hovered(), "disabled plain icon must not hover");
+    assert_eq!(
+        plain_icon_fill(&out_hover),
+        rest_fill,
+        "disabled plain icon must not brighten on hover"
+    );
+    assert_ne!(
+        out_hover.platform_output.cursor_icon,
+        egui::CursorIcon::PointingHand
+    );
+    let clicked = click_at(&ctx, center, &mut render_icon);
+    assert!(!clicked.clicked(), "disabled plain icon button must not click");
+
+    let ctx_en = egui::Context::default();
+    let mut render_en =
+        |ui: &mut egui::Ui| plain_icon_button(ui, Icon::Info, ICON_PLAIN, "Chiudi");
+    let (re, _) = run_ui(&ctx_en, vec![], &mut render_en);
+    let (_, out_en_hover) = run_ui(
+        &ctx_en,
+        vec![egui::Event::PointerMoved(re.rect.center())],
+        &mut render_en,
+    );
+    assert_eq!(plain_icon_fill(&out_en_hover), TEXT_PRIMARY);
+
+    let ctx = egui::Context::default();
+    let mut text = String::from("ciao");
+    let (disabled_resp, _) = run_ui(&ctx, vec![], |ui| {
+        let mut resp = None;
+        ui.add_enabled_ui(false, |ui| {
+            resp = Some(search_field(ui, "dis", &mut text, "Cerca", 240.0));
+        });
+        resp.unwrap()
+    });
+    let field = field_rect_from_response(&disabled_resp);
+    let clear_pos = Pos2::new(field.right() - MIN_HIT * 0.5, field.center().y);
+    let (_, out_hover) = run_ui(&ctx, vec![egui::Event::PointerMoved(clear_pos)], |ui| {
+        let mut resp = None;
+        ui.add_enabled_ui(false, |ui| {
+            resp = Some(search_field(ui, "dis", &mut text, "Cerca", 240.0));
+        });
+        resp.unwrap()
+    });
+    assert_ne!(
+        out_hover.platform_output.cursor_icon,
+        egui::CursorIcon::PointingHand,
+        "disabled clear button must not show hand cursor"
+    );
+    let resp = click_at(&ctx, clear_pos, |ui| {
+        let mut resp = None;
+        ui.add_enabled_ui(false, |ui| {
+            resp = Some(search_field(ui, "dis", &mut text, "Cerca", 240.0));
+        });
+        resp.unwrap()
+    });
+    assert_eq!(text, "ciao", "disabled clear button must not empty the text");
+    assert!(!resp.changed(), "disabled clear click must not mark changed");
+
+    let ctx = egui::Context::default();
+    let (n, _) = run_ui(&ctx, vec![], |ui| {
+        let mut r = None;
+        ui.add_enabled_ui(false, |ui| {
+            r = Some(notice(ui, NoticeKind::Info, "Avviso", 400.0));
+        });
+        r.unwrap()
+    });
+    let notice_close = Pos2::new(n.rect.right() - MIN_HIT * 0.5, n.rect.top() + MIN_HIT * 0.5);
+    let (_, out_hover) = run_ui(&ctx, vec![egui::Event::PointerMoved(notice_close)], |ui| {
+        let mut r = None;
+        ui.add_enabled_ui(false, |ui| {
+            r = Some(notice(ui, NoticeKind::Info, "Avviso", 400.0));
+        });
+        r.unwrap()
+    });
+    assert_ne!(
+        out_hover.platform_output.cursor_icon,
+        egui::CursorIcon::PointingHand,
+        "disabled notice close must not show hand cursor"
+    );
+    let closed = click_at(&ctx, notice_close, |ui| {
+        let mut r = None;
+        ui.add_enabled_ui(false, |ui| {
+            r = Some(notice(ui, NoticeKind::Info, "Avviso", 400.0));
+        });
+        r.unwrap().closed
+    });
+    assert!(!closed, "disabled notice close must not close");
+
+    let ctx = egui::Context::default();
+    let (w, _) = run_ui(&ctx, vec![], |ui| {
+        let mut r = None;
+        ui.add_enabled_ui(false, |ui| {
+            r = Some(window_frame(ui, "Titolo", 300.0, |_ui| ()));
+        });
+        r.unwrap()
+    });
+    let window_close = window_close_center(w.rect);
+    let (_, out_hover) = run_ui(&ctx, vec![egui::Event::PointerMoved(window_close)], |ui| {
+        let mut r = None;
+        ui.add_enabled_ui(false, |ui| {
+            r = Some(window_frame(ui, "Titolo", 300.0, |_ui| ()));
+        });
+        r.unwrap()
+    });
+    assert_ne!(
+        out_hover.platform_output.cursor_icon,
+        egui::CursorIcon::PointingHand,
+        "disabled window close must not show hand cursor"
+    );
+    let closed = click_at(&ctx, window_close, |ui| {
+        let mut r = None;
+        ui.add_enabled_ui(false, |ui| {
+            r = Some(window_frame(ui, "Titolo", 300.0, |_ui| ()));
+        });
+        r.unwrap().closed
+    });
+    assert!(!closed, "disabled window close must not close");
+}
+
+#[test]
+fn test_plain_icon_button_focus_and_enter() {
+    assert_focus_and_enter(
+        |ui| plain_icon_button(ui, Icon::Close, ICON_PLAIN, "Chiudi"),
+        "plain icon",
+    );
 }

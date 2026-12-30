@@ -7,6 +7,8 @@ pub enum Icon {
     ChevronLeft,
     ChevronRight,
     Info,
+    /// Circle with an exclamation mark, the sign of [`Icon::Info`] upside down.
+    Alert,
     Search,
     Settings,
     User,
@@ -47,6 +49,12 @@ pub fn draw_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32
             painter.circle_stroke(rect.center(), radius, stroke);
             painter.circle_filled(p(0.50, 0.32), rect.width() * 0.055, color);
             painter.line_segment([p(0.50, 0.45), p(0.50, 0.70)], stroke);
+        }
+        Icon::Alert => {
+            let radius = rect.width() * 0.38;
+            painter.circle_stroke(rect.center(), radius, stroke);
+            painter.line_segment([p(0.50, 0.30), p(0.50, 0.55)], stroke);
+            painter.circle_filled(p(0.50, 0.68), rect.width() * 0.055, color);
         }
         Icon::Search => {
             let c = p(0.44, 0.44);

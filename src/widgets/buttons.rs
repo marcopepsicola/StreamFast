@@ -39,6 +39,39 @@ pub fn icon_button(
     response.on_hover_text(tooltip).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// Borderless icon button with a `MIN_HIT` square hit area; icon only, brighter on hover.
+pub fn plain_icon_button(ui: &mut egui::Ui, icon: Icon, icon_size: f32, tooltip: &str) -> Response {
+    let (id, rect) = ui.allocate_space(Vec2::splat(MIN_HIT));
+    plain_icon_at(ui, rect, id, icon, icon_size, tooltip)
+}
+
+/// Paints and handles a borderless icon control on an existing `rect` (no box, focus ring only
+/// with keyboard focus, no hover look or cursor while disabled).
+pub(super) fn plain_icon_at(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id: egui::Id,
+    icon: Icon,
+    icon_size: f32,
+    tooltip: &str,
+) -> Response {
+    let response = ui.interact(rect, id, Sense::click());
+    if ui.is_rect_visible(rect) {
+        let hovered = ui.is_enabled() && response.hovered();
+        let fg = if hovered { TEXT_PRIMARY } else { TEXT_MUTED };
+        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(icon_size));
+        let painter = ui.painter();
+        draw_icon(painter, icon_rect, icon, fg);
+        if ui.is_enabled() && response.has_focus() {
+            paint_focus(painter, rect, RADIUS_ICON);
+        }
+    }
+
+    response
+        .on_hover_text(tooltip)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 pub(super) fn paint_button(
     ui: &mut egui::Ui,
     label: &str,
