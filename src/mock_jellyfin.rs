@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -834,6 +834,9 @@ struct ServerState {
     max_open_image_requests: AtomicUsize,
     image_delay_nanos: AtomicU64,
     tmdb_keys: Mutex<TmdbKeys>,
+    rotate_tokens: AtomicBool,
+    login_seq: AtomicU64,
+    issued_tokens: Mutex<HashSet<String>>,
 }
 
 impl ServerState {
@@ -893,6 +896,9 @@ impl MockJellyfinServer {
             max_open_image_requests: AtomicUsize::new(0),
             image_delay_nanos: AtomicU64::new(0),
             tmdb_keys: Mutex::new(TmdbKeys::Both),
+            rotate_tokens: AtomicBool::new(false),
+            login_seq: AtomicU64::new(0),
+            issued_tokens: Mutex::new(HashSet::new()),
         });
         let instance_stop = Arc::clone(&stop);
         let instance_state = Arc::clone(&state);
@@ -982,6 +988,10 @@ impl MockJellyfinServer {
 
     pub fn set_tmdb_keys(&self, keys: TmdbKeys) {
         *self.state.tmdb_keys.lock().unwrap() = keys;
+    }
+
+    pub fn set_rotate_tokens(&self, rotate: bool) {
+        self.state.rotate_tokens.store(rotate, Ordering::Release);
     }
 }
 
@@ -1105,18 +1115,19 @@ fn user_exists(id: &str) -> bool {
     USERS.iter().any(|u| u.id == id)
 }
 
-fn is_valid_emby_token(tok: &str) -> bool {
+fn is_valid_emby_token(state: &ServerState, tok: &str) -> bool {
     USERS.iter().any(|u| tok == u.auth_token || tok == u.profile_token)
+        || state.issued_tokens.lock().unwrap().contains(tok)
 }
 
-fn is_authorized(target: &str, headers: &[(String, String)]) -> bool {
+fn is_authorized(state: &ServerState, target: &str, headers: &[(String, String)]) -> bool {
     if let Some(tok) = header_value(headers, "X-Emby-Token") {
-        if is_valid_emby_token(tok) {
+        if is_valid_emby_token(state, tok) {
             return true;
         }
     }
     if let Some(key) = query_param(target, "api_key") {
-        if is_valid_emby_token(&key) {
+        if is_valid_emby_token(state, &key) {
             return true;
         }
     }
@@ -1784,9 +1795,17 @@ fn dispatch_instance(
             .iter()
             .find(|u| u.uuid == username && u.pass == pw)
         {
+            let token = if state.rotate_tokens.load(Ordering::Acquire) {
+                let n = state.login_seq.fetch_add(1, Ordering::Relaxed) + 1;
+                let token = format!("{}-{n}", user.auth_token);
+                state.issued_tokens.lock().unwrap().insert(token.clone());
+                token
+            } else {
+                user.auth_token.to_string()
+            };
             return Action::Response(HttpResponse::json(
                 "200 OK",
-                auth_response(user, user.auth_token),
+                auth_response(user, &token),
             ));
         }
         return Action::Response(HttpResponse::json(
@@ -1832,7 +1851,7 @@ fn dispatch_instance(
     }
 
     if method == "POST" && segs.len() == 2 && segs[0] == "AIOStreams" && segs[1] == "Token" {
-        if !is_authorized(target, headers) {
+        if !is_authorized(state, target, headers) {
             return Action::Response(unauthorized());
         }
         let parsed = serde_json::from_slice::<Value>(body).ok();
@@ -1852,13 +1871,13 @@ fn dispatch_instance(
 
     if is_get {
         if segs.len() == 1 && segs[0] == "Users" {
-            if !is_authorized(target, headers) {
+            if !is_authorized(state, target, headers) {
                 return Action::Response(unauthorized());
             }
             return Action::Response(HttpResponse::json("200 OK", users_json()));
         }
         if segs.len() == 3 && segs[0] == "Users" && segs[2] == "Views" {
-            if !is_authorized(target, headers) {
+            if !is_authorized(state, target, headers) {
                 return Action::Response(unauthorized());
             }
             if !user_exists(&segs[1]) {
@@ -1874,7 +1893,7 @@ fn dispatch_instance(
             && segs[2] == "Items"
             && segs[3] == "Resume"
         {
-            if !is_authorized(target, headers) {
+            if !is_authorized(state, target, headers) {
                 return Action::Response(unauthorized());
             }
             if !user_exists(&segs[1]) {
@@ -1886,7 +1905,7 @@ fn dispatch_instance(
             ));
         }
         if segs.len() == 3 && segs[0] == "Users" && segs[2] == "Items" {
-            if !is_authorized(target, headers) {
+            if !is_authorized(state, target, headers) {
                 return Action::Response(unauthorized());
             }
             if !user_exists(&segs[1]) {
@@ -1895,7 +1914,7 @@ fn dispatch_instance(
             return handle_items_query(state, target);
         }
         if segs.len() == 3 && segs[0] == "Shows" && segs[2] == "Seasons" {
-            if !is_authorized(target, headers) {
+            if !is_authorized(state, target, headers) {
                 return Action::Response(unauthorized());
             }
             let dataset = &state.assets.dataset;
@@ -1923,7 +1942,7 @@ fn dispatch_instance(
             return Action::Response(HttpResponse::empty("404 Not Found", "text/plain"));
         }
         if segs.len() == 3 && segs[0] == "Shows" && segs[2] == "Episodes" {
-            if !is_authorized(target, headers) {
+            if !is_authorized(state, target, headers) {
                 return Action::Response(unauthorized());
             }
             let dataset = &state.assets.dataset;
@@ -1956,7 +1975,7 @@ fn dispatch_instance(
     }
 
     if method == "POST" && segs.len() == 3 && segs[0] == "Items" && segs[2] == "PlaybackInfo" {
-        if !is_authorized(target, headers) {
+        if !is_authorized(state, target, headers) {
             return Action::Response(unauthorized());
         }
         let dataset = &state.assets.dataset;
@@ -1972,7 +1991,7 @@ fn dispatch_instance(
         && segs[1] == "Playing"
         && (segs.len() == 2 || (segs.len() == 3 && (segs[2] == "Progress" || segs[2] == "Stopped")))
     {
-        if !is_authorized(target, headers) {
+        if !is_authorized(state, target, headers) {
             return Action::Response(unauthorized());
         }
         return Action::Response(HttpResponse::empty("204 No Content", "text/plain"));
@@ -1985,7 +2004,7 @@ fn dispatch_instance(
                 && segs[0] == "UserItems"
                 && (segs[2] == "Rating" || segs[2] == "UserData"));
         if matches_action {
-            if !is_authorized(target, headers) {
+            if !is_authorized(state, target, headers) {
                 return Action::Response(unauthorized());
             }
             return Action::Response(HttpResponse::empty("204 No Content", "text/plain"));
@@ -2191,6 +2210,33 @@ mod tests {
 
     fn authority(url: &str) -> &str {
         url.strip_prefix("http://").unwrap_or(url)
+    }
+
+    static CACHE_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    fn cache_temp_dir(name: &str) -> std::path::PathBuf {
+        let base = std::env::var_os("STREAMFAST_TEST_TMPDIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let d = base.join(format!(
+            "sf_mock_image_cache_{name}_{}_{}",
+            std::process::id(),
+            CACHE_TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn image_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let Ok(entries) = std::fs::read_dir(dir.join("images")) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("img"))
+            .collect()
     }
 
     fn raw_http(
@@ -3265,5 +3311,152 @@ mod tests {
 
         let (status, _h, _b) = raw_http(auth, "GET", "/jellyfin/Unknown/Path", &[], b"");
         assert_eq!(status, 404);
+    }
+
+    #[test]
+    fn image_cache_serves_second_client_logged_in_with_different_token() {
+        use crate::image_cache::ImageCache;
+
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        server.set_rotate_tokens(true);
+        let dir = cache_temp_dir("second_client");
+        let cache = Arc::new(ImageCache::new(dir.clone()));
+        let c1 = AioStreamsClient::new(server.default_config())
+            .with_image_cache(Some(Arc::clone(&cache)));
+        let c2 = AioStreamsClient::new(server.default_config())
+            .with_image_cache(Some(Arc::clone(&cache)));
+
+        c1.fetch_manifest().expect("manifest client 1");
+        c2.fetch_manifest().expect("manifest client 2");
+        let mut tokens: Vec<String> = server
+            .requests()
+            .iter()
+            .filter_map(|r| r.header("x-emby-token").map(str::to_string))
+            .collect();
+        tokens.sort();
+        tokens.dedup();
+        assert_eq!(tokens.len(), 2, "clients must hold different tokens: {tokens:?}");
+        assert_ne!(tokens[0], tokens[1]);
+
+        server.clear_requests();
+        let url = format!(
+            "{}/Items/{}/Images/Primary?maxWidth=300&quality=78",
+            server.base_url(),
+            MOVIE_LOGO_WIDE
+        );
+        c1.fetch_image(&url).expect("first image fetch");
+        assert_eq!(server.requests().len(), 2, "first client fetches instance then image");
+
+        server.clear_requests();
+        c2.fetch_image(&url).expect("second image fetch from cache");
+        assert!(
+            server.requests().is_empty(),
+            "second client must make no image request"
+        );
+        assert_eq!(image_files(&dir).len(), 1, "images/ must hold exactly one .img");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn damaged_cached_picture_is_requested_again_and_replaced() {
+        use crate::image_cache::ImageCache;
+
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        let dir = cache_temp_dir("damaged");
+        let cache = Arc::new(ImageCache::new(dir.clone()));
+        let client = AioStreamsClient::new(server.default_config())
+            .with_image_cache(Some(Arc::clone(&cache)));
+        let url = format!(
+            "{}/Items/{}/Images/Primary?maxWidth=300&quality=78",
+            server.base_url(),
+            MOVIE_LOGO_WIDE
+        );
+        let first = client.fetch_image(&url).expect("first image fetch");
+        assert_eq!(image_files(&dir).len(), 1);
+
+        let corrupt = b"not an image".to_vec();
+        cache.save(&url, &corrupt, cache.ticket());
+        server.clear_requests();
+
+        let second = client
+            .fetch_image(&url)
+            .expect("damaged cache must be refetched");
+        assert_eq!(first.pixels, second.pixels);
+        assert_eq!(
+            server.requests().len(),
+            2,
+            "damaged cached picture must be requested again"
+        );
+        assert_eq!(image_files(&dir).len(), 1);
+        let replaced = cache.load(&url).expect("replacement on disk");
+        assert_ne!(replaced, corrupt);
+        assert!(replaced.starts_with(b"\x89PNG"), "replacement is the real picture");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn non_picture_200_response_leaves_no_cache_file() {
+        use crate::image_cache::ImageCache;
+        use crate::types::AioConfig;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind garbage server");
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_c = Arc::clone(&stop);
+        let handle = thread::spawn(move || {
+            while !stop_c.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        let mut buf = [0u8; 1024];
+                        let _ = stream.read(&mut buf);
+                        let body = b"not an image";
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(head.as_bytes());
+                        let _ = stream.write_all(body);
+                        let _ = stream.flush();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let dir = cache_temp_dir("non_picture");
+        let cache = Arc::new(ImageCache::new(dir.clone()));
+        let cfg = AioConfig {
+            base_url: format!("http://127.0.0.1:{port}/jellyfin"),
+            uuid: "u".into(),
+            password: "p".into(),
+            active_profile_id: None,
+            default_audio_lang: None,
+            default_sub_lang: None,
+            auto_play_first_stream: false,
+            top10_mode: None,
+            top10_catalog_ids: Vec::new(),
+            tmdb_api_key: None,
+            default_volume: None,
+            poster_labels_enabled: None,
+        };
+        let client = AioStreamsClient::new(cfg).with_image_cache(Some(Arc::clone(&cache)));
+        let url = format!(
+            "http://127.0.0.1:{port}/jellyfin/Items/x/Images/Primary"
+        );
+        assert!(client.fetch_image(&url).is_err());
+        assert!(
+            image_files(&dir).is_empty(),
+            "non-picture bytes must not be saved"
+        );
+
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -7,6 +7,7 @@ use serde::Deserialize;
 use ureq::tls::{TlsConfig, TlsProvider};
 use ureq::Agent;
 
+use crate::image_cache::ImageCache;
 use crate::types::{
     AioConfig, AudioCodec, CatalogItem, CatalogRef, DynamicRange, Episode, ImageRgba, Manifest,
     Profile, Season, StreamVersion, VideoCodec, MIXED_MEDIA_TYPE,
@@ -15,7 +16,19 @@ use crate::web_address::{resolve_location, same_origin, without_api_key};
 
 const MAX_OPEN_SEARCHES: usize = 4;
 const JF_MAX_REDIRECTS: usize = 5;
+const JF_REDIRECT_BODY_LIMIT: u64 = 64 * 1024;
 const PROFILE_ACCESS_ERROR: &str = "Impossibile accedere al profilo.";
+
+fn decode_image_rgba(bytes: &[u8]) -> Result<ImageRgba, String> {
+    let img = image::load_from_memory(bytes).map_err(|_| "Immagine illeggibile.".to_string())?;
+    let rgba = img.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    Ok(ImageRgba {
+        width,
+        height,
+        pixels: rgba.into_raw(),
+    })
+}
 
 #[derive(Debug, Clone)]
 struct JellyfinSession {
@@ -37,6 +50,7 @@ pub struct AioStreamsClient {
     is_jellyfin: bool,
     jf_session: Arc<Mutex<Option<JellyfinSession>>>,
     profile_tokens: Arc<Mutex<std::collections::HashMap<String, JellyfinSession>>>,
+    image_cache: Option<Arc<ImageCache>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -386,7 +400,13 @@ impl AioStreamsClient {
             is_jellyfin,
             jf_session: Arc::new(Mutex::new(None)),
             profile_tokens: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            image_cache: None,
         }
+    }
+
+    pub fn with_image_cache(mut self, cache: Option<Arc<ImageCache>>) -> Self {
+        self.image_cache = cache;
+        self
     }
 
     pub fn is_jellyfin(&self) -> bool {
@@ -1150,28 +1170,20 @@ impl AioStreamsClient {
         } else {
             resolved
         };
-        let use_disk_cache =
-            !resolved.contains("127.0.0.1") && !resolved.contains("localhost");
-        let bytes = if use_disk_cache {
-            if let Some(cached) = crate::cache::load_image_bytes(&resolved) {
-                cached
-            } else {
-                let fetched = self.fetch_image_network(&resolved)?;
-                crate::cache::save_image_bytes(&resolved, &fetched);
-                fetched
+        if let Some(cache) = &self.image_cache {
+            if let Some(cached) = cache.load(&resolved) {
+                if let Ok(rgba) = decode_image_rgba(&cached) {
+                    return Ok(rgba);
+                }
             }
-        } else {
-            self.fetch_image_network(&resolved)?
-        };
-        let img = image::load_from_memory(&bytes)
-            .map_err(|_| "Immagine illeggibile.".to_string())?;
-        let rgba = img.to_rgba8();
-        let (width, height) = rgba.dimensions();
-        Ok(ImageRgba {
-            width,
-            height,
-            pixels: rgba.into_raw(),
-        })
+        }
+        let ticket = self.image_cache.as_ref().map(|c| c.ticket()).unwrap_or(0);
+        let fetched = self.fetch_image_network(&resolved)?;
+        let rgba = decode_image_rgba(&fetched)?;
+        if let Some(cache) = &self.image_cache {
+            cache.save(&resolved, &fetched, ticket);
+        }
+        Ok(rgba)
     }
 
     fn fetch_image_network(&self, resolved: &str) -> Result<Vec<u8>, String> {
@@ -1332,9 +1344,15 @@ impl AioStreamsClient {
                 let location = resp
                     .headers()
                     .get("location")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| resolve_location(&current, v))
-                    .ok_or(HttpError::Unreadable)?;
+                    .and_then(|v| std::str::from_utf8(v.as_bytes()).ok())
+                    .and_then(|v| resolve_location(&current, v));
+                // Drain the redirect body so the connection can be reused.
+                let _ = resp
+                    .into_body()
+                    .into_with_config()
+                    .limit(JF_REDIRECT_BODY_LIMIT)
+                    .read_to_vec();
+                let location = location.ok_or(HttpError::Unreadable)?;
                 current = location;
                 continue;
             }

@@ -1,6 +1,6 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -1637,6 +1637,138 @@ fn test_jellyfin_post_does_not_follow_redirect() {
         ),
         "second listener must receive no connection"
     );
+
+    stop.store(true, Ordering::Relaxed);
+    handle.join().unwrap();
+}
+
+#[test]
+fn test_jellyfin_redirect_body_is_drained_so_connection_is_reused() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind redirect keep-alive server");
+    let port = listener.local_addr().unwrap().port();
+    let base = format!("http://127.0.0.1:{port}/jellyfin");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_c = Arc::clone(&stop);
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let accepts_c = Arc::clone(&accepts);
+    listener.set_nonblocking(true).unwrap();
+    let png = streamfast::fixtures::encode_png_rgba(2, 2, &[255, 0, 0, 255].repeat(4));
+
+    let handle = thread::spawn(move || {
+        while !stop_c.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    accepts_c.fetch_add(1, Ordering::Relaxed);
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+                    loop {
+                        let Some((method, full_path, _body)) = read_http_request(&mut stream)
+                        else {
+                            break;
+                        };
+                        let path = full_path.split('?').next().unwrap_or(&full_path);
+                        if method == "GET" && path == "/jellyfin/items/start" {
+                            let body = b"moving along";
+                            let head = format!(
+                                "HTTP/1.1 302 Found\r\nLocation: /jellyfin/items/picture.png\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n",
+                                body.len()
+                            );
+                            let _ = stream.write_all(head.as_bytes());
+                            let _ = stream.write_all(body);
+                        } else if method == "GET" && path == "/jellyfin/items/picture.png" {
+                            let head = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\n\r\n",
+                                png.len()
+                            );
+                            let _ = stream.write_all(head.as_bytes());
+                            let _ = stream.write_all(&png);
+                        } else {
+                            let _ = stream.write_all(
+                                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+                            );
+                        }
+                        let _ = stream.flush();
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let client = jellyfin_test_client(base);
+    let url = format!("http://127.0.0.1:{port}/jellyfin/items/start");
+    let first = client.fetch_image(&url).expect("first image");
+    let second = client.fetch_image(&url).expect("second image");
+    assert_eq!((first.width, first.height), (2, 2));
+    assert_eq!((second.width, second.height), (2, 2));
+    assert_eq!(
+        accepts.load(Ordering::Relaxed),
+        1,
+        "both image fetches must reuse one connection"
+    );
+
+    drop(client);
+    stop.store(true, Ordering::Relaxed);
+    handle.join().unwrap();
+}
+
+#[test]
+fn test_jellyfin_get_follows_raw_utf8_location() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind utf8 location server");
+    let port = listener.local_addr().unwrap().port();
+    let base = format!("http://127.0.0.1:{port}/jellyfin");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_c = Arc::clone(&stop);
+    let followed = Arc::new(Mutex::new(false));
+    let followed_c = Arc::clone(&followed);
+    listener.set_nonblocking(true).unwrap();
+    let png = streamfast::fixtures::encode_png_rgba(2, 2, &[255, 0, 0, 255].repeat(4));
+
+    let handle = thread::spawn(move || {
+        while !stop_c.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let Some((method, full_path, _body)) = read_http_request(&mut stream) else {
+                        continue;
+                    };
+                    let path = full_path.split('?').next().unwrap_or(&full_path);
+                    if method == "GET" && path == "/jellyfin/items/start" {
+                        let resp = "HTTP/1.1 302 Found\r\nLocation: /jellyfin/items/caf\u{e9}.png\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(resp.as_bytes());
+                    } else if method == "GET" && path == "/jellyfin/items/caf%C3%A9.png" {
+                        *followed_c.lock().unwrap() = true;
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            png.len()
+                        );
+                        let _ = stream.write_all(head.as_bytes());
+                        let _ = stream.write_all(&png);
+                    } else {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let client = jellyfin_test_client(base);
+    let url = format!("http://127.0.0.1:{port}/jellyfin/items/start");
+    let img = client
+        .fetch_image(&url)
+        .expect("raw utf8 Location must be followed");
+    assert_eq!((img.width, img.height), (2, 2));
+    assert!(*followed.lock().unwrap());
 
     stop.store(true, Ordering::Relaxed);
     handle.join().unwrap();

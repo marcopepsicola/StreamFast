@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::image_cache::ImageCache;
 use crate::types::{LastVersion, Profile};
+use crate::web_address::without_api_key;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CachedProfile {
@@ -37,7 +39,7 @@ pub fn cache_dir() -> Option<PathBuf> {
     }
 }
 
-fn hash_key(s: &str) -> String {
+pub(crate) fn hash_key(s: &str) -> String {
     // Fast deterministic FNV-1a 64-bit hash
     let mut h: u64 = 0xcbf29ce484222325;
     for b in s.as_bytes() {
@@ -47,35 +49,57 @@ fn hash_key(s: &str) -> String {
     format!("{h:016x}")
 }
 
-fn image_path_in(dir: &Path, url: &str) -> PathBuf {
-    dir.join("images").join(format!("{}.img", hash_key(url)))
+fn has_api_key_query(url: &str) -> bool {
+    let head = url.split('#').next().unwrap_or(url);
+    let Some((_, query)) = head.split_once('?') else {
+        return false;
+    };
+    query.split('&').any(|part| {
+        let name = part.split_once('=').map_or(part, |(name, _)| name);
+        name.eq_ignore_ascii_case("api_key")
+    })
 }
 
-pub fn load_image_bytes_in(dir: &Path, url: &str) -> Option<Vec<u8>> {
-    let path = image_path_in(dir, url);
-    fs::read(path).ok().filter(|b| !b.is_empty())
-}
-
-pub fn save_image_bytes_in(dir: &Path, url: &str, bytes: &[u8]) {
-    if bytes.is_empty() {
-        return;
+fn saved_image_url(url: Option<String>) -> Option<String> {
+    let url = url?;
+    if !has_api_key_query(&url) {
+        return Some(url);
     }
-    let path = image_path_in(dir, url);
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+    let path = url.split(|c| c == '?' || c == '#').next().unwrap_or("");
+    if path.contains("/Images/") {
+        Some(without_api_key(&url))
+    } else {
+        None
     }
-    let _ = fs::write(path, bytes);
 }
 
-pub fn load_image_bytes(url: &str) -> Option<Vec<u8>> {
-    let dir = cache_dir()?;
-    load_image_bytes_in(&dir, url)
+fn contains_api_key(bytes: &[u8]) -> bool {
+    String::from_utf8_lossy(bytes)
+        .to_ascii_lowercase()
+        .contains("api_key")
 }
 
-pub fn save_image_bytes(url: &str, bytes: &[u8]) {
-    if let Some(dir) = cache_dir() {
-        save_image_bytes_in(&dir, url, bytes);
+fn write_file_atomic(path: &Path, bytes: &[u8]) -> bool {
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let _ = fs::create_dir_all(parent);
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("tmp");
+    let tmp = parent.join(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    if fs::write(&tmp, bytes).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return false;
     }
+    if fs::rename(&tmp, path).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return false;
+    }
+    true
 }
 
 fn profiles_path() -> Option<PathBuf> {
@@ -93,7 +117,7 @@ pub fn save_profiles_in(dir: &Path, profiles: &[Profile]) {
             id: p.id.clone(),
             name: p.name.clone(),
             uuid: p.uuid.clone(),
-            avatar_url: p.avatar_url.clone(),
+            avatar_url: saved_image_url(p.avatar_url.clone()),
         })
         .collect();
     if let Ok(json) = serde_json::to_vec(&cached) {
@@ -109,19 +133,36 @@ pub fn save_profiles(profiles: &[Profile]) {
 
 pub fn load_profiles_in(dir: &Path) -> Vec<Profile> {
     let path = dir.join("profiles.json");
-    let Ok(bytes) = fs::read(path) else {
+    let Ok(bytes) = fs::read(&path) else {
         return Vec::new();
     };
-    let Ok(cached) = serde_json::from_slice::<Vec<CachedProfile>>(&bytes) else {
+    let Ok(mut cached) = serde_json::from_slice::<Vec<CachedProfile>>(&bytes) else {
+        if contains_api_key(&bytes) {
+            let _ = fs::remove_file(&path);
+        }
         return Vec::new();
     };
+    let mut changed = false;
+    for p in &mut cached {
+        let cleaned = saved_image_url(p.avatar_url.clone());
+        if cleaned != p.avatar_url {
+            p.avatar_url = cleaned;
+            changed = true;
+        }
+    }
+    if changed {
+        if let Ok(json) = serde_json::to_vec(&cached) {
+            write_file_atomic(&path, &json);
+        }
+    }
+    let image_cache = ImageCache::new(dir.to_path_buf());
     cached
         .into_iter()
         .map(|p| {
             let avatar_rgba = p
                 .avatar_url
                 .as_deref()
-                .and_then(|u| load_image_bytes_in(dir, u))
+                .and_then(|u| image_cache.load(u))
                 .and_then(|b| image::load_from_memory(&b).ok())
                 .map(|img| {
                     let rgba = img.to_rgba8();
@@ -197,8 +238,8 @@ pub fn save_catalogs_in(
                     id: it.id.clone(),
                     media_type: it.media_type.clone(),
                     name: it.name.clone(),
-                    poster: it.poster.clone(),
-                    backdrop: it.backdrop.clone(),
+                    poster: saved_image_url(it.poster.clone()),
+                    backdrop: saved_image_url(it.backdrop.clone()),
                     poster_shape: it.poster_shape.clone(),
                     description: it.description.clone(),
                     release_info: it.release_info.clone(),
@@ -227,8 +268,36 @@ pub fn load_catalogs_in(
     std::collections::HashMap<String, Vec<crate::types::CatalogItem>>,
 )> {
     let path = dir.join("catalogs.json");
-    let bytes = fs::read(path).ok()?;
-    let payload: CachedCatalogs = serde_json::from_slice(&bytes).ok()?;
+    let bytes = fs::read(&path).ok()?;
+    let mut payload: CachedCatalogs = match serde_json::from_slice(&bytes) {
+        Ok(payload) => payload,
+        Err(_) => {
+            if contains_api_key(&bytes) {
+                let _ = fs::remove_file(&path);
+            }
+            return None;
+        }
+    };
+    let mut changed = false;
+    for items in payload.rows.values_mut() {
+        for it in items {
+            let poster = saved_image_url(it.poster.clone());
+            if poster != it.poster {
+                it.poster = poster;
+                changed = true;
+            }
+            let backdrop = saved_image_url(it.backdrop.clone());
+            if backdrop != it.backdrop {
+                it.backdrop = backdrop;
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        if let Ok(json) = serde_json::to_vec(&payload) {
+            write_file_atomic(&path, &json);
+        }
+    }
     let rows = payload
         .rows
         .into_iter()
@@ -415,12 +484,14 @@ mod tests {
         fs::write(dir.join("catalogs.json"), b"{corrupt").unwrap();
         assert!(load_catalogs_in(&dir).is_none());
 
-        // Image byte cache roundtrip & empty-byte guard.
-        save_image_bytes_in(&dir, "https://example.com/empty.png", &[]);
-        assert!(load_image_bytes_in(&dir, "https://example.com/empty.png").is_none());
-        save_image_bytes_in(&dir, "https://example.com/poster.png", b"PNGDATA");
+        // Image cache roundtrip through the bounded cache.
+        let image_cache = std::sync::Arc::new(ImageCache::new(dir.clone()));
+        let ticket = image_cache.ticket();
+        image_cache.save("https://example.com/poster.png", b"PNGDATA", ticket);
         assert_eq!(
-            load_image_bytes_in(&dir, "https://example.com/poster.png").as_deref(),
+            image_cache
+                .load("https://example.com/poster.png")
+                .as_deref(),
             Some(&b"PNGDATA"[..])
         );
 
@@ -559,6 +630,190 @@ mod tests {
 
         clear_last_versions_in(&dir);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn test_item(id: &str, poster: Option<String>, backdrop: Option<String>) -> CatalogItem {
+        CatalogItem {
+            id: id.into(),
+            media_type: "movie".into(),
+            name: "Film".into(),
+            poster,
+            backdrop,
+            poster_shape: None,
+            description: None,
+            release_info: None,
+            imdb_rating: None,
+            progress_percent: None,
+            genres: Vec::new(),
+            cast: Vec::new(),
+            poster_rgba: None,
+            resume_position_secs: None,
+        }
+    }
+
+    fn test_manifest() -> Manifest {
+        Manifest {
+            id: "m".into(),
+            name: "AIO".into(),
+            version: "1.0".into(),
+            description: None,
+            logo: None,
+            types: vec!["movie".into()],
+            catalogs: vec![CatalogRef {
+                media_type: "movie".into(),
+                id: "movies".into(),
+                name: "Film".into(),
+            }],
+            search_catalogs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn test_load_catalogs_cleans_old_api_key_addresses_and_rewrites_file() {
+        let dir = temp_dir("old_catalogs_key");
+        let old = r#"{
+            "manifest": {
+                "id": "m",
+                "name": "AIO",
+                "version": "1.0",
+                "description": "d",
+                "logo": null,
+                "types": ["movie"],
+                "catalogs": [{"type": "movie", "id": "movies", "name": "Film"}]
+            },
+            "rows": {
+                "movies": [{
+                    "id": "m1",
+                    "media_type": "movie",
+                    "name": "Film 1",
+                    "poster": "http://h/jellyfin/Items/m1/Images/Primary?tag=t&api_key=TOKEN123",
+                    "backdrop": "http://h/jellyfin/Items/m1/Images/Backdrop?maxWidth=800&api_key=TOKEN123",
+                    "poster_shape": "poster",
+                    "description": "Desc",
+                    "release_info": "2024",
+                    "imdb_rating": "8.1",
+                    "progress_percent": 12.5,
+                    "genres": ["A"],
+                    "cast": ["B"]
+                }]
+            }
+        }"#;
+        fs::write(dir.join("catalogs.json"), old).unwrap();
+
+        let (manifest, rows) = load_catalogs_in(&dir).expect("old catalogs load");
+        assert_eq!(manifest.name, "AIO");
+        let item = &rows["movies"][0];
+        assert_eq!(
+            item.poster.as_deref(),
+            Some("http://h/jellyfin/Items/m1/Images/Primary?tag=t")
+        );
+        assert_eq!(
+            item.backdrop.as_deref(),
+            Some("http://h/jellyfin/Items/m1/Images/Backdrop?maxWidth=800")
+        );
+        assert_eq!(item.name, "Film 1");
+        assert_eq!(item.poster_shape.as_deref(), Some("poster"));
+        assert_eq!(item.description.as_deref(), Some("Desc"));
+        assert_eq!(item.release_info.as_deref(), Some("2024"));
+        assert_eq!(item.imdb_rating.as_deref(), Some("8.1"));
+        assert_eq!(item.progress_percent, Some(12.5));
+        assert_eq!(item.genres, vec!["A".to_string()]);
+        assert_eq!(item.cast, vec!["B".to_string()]);
+
+        let disk = fs::read_to_string(dir.join("catalogs.json")).unwrap();
+        let lower = disk.to_ascii_lowercase();
+        assert!(!lower.contains("api_key"), "token query left on disk: {disk}");
+        assert!(!disk.contains("TOKEN123"), "token value left on disk: {disk}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_load_profiles_cleans_old_api_key_addresses_and_rewrites_file() {
+        let dir = temp_dir("old_profiles_key");
+        let old = r#"[{"id":"p1","name":"Marco","uuid":"u1","avatar_url":"http://h/jellyfin/Users/u1/Images/Primary?tag=t&api_key=TOKEN456"}]"#;
+        fs::write(dir.join("profiles.json"), old).unwrap();
+
+        let profiles = load_profiles_in(&dir);
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].id, "p1");
+        assert_eq!(profiles[0].name, "Marco");
+        assert_eq!(profiles[0].uuid, "u1");
+        assert_eq!(
+            profiles[0].avatar_url.as_deref(),
+            Some("http://h/jellyfin/Users/u1/Images/Primary?tag=t")
+        );
+
+        let disk = fs::read_to_string(dir.join("profiles.json")).unwrap();
+        let lower = disk.to_ascii_lowercase();
+        assert!(!lower.contains("api_key"), "token query left on disk: {disk}");
+        assert!(!disk.contains("TOKEN456"), "token value left on disk: {disk}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_save_catalogs_strips_or_drops_api_key_addresses_and_keeps_clean_ones() {
+        let dir = temp_dir("save_catalogs_key");
+        let mut rows = HashMap::new();
+        rows.insert(
+            "movies".to_string(),
+            vec![
+                test_item(
+                    "m1",
+                    Some("http://h/jellyfin/Items/m1/Images/Primary?tag=t&api_key=TOKEN1".into()),
+                    Some("http://h/jellyfin/Items/m1/Images/Backdrop?api_key=TOKEN1".into()),
+                ),
+                test_item(
+                    "m2",
+                    Some("https://image.tmdb.org/t/p/w500/x.jpg?api_key=tmdb-secret".into()),
+                    Some("https://cdn.example/back.jpg?w=800".into()),
+                ),
+            ],
+        );
+        save_catalogs_in(&dir, &test_manifest(), &rows);
+
+        let disk = fs::read_to_string(dir.join("catalogs.json")).unwrap();
+        let lower = disk.to_ascii_lowercase();
+        assert!(!lower.contains("api_key"), "api_key written to disk: {disk}");
+        assert!(!disk.contains("TOKEN1"));
+        assert!(!disk.contains("tmdb-secret"));
+
+        let (_, loaded) = load_catalogs_in(&dir).expect("saved catalogs load");
+        let items = &loaded["movies"];
+        assert_eq!(
+            items[0].poster.as_deref(),
+            Some("http://h/jellyfin/Items/m1/Images/Primary?tag=t")
+        );
+        assert_eq!(
+            items[0].backdrop.as_deref(),
+            Some("http://h/jellyfin/Items/m1/Images/Backdrop")
+        );
+        assert_eq!(items[1].poster, None, "other-site keyed poster must be absent");
+        assert_eq!(
+            items[1].backdrop.as_deref(),
+            Some("https://cdn.example/back.jpg?w=800")
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_unparseable_file_with_api_key_is_deleted() {
+        let dir = temp_dir("bad_key_file");
+        fs::write(dir.join("catalogs.json"), b"{ broken api_key=secret").unwrap();
+        assert!(load_catalogs_in(&dir).is_none());
+        assert!(!dir.join("catalogs.json").exists());
+
+        fs::write(dir.join("catalogs.json"), b"{ broken").unwrap();
+        assert!(load_catalogs_in(&dir).is_none());
+        assert!(dir.join("catalogs.json").exists(), "unrelated corrupt file stays");
+
+        fs::write(dir.join("profiles.json"), b"[\"Api_Key\"").unwrap();
+        assert!(load_profiles_in(&dir).is_empty());
+        assert!(!dir.join("profiles.json").exists());
+
+        fs::write(dir.join("profiles.json"), b"{not json").unwrap();
+        assert!(load_profiles_in(&dir).is_empty());
+        assert!(dir.join("profiles.json").exists(), "unrelated corrupt file stays");
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -15,6 +15,7 @@ use eframe::egui::{
 use crate::aiostreams::AioStreamsClient;
 use crate::cache;
 use crate::config;
+use crate::image_cache::ImageCache;
 use crate::load_queue::LoadQueue;
 use crate::mock_jellyfin::{MockJellyfinServer, DEMO_IMAGE_DELAY};
 use crate::mock_server::MockAioStreamsServer;
@@ -286,6 +287,8 @@ pub struct StreamFastApp {
     page_errors_h: HashMap<NavFilter, f32>,
     // Where catalogs.json is written; None outside Normal mode and in tests.
     catalogs_dir: Option<PathBuf>,
+    // Bounded image cache; Some only where catalogs_dir is Some, or injected by a test.
+    image_cache: Option<Arc<ImageCache>>,
     catalogs_dirty: bool, // rows arrived since the last save started
     catalogs_saver: Option<thread::JoinHandle<()>>,
     catalogs_discard: bool, // the file must be deleted when the save in progress ends
@@ -460,6 +463,12 @@ impl StreamFastApp {
         } else {
             None
         };
+        let image_cache = catalogs_dir
+            .as_ref()
+            .map(|dir| Arc::new(ImageCache::new(dir.clone())));
+        if let Some(cache) = &image_cache {
+            cache.trim_in_background();
+        }
         let watch_store = catalogs_dir.clone().map(WatchStore::open);
         let (tx, rx) = mpsc::channel();
         let smoke = smoke_outcome.map(|outcome| SmokeState {
@@ -568,6 +577,7 @@ impl StreamFastApp {
             page_titles,
             page_errors_h: HashMap::new(),
             catalogs_dir,
+            image_cache,
             catalogs_dirty: false,
             catalogs_saver: None,
             catalogs_discard: false,
@@ -855,7 +865,9 @@ impl StreamFastApp {
         self.pending_auto_play_item_id = None;
 
         let active_pid = cfg.active_profile_id.clone();
-        let client = Arc::new(AioStreamsClient::new(cfg));
+        let client = Arc::new(
+            AioStreamsClient::new(cfg).with_image_cache(self.image_cache.clone()),
+        );
         self.client = Some(Arc::clone(&client));
         let watch = self.watch_target();
         if let Some((store, profile)) = watch.as_ref() {
@@ -978,6 +990,12 @@ impl StreamFastApp {
         if self.catalogs_saver.is_some() {
             // The save still in progress would bring back the file once it ends.
             self.catalogs_discard = true;
+        }
+    }
+
+    fn forget_saved_images(&mut self) {
+        if let Some(cache) = &self.image_cache {
+            let _ = cache.clear_in_background();
         }
     }
 
@@ -1221,7 +1239,9 @@ impl StreamFastApp {
         self.save_preferences();
         if self.manifest.is_some() {
             if self.client.is_some() {
-                self.client = Some(Arc::new(AioStreamsClient::new(self.current_config())));
+                let client = AioStreamsClient::new(self.current_config())
+                    .with_image_cache(self.image_cache.clone());
+                self.client = Some(Arc::new(client));
             }
             self.resume_items.clear();
             self.resume_positions.clear();
@@ -2604,6 +2624,7 @@ impl StreamFastApp {
                     self.forget_saved_catalogs();
                     cache::clear_last_versions();
                 }
+                self.forget_saved_images();
                 self.view = View::Login;
             }
         }
@@ -2983,6 +3004,7 @@ impl StreamFastApp {
                         self.forget_saved_catalogs();
                         cache::clear_last_versions();
                     }
+                    self.forget_saved_images();
                     self.view = View::Login;
                     *close = true;
                 }
@@ -2994,6 +3016,7 @@ impl StreamFastApp {
                     .clicked()
                 {
                     self.forget_saved_catalogs();
+                    self.forget_saved_images();
                     self.streams_cache.clear();
                     self.seasons_cache.clear();
                     self.episodes_cache.clear();
@@ -7862,6 +7885,7 @@ mod tests {
             page_titles: PageTitles::default(),
             page_errors_h: HashMap::new(),
             catalogs_dir: None,
+            image_cache: None,
             catalogs_dirty: false,
             catalogs_saver: None,
             catalogs_discard: false,
@@ -9873,6 +9897,105 @@ mod tests {
         );
         assert!(app.last_versions.is_empty());
         assert_eq!(app.mode, AppMode::MockDemo);
+    }
+
+    fn image_cache_test_dir(name: &str) -> PathBuf {
+        let base = std::env::var_os("STREAMFAST_TEST_TMPDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let d = base.join(format!(
+            "sf_ui_image_cache_{name}_{}_{}",
+            std::process::id(),
+            WATCH_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn inject_image_cache(app: &mut StreamFastApp, dir: &std::path::Path) -> Arc<ImageCache> {
+        let cache = Arc::new(ImageCache::new(dir.to_path_buf()));
+        let ticket = cache.ticket();
+        cache.save("https://example.com/poster.png", b"PNGDATA", ticket);
+        assert!(
+            std::fs::read_dir(dir.join("images"))
+                .map(|mut it| it.next().is_some())
+                .unwrap_or(false),
+            "injected cache must hold an image"
+        );
+        app.image_cache = Some(Arc::clone(&cache));
+        cache
+    }
+
+    fn wait_images_empty(dir: &std::path::Path) {
+        let images = dir.join("images");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let empty = std::fs::read_dir(&images)
+                .map(|mut it| it.next().is_none())
+                .unwrap_or(true);
+            if empty {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("image cache folder was not emptied: {}", images.display());
+    }
+
+    #[test]
+    fn test_image_cache_clear_buttons_empty_folder() {
+        // Svuota cache in settings tab 6.
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        let dir = image_cache_test_dir("svuota");
+        let _ = inject_image_cache(&mut app, &dir);
+        app.show_settings_modal = true;
+        app.settings_tab = 6;
+        let ctx = egui::Context::default();
+        click_button_text_pos(&ctx, Vec2::new(1000.0, 700.0), "Svuota cache", |ctx| {
+            app.render_settings_modal(ctx)
+        });
+        wait_images_empty(&dir);
+        assert_eq!(app.mode, AppMode::MockDemo);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Disconnetti in the profile menu.
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        let dir = image_cache_test_dir("menu_logout");
+        let _ = inject_image_cache(&mut app, &dir);
+        app.show_profile_menu = true;
+        let ctx = egui::Context::default();
+        click_button_text_pos(
+            &ctx,
+            Vec2::new(1000.0, 700.0),
+            "Disconnetti / Cambia istanza",
+            |ctx| app.render_top_bar(ctx),
+        );
+        wait_images_empty(&dir);
+        assert_eq!(app.mode, AppMode::MockDemo);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Disconnetti in settings tab 5.
+        let log = MockLog::default();
+        let status = Arc::new(Mutex::new(PlayerStatus::default()));
+        let nf = Arc::new(Mutex::new(None));
+        let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+        let dir = image_cache_test_dir("settings_logout");
+        let _ = inject_image_cache(&mut app, &dir);
+        app.show_settings_modal = true;
+        app.settings_tab = 5;
+        let ctx = egui::Context::default();
+        click_button_text_pos(&ctx, Vec2::new(1000.0, 700.0), "Disconnetti", |ctx| {
+            app.render_settings_modal(ctx)
+        });
+        wait_images_empty(&dir);
+        assert_eq!(app.mode, AppMode::MockDemo);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[derive(Clone, Copy)]

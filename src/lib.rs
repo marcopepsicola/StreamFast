@@ -1,6 +1,7 @@
 pub mod types;
 pub mod config;
 pub mod cache;
+pub mod image_cache;
 pub mod updater;
 pub mod fixtures;
 pub mod aiostreams;
