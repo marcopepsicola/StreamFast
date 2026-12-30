@@ -44,3 +44,5 @@ C0041 | Compare an app page with its approved preview by pixels; grainy pictures
 C0042 | Rebuild the approved pictures of the 2.4 Home from the preview | ui,egui,screenshot,preview,verify | 2026-12-30 | 2.4/T9 | -
 C0043 | Album of every app screen: before and after pictures, new scenes, repeatable screenshots | ui,egui,screenshot,verify,test | 2026-12-30 | 2.5/T1 | -
 C0044 | Play files with sound in the player tests without being heard | test,libmpv,audio | 2026-12-30 | 2.5/T13 | -
+C0045 | Restyle egui check box, slider and drop-down: list height, side, keyboard, disabled | ui,egui,widgets,combobox,slider,test | 2026-12-30 | 2.5/T2 | -
+C0046 | Clickable rows with buttons inside, right-click menu width, tags that wrap whole | ui,egui,widgets,menu,layout,click | 2026-12-30 | 2.5/T2 | -

@@ -221,8 +221,10 @@ pub fn loading_line(ui: &mut egui::Ui, text: &str) -> Response {
             text_w,
         ))
     });
+    // Only as wide as spinner and text, so a page can centre the line.
+    let line_w = (SPINNER + SPINNER_GAP + galley.size().x).min(width);
     let height = SPINNER.max(galley.size().y);
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(line_w, height), Sense::hover());
     if ui.is_rect_visible(rect) {
         let spinner_rect = Rect::from_min_size(
             Pos2::new(rect.left(), rect.center().y - SPINNER * 0.5),

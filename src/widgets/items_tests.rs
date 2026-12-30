@@ -841,7 +841,7 @@ fn loading_line_look_wrap_hover_click_and_disabled() {
     assert_eq!(family, egui::FontFamily::Proportional);
     assert_eq!(color, TEXT_MUTED);
     assert!(approx(t.pos.x, r.rect.left() + SPINNER + SPINNER_GAP));
-    assert!(approx(r.rect.width(), 300.0));
+    assert!(approx(r.rect.width(), SPINNER + SPINNER_GAP + t.galley.size().x));
     assert!(approx(r.rect.height(), SPINNER.max(t.galley.size().y)));
     assert!(approx(t.pos.y + t.galley.size().y * 0.5, r.rect.center().y));
     let spinners = spinner_paths(&shapes);
