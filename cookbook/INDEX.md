@@ -35,3 +35,4 @@ C0032 | Build a trial exe with libmpv inside and check commits for secrets befor
 C0033 | Rounded pictures in egui: bar in the corner, soft gradient, real font weights | ui,egui,fonts,gradient,progress,test | 2026-12-30 | 2.4/T1 | -
 C0034 | Hand-painted egui components: text that wraps by a hair, late hint, contents past the frame | ui,egui,layout,text,scroll,test | 2026-12-30 | 2.4/T2 | -
 C0035 | Look of egui pages by screenshot: hairline beside a fade, panel line, mouse states | ui,egui,screenshot,gradient,preview | 2026-12-30 | 2.4/T3 | -
+C0036 | Keep a clickable box above an Order::Debug window, and read spinner pictures right | ui,egui,area,layers,notice,test,screenshot | 2026-12-30 | 2.4/T5 | -

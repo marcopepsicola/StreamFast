@@ -49,6 +49,8 @@ pub fn fade_colour(color: Color32, factor: f32) -> Color32 {
 pub const RADIUS_CARD: f32 = 8.0; // was 10.0
 pub const RADIUS_BTN: f32 = 8.0; // was 9.0
 pub const RADIUS_ICON: f32 = 8.0; // was 10.0
+/// Radius of standard egui controls: they are 14 to 18 px tall, a larger one turns a checkbox into a disc.
+pub const RADIUS_CONTROL: f32 = 4.0;
 /// Corner radius of the window frame panel.
 pub const RADIUS_WINDOW: f32 = 12.0;
 
@@ -221,7 +223,7 @@ pub fn apply_theme(ctx: &egui::Context) {
     visuals.window_shadow = egui::epaint::Shadow::NONE;
     visuals.popup_shadow = egui::epaint::Shadow::NONE;
 
-    let rounding = Rounding::same(RADIUS_BTN);
+    let rounding = Rounding::same(RADIUS_CONTROL);
     visuals.widgets.noninteractive.rounding = rounding;
     visuals.widgets.noninteractive.bg_fill = SURFACE;
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
@@ -320,7 +322,7 @@ mod tests {
         assert_eq!(visuals.override_text_color, Some(TEXT_PRIMARY));
         assert_eq!(visuals.selection.bg_fill, SELECTION);
         assert_eq!(visuals.selection.stroke, Stroke::new(1.0_f32, TEXT_PRIMARY));
-        assert_eq!(visuals.widgets.inactive.rounding, Rounding::same(RADIUS_BTN));
+        assert_eq!(visuals.widgets.inactive.rounding, Rounding::same(RADIUS_CONTROL));
     }
 
     #[test]

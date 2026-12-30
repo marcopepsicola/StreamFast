@@ -4,3 +4,4 @@ T1 | done | Base dello stile: portare nel repo colori, misure e componenti di An
 T2 | done | Componenti mancanti: campo, avviso, finestra, riga con frecce disegnate e segnaposto | - | tasks/T2.md | logs/T2.md | R2.4-001,R2.4-002
 T3 | review | Anteprima della Home: curare la variante scelta e mostrarla allo sviluppatore prima dell'app | - | tasks/T3.md | logs/T3.md | R2.4-001,R2.4-002,R2.4-003
 T4 | review | Correzioni all'anteprima: applicare le osservazioni dello sviluppatore e avere il suo sì | - | tasks/T4.md | logs/T4.md | R2.4-002
+T5 | done | Barra in alto nell'app: applicare lo stile approvato a barra, ricerca, avvisi e fondo | - | tasks/T5.md | logs/T5.md | R2.4-002
