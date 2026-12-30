@@ -19678,4 +19678,5 @@ mod tests {
     mod close_icons;
     mod catalog_pages;
     mod speed;
+    mod home_frame;
 }
