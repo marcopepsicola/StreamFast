@@ -42,3 +42,4 @@ C0039 | Page a catalog to its real end and retry failures | http,catalogs,paging
 C0040 | Measure and fix slow pictures while scrolling | images,timing,scroll,egui,ureq,test | 2026-12-30 | 2.4/T10 | -
 C0041 | Compare an app page with its approved preview by pixels; grainy pictures; a false title timing | ui,egui,screenshot,verify,images,timing | 2026-12-30 | 2.4/T8 | -
 C0042 | Rebuild the approved pictures of the 2.4 Home from the preview | ui,egui,screenshot,preview,verify | 2026-12-30 | 2.4/T9 | -
+C0043 | Album of every app screen: before and after pictures, new scenes, repeatable screenshots | ui,egui,screenshot,verify,test | 2026-12-30 | 2.5/T1 | -
