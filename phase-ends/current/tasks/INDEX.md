@@ -9,3 +9,4 @@ T6 | done | Banner e Continua a guardare: portarli nell'app con angoli smussati 
 T7 | done | Righe e poster: applicare lo stile a cataloghi, griglie, Top 10, frecce e pulsanti di chiusura | - | tasks/T7.md | logs/T7.md | R2.4-002
 T10 | done | Velocità: immagini e cataloghi più rapidi, Film e Serie senza blocchi | - | tasks/T10.md | logs/T10.md | R2.1-009,R0-005,R2.3-003,R2.3-004,R2.3-005
 T8 | done | Prova completa della Home: confrontarla con l'anteprima, misurarla e preparare l'exe di prova | - | tasks/T8.md | logs/T8.md | -
+T9 | done | Pulizia della fase: spostare ciò che serve ancora fuori da .run/2.4/ | - | tasks/T9.md | logs/T9.md | R2.4-001
