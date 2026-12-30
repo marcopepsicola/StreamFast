@@ -6357,13 +6357,13 @@ fn show_notice(ctx: &egui::Context, kind: NoticeKind, text: &str, until: Instant
 }
 
 fn draw_load_error(ui: &mut egui::Ui, text: &str, pad: f32) {
-    ui.horizontal(|ui| {
-        ui.add_space(pad);
-        ui.set_max_width(ui.available_width() - pad);
-        // Explicit wrap: labels in a horizontal layout do not wrap by default and
-        // long errors would be cut at the window's edge.
-        ui.add(egui::Label::new(RichText::new(text).color(theme::ERROR)).wrap());
-    });
+    // The margin holds the left edge: a wrapped label in a horizontal row ignores the space
+    // added before it.
+    egui::Frame::none()
+        .inner_margin(egui::Margin::symmetric(pad, 0.0))
+        .show(ui, |ui| {
+            ui.add(egui::Label::new(RichText::new(text).color(theme::ERROR)).wrap());
+        });
 }
 
 pub(crate) fn near_rect(ui: &egui::Ui) -> Rect {

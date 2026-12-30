@@ -5,3 +5,4 @@ T2 | done | Componenti mancanti: campo, avviso, finestra, riga con frecce disegn
 T3 | review | Anteprima della Home: curare la variante scelta e mostrarla allo sviluppatore prima dell'app | - | tasks/T3.md | logs/T3.md | R2.4-001,R2.4-002,R2.4-003
 T4 | review | Correzioni all'anteprima: applicare le osservazioni dello sviluppatore e avere il suo sì | - | tasks/T4.md | logs/T4.md | R2.4-002
 T5 | done | Barra in alto nell'app: applicare lo stile approvato a barra, ricerca, avvisi e fondo | - | tasks/T5.md | logs/T5.md | R2.4-002
+T6 | done | Banner e Continua a guardare: portarli nell'app con angoli smussati e pulsanti disegnati | - | tasks/T6.md | logs/T6.md | R2.4-002

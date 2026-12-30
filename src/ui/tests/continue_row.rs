@@ -1047,3 +1047,25 @@ fn test_out_of_near_card_asks_no_image_and_takes_its_room() {
         assert!(!wanted_landscape_ids(&app).is_empty());
     }
 }
+
+#[test]
+fn test_resume_error_lines_up_with_the_row_and_wraps_inside_the_page() {
+    let ctx = home_ctx();
+    let size = Vec2::new(900.0, 560.0);
+    let mut app = app_with_resume(vec![card_item("c0", 0)]);
+    let error = "Il server non risponde e la lista non si aggiorna. ".repeat(6);
+    app.resume_error = Some(error.clone());
+    let shapes = text_shapes(&warm_and_draw(&mut app, &ctx, size));
+    let shown = gold_text(&shapes, &error);
+    assert_eq!(shown.len(), 1, "error not painted once");
+    let header = header_text(&shapes);
+    assert!(
+        (shown[0].rect.left() - header.rect.left()).abs() < 0.5,
+        "error at {:?}, row header at {:?}",
+        shown[0].rect,
+        header.rect
+    );
+    assert!(shown[0].rect.height() > 25.0, "long error did not wrap");
+    assert!(shown[0].rect.right() <= size.x - theme::page_padding(size.x) + 0.5);
+    assert!(shown[0].rect.bottom() < header.rect.top());
+}
