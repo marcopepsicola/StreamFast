@@ -25,3 +25,4 @@ C0022 | Check whether update() runs while the window is minimized | test,eframe,
 C0023 | Measure when pictures reach the screen, with a fake Jellyfin server | test,images,timing,jellyfin,egui | 2026-12-30 | 2.3/T1 | -
 C0024 | See what the app really draws when screen captures are white | ui,screenshot,egui,windows,verify | 2026-12-30 | 2.3/T1 | -
 C0025 | Follow redirects by hand so a secret header stays on our server | http,redirect,ureq,token,privacy,images | 2026-12-30 | 2.3/T2 | -
+C0026 | Read server lists so an odd field never loses the list | serde,json,jellyfin,stremio,errors | 2026-12-30 | 2.3/T3 | -

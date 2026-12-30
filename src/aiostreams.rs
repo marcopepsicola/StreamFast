@@ -1534,21 +1534,21 @@ impl AioStreamsClient {
             .backdrop_image_tags
             .iter()
             .find(|t| !t.is_empty())
-            .map(|tag| self.jf_image_address(&it.id, "Backdrop/0", Some(tag), 1280, 78));
+            .map(|tag| (it.id.as_str(), tag.as_str()));
         let parent_backdrop = it
             .parent_backdrop_image_tags
             .iter()
             .find(|t| !t.is_empty())
             .and_then(|tag| {
-                let (id, tag) =
-                    jf_parent_target(it.parent_backdrop_item_id.as_deref(), series_id, tag)?;
-                Some(self.jf_image_address(id, "Backdrop/0", Some(tag), 1280, 78))
+                jf_parent_target(it.parent_backdrop_item_id.as_deref(), series_id, tag)
             });
-        let backdrop = if is_episode {
+        let backdrop_target = if is_episode {
             parent_backdrop.or(own_backdrop)
         } else {
             own_backdrop
         };
+        let backdrop = backdrop_target
+            .map(|(id, tag)| self.jf_image_address(id, "Backdrop/0", Some(tag), 1280, 78));
         let own_logo_address =
             own_logo.map(|tag| self.jf_image_address(&it.id, "Logo", Some(tag), 500, 90));
         let parent_logo = it
@@ -1581,8 +1581,9 @@ impl AioStreamsClient {
         } else if let Some(tag) = own_thumb {
             landscape.push(self.jf_image_address(&it.id, "Thumb", Some(tag), 560, 85));
         }
-        if let Some(url) = &backdrop {
-            landscape.push(url.clone());
+        // Card size: the 1280 px backdrop is for the banner and the title page.
+        if let Some((id, tag)) = backdrop_target {
+            landscape.push(self.jf_image_address(id, "Backdrop/0", Some(tag), 560, 85));
         }
         let imdb_id = jf_provider_id(it.provider_ids.as_ref(), "Imdb");
         let tmdb_id = jf_provider_id(it.provider_ids.as_ref(), "Tmdb");

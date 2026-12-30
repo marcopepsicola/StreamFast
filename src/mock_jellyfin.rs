@@ -2612,7 +2612,7 @@ mod tests {
             vec![
                 addr(EPISODE_WITH_IMAGE, "Primary", Some(&primary_tag(EPISODE_WITH_IMAGE)), 560, 85),
                 addr(SERIES_WITH_LOGO, "Thumb", Some(&thumb_tag(SERIES_WITH_LOGO)), 560, 85),
-                addr(SERIES_WITH_LOGO, "Backdrop/0", Some(&backdrop_tag(SERIES_WITH_LOGO)), 1280, 78),
+                addr(SERIES_WITH_LOGO, "Backdrop/0", Some(&backdrop_tag(SERIES_WITH_LOGO)), 560, 85),
             ]
         );
         assert_eq!(
@@ -2629,7 +2629,7 @@ mod tests {
             movie_thumb.landscape,
             vec![
                 addr(MOVIE_WITH_THUMB, "Thumb", Some(&thumb_tag(MOVIE_WITH_THUMB)), 560, 85),
-                addr(MOVIE_WITH_THUMB, "Backdrop/0", Some(&backdrop_tag(MOVIE_WITH_THUMB)), 1280, 78),
+                addr(MOVIE_WITH_THUMB, "Backdrop/0", Some(&backdrop_tag(MOVIE_WITH_THUMB)), 560, 85),
             ]
         );
         assert_eq!(
@@ -2642,7 +2642,7 @@ mod tests {
             ep_without.landscape,
             vec![
                 addr(EPISODE_WITHOUT_IMAGE, "Primary", None, 560, 85),
-                addr(SERIES_NO_LOGO, "Backdrop/0", Some(&backdrop_tag(SERIES_NO_LOGO)), 1280, 78),
+                addr(SERIES_NO_LOGO, "Backdrop/0", Some(&backdrop_tag(SERIES_NO_LOGO)), 560, 85),
             ]
         );
         assert_eq!(ep_without.logo, None);
@@ -2654,7 +2654,7 @@ mod tests {
         let only_backdrop = by_id(MOVIE_ONLY_BACKDROP);
         assert_eq!(
             only_backdrop.landscape,
-            vec![addr(MOVIE_ONLY_BACKDROP, "Backdrop/0", Some(&backdrop_tag(MOVIE_ONLY_BACKDROP)), 1280, 78)]
+            vec![addr(MOVIE_ONLY_BACKDROP, "Backdrop/0", Some(&backdrop_tag(MOVIE_ONLY_BACKDROP)), 560, 85)]
         );
         assert_eq!(only_backdrop.logo, None);
 

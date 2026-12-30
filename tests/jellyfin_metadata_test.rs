@@ -1812,7 +1812,7 @@ fn film_with_all_pictures_maps_poster_logo_backdrop_and_landscape_in_order() {
         item.landscape,
         vec![
             jf_addr(base, "m1", "Thumb", Some("t"), 560, 85),
-            jf_addr(base, "m1", "Backdrop/0", Some("b"), 1280, 78),
+            jf_addr(base, "m1", "Backdrop/0", Some("b"), 560, 85),
         ]
     );
     assert_eq!(item.imdb_id.as_deref(), Some("tt1"));
@@ -1853,7 +1853,10 @@ fn film_with_only_backdrop_uses_it_for_landscape_and_untagged_poster() {
     assert_eq!(item.logo, None);
     let backdrop = jf_addr(base, "m1", "Backdrop/0", Some("b"), 1280, 78);
     assert_eq!(item.backdrop.as_deref(), Some(backdrop.as_str()));
-    assert_eq!(item.landscape, vec![backdrop]);
+    assert_eq!(
+        item.landscape,
+        vec![jf_addr(base, "m1", "Backdrop/0", Some("b"), 560, 85)]
+    );
 }
 
 #[test]
@@ -1880,7 +1883,7 @@ fn series_maps_pictures_like_a_film() {
         item.landscape,
         vec![
             jf_addr(base, "s1", "Thumb", Some("t"), 560, 85),
-            jf_addr(base, "s1", "Backdrop/0", Some("b"), 1280, 78),
+            jf_addr(base, "s1", "Backdrop/0", Some("b"), 560, 85),
         ]
     );
 }
@@ -1914,7 +1917,7 @@ fn resume_episode_with_all_pictures_uses_parent_ids_and_own_primary() {
         vec![
             jf_addr(base, "e3", "Primary", Some("p3"), 560, 85),
             jf_addr(base, "s1", "Thumb", Some("st"), 560, 85),
-            jf_addr(base, "s1", "Backdrop/0", Some("sb"), 1280, 78),
+            jf_addr(base, "s1", "Backdrop/0", Some("sb"), 560, 85),
         ]
     );
     assert_eq!(item.imdb_id.as_deref(), Some("tt9"));
@@ -1952,7 +1955,7 @@ fn resume_episode_without_own_picture_starts_with_untagged_primary_then_series_p
         vec![
             still,
             jf_addr(base, "s1", "Thumb", Some("st"), 560, 85),
-            jf_addr(base, "s1", "Backdrop/0", Some("sb"), 1280, 78),
+            jf_addr(base, "s1", "Backdrop/0", Some("sb"), 560, 85),
         ]
     );
 }
@@ -1982,7 +1985,7 @@ fn episode_parent_tags_without_parent_item_ids_use_series_id() {
         vec![
             jf_addr(base, "e5", "Primary", Some("p5"), 560, 85),
             jf_addr(base, "s1", "Thumb", Some("st"), 560, 85),
-            jf_addr(base, "s1", "Backdrop/0", Some("sb"), 1280, 78),
+            jf_addr(base, "s1", "Backdrop/0", Some("sb"), 560, 85),
         ]
     );
 }
@@ -2009,7 +2012,7 @@ fn episode_without_any_parent_field_falls_back_to_own_pictures() {
         item.landscape,
         vec![
             jf_addr(base, "e6", "Primary", Some("p6"), 560, 85),
-            jf_addr(base, "e6", "Backdrop/0", Some("eb"), 1280, 78),
+            jf_addr(base, "e6", "Backdrop/0", Some("eb"), 560, 85),
         ]
     );
 }
