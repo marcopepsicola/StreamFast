@@ -795,8 +795,8 @@ fn scene_versions() -> Vec<StreamVersion> {
             "r-1080",
         ),
         version(
-            "1080p Remux",
-            "1080p Remux\nH.264 · AC3 · 14.1 GB",
+            "1080p Remux Italiano Inglese",
+            "1080p Remux\nH.264 · AC3 · 14.1 GB · SUB Italiano",
             "https://stream.invalido/valdoro/1080p-remux",
             "1080p",
             VideoCodec::H264,
@@ -1859,7 +1859,13 @@ impl eframe::App for Album {
             if self.settled_frames >= SETTLE_FRAMES {
                 self.phase = Phase::Fixed;
                 self.fixed_left = FIXED_FRAMES;
-                self.jump_target = 1_000_000.0 + self.job_idx as f64 * 100_000.0;
+                // Land the shot at sin(time) ~= 1 so the spinner shows its full arc:
+                // the fixed phase runs FIXED_FRAMES at 60 fps before the capture.
+                let base =
+                    (1_000_000.0 + self.job_idx as f64 * 100_000.0).max(self.clock);
+                let phase = std::f64::consts::FRAC_PI_2 - FIXED_FRAMES as f64 / 60.0;
+                let turn = ((base - phase) / std::f64::consts::TAU).ceil();
+                self.jump_target = turn * std::f64::consts::TAU + phase;
                 self.jump_clock = true;
             }
         } else if self.phase == Phase::Fixed {
@@ -1886,6 +1892,16 @@ impl eframe::App for Album {
                 *m = egui::Memory::default();
                 m.options = options;
             });
+            raw.events.push(egui::Event::PointerGone);
+            // egui keeps the font glyph atlas in its Context across jobs, so glyph order
+            // would depend on earlier scenes and --only pictures would differ from the album.
+            // Altering the definitions forces a fresh font atlas for this scene.
+            if self.job_idx > 0 {
+                let mut defs = ctx.fonts(|f| f.lock().fonts.definitions().clone());
+                defs.families
+                    .insert(egui::FontFamily::Name("__album_reset".into()), Vec::new());
+                ctx.set_fonts(defs);
+            }
         }
         if self.jump_clock {
             self.clock = self.clock.max(self.jump_target);
