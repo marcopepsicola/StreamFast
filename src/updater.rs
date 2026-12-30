@@ -2,18 +2,22 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use ureq::tls::{TlsConfig, TlsProvider};
 use ureq::Agent;
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/marcopepsicola/StreamFast/releases/latest";
+const MSG_DIGEST_MISMATCH: &str = "File diverso da quello pubblicato, nulla è stato installato. Riprova o scaricalo dalla pagina delle release.";
+const MSG_DIGEST_MISSING: &str = "Non posso verificare il file, nulla è stato installato. Riprova o scaricalo dalla pagina delle release.";
 
 #[derive(Debug, Clone)]
 pub struct UpdateInfo {
     pub version: String,
     pub download_url: String,
     pub asset_name: String,
+    pub digest: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -27,6 +31,8 @@ struct ReleaseDto {
 struct AssetDto {
     name: String,
     browser_download_url: String,
+    #[serde(default)]
+    digest: Option<String>,
 }
 
 fn build_agent() -> Agent {
@@ -74,9 +80,13 @@ fn expected_asset_name() -> &'static str {
 }
 
 pub fn check_for_update() -> Result<Option<UpdateInfo>, String> {
+    check_for_update_at(LATEST_RELEASE_API)
+}
+
+fn check_for_update_at(api_url: &str) -> Result<Option<UpdateInfo>, String> {
     let agent = build_agent();
     let resp = agent
-        .get(LATEST_RELEASE_API)
+        .get(api_url)
         .header("Accept", "application/vnd.github+json")
         .header("User-Agent", &format!("StreamFast/{CURRENT_VERSION}"))
         .call()
@@ -107,7 +117,28 @@ pub fn check_for_update() -> Result<Option<UpdateInfo>, String> {
         version: release.tag_name.trim_start_matches('v').to_string(),
         download_url: asset.browser_download_url,
         asset_name: asset.name,
+        digest: asset.digest,
     }))
+}
+
+/// Accepts `sha256:<64 hex digits>`, any letter case, outer spaces trimmed.
+fn parse_published_digest(digest: Option<&str>) -> Result<&str, ()> {
+    let raw = digest.ok_or(())?.trim();
+    let (prefix, hex) = raw.split_once(':').ok_or(())?;
+    if !prefix.eq_ignore_ascii_case("sha256") {
+        return Err(());
+    }
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(());
+    }
+    Ok(hex)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect()
 }
 
 pub fn cleanup_old_files_in_dirs(
@@ -173,6 +204,14 @@ pub fn cleanup_old_files() {
 }
 
 pub fn download_and_install(info: &UpdateInfo) -> Result<String, String> {
+    let bytes = download_verified(info)?;
+    install_update(info, &bytes)
+}
+
+fn download_verified(info: &UpdateInfo) -> Result<Vec<u8>, String> {
+    // The digest check catches a damaged or altered download, not a compromised release.
+    let expected = parse_published_digest(info.digest.as_deref())
+        .map_err(|_| MSG_DIGEST_MISSING.to_string())?;
     let agent = build_agent();
     let resp = agent
         .get(&info.download_url)
@@ -188,7 +227,14 @@ pub fn download_and_install(info: &UpdateInfo) -> Result<String, String> {
     if bytes.is_empty() {
         return Err("File scaricato vuoto.".to_string());
     }
+    let actual = sha256_hex(&bytes);
+    if !actual.eq_ignore_ascii_case(expected) {
+        return Err(MSG_DIGEST_MISMATCH.to_string());
+    }
+    Ok(bytes)
+}
 
+fn install_update(info: &UpdateInfo, bytes: &[u8]) -> Result<String, String> {
     #[cfg(target_os = "macos")]
     {
         let home = std::env::var_os("HOME")
@@ -196,7 +242,7 @@ pub fn download_and_install(info: &UpdateInfo) -> Result<String, String> {
         let dest = std::path::PathBuf::from(home)
             .join("Downloads")
             .join(format!("StreamFast-v{}.dmg", info.version));
-        std::fs::write(&dest, &bytes)
+        std::fs::write(&dest, bytes)
             .map_err(|e| format!("Impossibile salvare {}: {e}", dest.display()))?;
         let _ = std::process::Command::new("open").arg(&dest).spawn();
         Ok(format!(
@@ -232,7 +278,7 @@ pub fn download_and_install(info: &UpdateInfo) -> Result<String, String> {
             exe.with_extension("old")
         };
 
-        std::fs::write(&tmp_path, &bytes)
+        std::fs::write(&tmp_path, bytes)
             .map_err(|e| format!("Errore scrittura aggiornamento: {e}"))?;
 
         #[cfg(target_os = "linux")]
@@ -364,10 +410,131 @@ pub fn download_libmpv() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpListener};
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::thread::JoinHandle;
 
     static SEQ: AtomicU64 = AtomicU64::new(1);
+
+    struct TestServer {
+        addr: SocketAddr,
+        requests: Arc<Mutex<HashMap<String, usize>>>,
+        stop: Arc<AtomicBool>,
+        handle: Option<JoinHandle<()>>,
+    }
+
+    impl TestServer {
+        fn start<F>(build_routes: F) -> Self
+        where
+            F: FnOnce(&str) -> HashMap<String, Vec<u8>>,
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let routes = build_routes(&format!("http://{addr}"));
+            listener.set_nonblocking(true).unwrap();
+            let requests = Arc::new(Mutex::new(HashMap::new()));
+            let stop = Arc::new(AtomicBool::new(false));
+            let reqs = Arc::clone(&requests);
+            let stop_flag = Arc::clone(&stop);
+            let handle = std::thread::spawn(move || loop {
+                if stop_flag.load(Ordering::SeqCst) {
+                    break;
+                }
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let mut buf = Vec::new();
+                        let mut chunk = [0u8; 1024];
+                        loop {
+                            match stream.read(&mut chunk) {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => {
+                                    buf.extend_from_slice(&chunk[..n]);
+                                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        let text = String::from_utf8_lossy(&buf);
+                        let path = text
+                            .lines()
+                            .next()
+                            .and_then(|l| l.split_whitespace().nth(1))
+                            .unwrap_or("")
+                            .to_string();
+                        *reqs.lock().unwrap().entry(path.clone()).or_insert(0) += 1;
+                        let body = routes.get(&path).cloned().unwrap_or_default();
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(header.as_bytes());
+                        let _ = stream.write_all(&body);
+                        let _ = stream.flush();
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
+                    Err(_) => break,
+                }
+            });
+            Self {
+                addr,
+                requests,
+                stop,
+                handle: Some(handle),
+            }
+        }
+
+        fn url(&self, path: &str) -> String {
+            format!("http://{}{}", self.addr, path)
+        }
+
+        fn count(&self, path: &str) -> usize {
+            *self.requests.lock().unwrap().get(path).unwrap_or(&0)
+        }
+    }
+
+    impl Drop for TestServer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    const ABC_SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+    fn this_os_asset_name() -> &'static str {
+        if cfg!(target_os = "windows") {
+            "streamfast-windows-x86_64.exe"
+        } else if cfg!(target_os = "linux") {
+            "streamfast-linux-x86_64"
+        } else {
+            "StreamFast-macos-arm64.dmg"
+        }
+    }
+
+    fn asset(name: &str, url: &str, digest: &str) -> serde_json::Value {
+        serde_json::json!({
+            "name": name,
+            "browser_download_url": url,
+            "digest": digest,
+        })
+    }
+
+    fn release_json(tag: &str, assets: Vec<serde_json::Value>) -> Vec<u8> {
+        serde_json::json!({ "tag_name": tag, "assets": assets })
+            .to_string()
+            .into_bytes()
+    }
 
     #[test]
     fn test_parse_version() {
@@ -424,5 +591,207 @@ mod tests {
         assert!(other_file.exists());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_sha256_hex_known_vectors() {
+        assert_eq!(sha256_hex(b"abc"), ABC_SHA256);
+        assert_eq!(sha256_hex(b""), EMPTY_SHA256);
+    }
+
+    #[test]
+    fn test_parse_published_digest() {
+        let valid = format!("sha256:{ABC_SHA256}");
+        assert_eq!(parse_published_digest(Some(&valid)), Ok(ABC_SHA256));
+
+        let upper_prefix = format!("SHA256:{ABC_SHA256}");
+        assert_eq!(parse_published_digest(Some(&upper_prefix)), Ok(ABC_SHA256));
+
+        let upper_hex = ABC_SHA256.to_ascii_uppercase();
+        let upper_digest = format!("sha256:{upper_hex}");
+        assert_eq!(
+            parse_published_digest(Some(&upper_digest)),
+            Ok(upper_hex.as_str())
+        );
+
+        let spaced = format!("  sha256:{ABC_SHA256}  ");
+        assert_eq!(parse_published_digest(Some(&spaced)), Ok(ABC_SHA256));
+
+        assert!(parse_published_digest(None).is_err());
+        assert!(parse_published_digest(Some("")).is_err());
+        assert!(parse_published_digest(Some(ABC_SHA256)).is_err());
+        assert!(parse_published_digest(Some(&format!("sha512:{ABC_SHA256}"))).is_err());
+        assert!(parse_published_digest(Some(&format!("sha256:{}", &ABC_SHA256[..63]))).is_err());
+        assert!(parse_published_digest(Some(&format!("sha256:{ABC_SHA256}0"))).is_err());
+        let mut non_hex = ABC_SHA256.to_string();
+        non_hex.replace_range(0..1, "g");
+        assert!(parse_published_digest(Some(&format!("sha256:{non_hex}"))).is_err());
+        assert!(parse_published_digest(Some("sha256:")).is_err());
+    }
+
+    #[test]
+    fn test_check_for_update_at_returns_this_os_asset_digest_and_url() {
+        let server = TestServer::start(|base| {
+            let mut routes = HashMap::new();
+            let assets = vec![
+                asset(
+                    "streamfast-windows-x86_64.exe",
+                    &format!("{base}/windows"),
+                    &format!("sha256:{}", "11".repeat(32)),
+                ),
+                asset(
+                    "streamfast-linux-x86_64",
+                    &format!("{base}/linux"),
+                    &format!("sha256:{}", "22".repeat(32)),
+                ),
+                asset(
+                    "StreamFast-macos-arm64.dmg",
+                    &format!("{base}/macos"),
+                    &format!("sha256:{}", "33".repeat(32)),
+                ),
+            ];
+            routes.insert("/api.json".to_string(), release_json("v99.0.0", assets));
+            routes
+        });
+        let info = check_for_update_at(&server.url("/api.json"))
+            .unwrap()
+            .unwrap();
+        let (name, path, hex) = if cfg!(target_os = "windows") {
+            (
+                "streamfast-windows-x86_64.exe",
+                "/windows",
+                "11".repeat(32),
+            )
+        } else if cfg!(target_os = "linux") {
+            ("streamfast-linux-x86_64", "/linux", "22".repeat(32))
+        } else {
+            ("StreamFast-macos-arm64.dmg", "/macos", "33".repeat(32))
+        };
+        assert_eq!(expected_asset_name(), name);
+        assert_eq!(info.version, "99.0.0");
+        assert_eq!(info.asset_name, name);
+        assert_eq!(info.download_url, server.url(path));
+        assert_eq!(info.digest, Some(format!("sha256:{hex}")));
+    }
+
+    #[test]
+    fn test_missing_or_null_digest_returns_update_and_fails_before_download() {
+        for (api_path, null) in [("/absent.json", false), ("/null.json", true)] {
+            let server = TestServer::start(|base| {
+                let name = this_os_asset_name();
+                let this_url = format!("{base}/this");
+                let this_asset = if null {
+                    serde_json::json!({
+                        "name": name,
+                        "browser_download_url": this_url,
+                        "digest": null,
+                    })
+                } else {
+                    serde_json::json!({
+                        "name": name,
+                        "browser_download_url": this_url,
+                    })
+                };
+                let other_asset = asset(
+                    "other-platform-asset",
+                    &format!("{base}/other"),
+                    &format!("sha256:{}", "44".repeat(32)),
+                );
+                let mut routes = HashMap::new();
+                routes.insert(
+                    api_path.to_string(),
+                    release_json("v99.0.0", vec![other_asset, this_asset]),
+                );
+                routes.insert("/this".to_string(), b"abc".to_vec());
+                routes
+            });
+            let info = check_for_update_at(&server.url(api_path))
+                .unwrap()
+                .unwrap();
+            assert_eq!(info.digest, None);
+            let err = download_verified(&info).unwrap_err();
+            assert_eq!(err, MSG_DIGEST_MISSING);
+            assert_eq!(server.count("/this"), 0);
+        }
+    }
+
+    #[test]
+    fn test_download_verified_accepts_served_bytes_and_uppercase_digest() {
+        let lower = format!("sha256:{ABC_SHA256}");
+        let upper = format!("SHA256:{}", ABC_SHA256.to_ascii_uppercase());
+        for digest in [lower, upper] {
+            let server = TestServer::start(|base| {
+                let name = this_os_asset_name();
+                let mut routes = HashMap::new();
+                routes.insert(
+                    "/api.json".to_string(),
+                    release_json(
+                        "v99.0.0",
+                        vec![asset(name, &format!("{base}/file"), &digest)],
+                    ),
+                );
+                routes.insert("/file".to_string(), b"abc".to_vec());
+                routes
+            });
+            let info = check_for_update_at(&server.url("/api.json"))
+                .unwrap()
+                .unwrap();
+            assert_eq!(info.digest.as_deref(), Some(digest.as_str()));
+            let bytes = download_verified(&info).unwrap();
+            assert_eq!(bytes, b"abc");
+            assert_eq!(server.count("/file"), 1);
+        }
+    }
+
+    #[test]
+    fn test_download_verified_rejects_altered_file() {
+        let digest = format!("sha256:{ABC_SHA256}");
+        let server = TestServer::start(|base| {
+            let name = this_os_asset_name();
+            let mut routes = HashMap::new();
+            routes.insert(
+                "/api.json".to_string(),
+                release_json(
+                    "v99.0.0",
+                    vec![asset(name, &format!("{base}/file"), &digest)],
+                ),
+            );
+            routes.insert("/file".to_string(), b"abd".to_vec());
+            routes
+        });
+        let info = check_for_update_at(&server.url("/api.json"))
+            .unwrap()
+            .unwrap();
+        let err = download_verified(&info).unwrap_err();
+        assert_eq!(err, MSG_DIGEST_MISMATCH);
+        assert_eq!(server.count("/file"), 1);
+    }
+
+    #[test]
+    fn test_download_verified_rejects_unknown_digest_format_without_download() {
+        for digest in [
+            format!("md5:{}", "00".repeat(16)),
+            format!("sha512:{}", "00".repeat(64)),
+        ] {
+            let server = TestServer::start(|base| {
+                let name = this_os_asset_name();
+                let mut routes = HashMap::new();
+                routes.insert(
+                    "/api.json".to_string(),
+                    release_json(
+                        "v99.0.0",
+                        vec![asset(name, &format!("{base}/file"), &digest)],
+                    ),
+                );
+                routes.insert("/file".to_string(), b"abc".to_vec());
+                routes
+            });
+            let info = check_for_update_at(&server.url("/api.json"))
+                .unwrap()
+                .unwrap();
+            let err = download_verified(&info).unwrap_err();
+            assert_eq!(err, MSG_DIGEST_MISSING);
+            assert_eq!(server.count("/file"), 0);
+        }
     }
 }

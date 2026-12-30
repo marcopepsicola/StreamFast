@@ -2888,6 +2888,7 @@ dependencies = [
  "rustls-rustcrypto",
  "serde",
  "serde_json",
+ "sha2",
  "ureq",
  "windows 0.58.0",
  "winres",
