@@ -907,13 +907,14 @@ fn test_missing_notice_absent_with_start_screen_or_non_missing_states() {
         app.tmdb_key = TmdbKeyState::Missing;
         let out = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
         assert!(app.start_screen.is_some(), "start screen should be up");
-        assert!(!app.images.had_gap());
+        // The start screen's wide picture notes its gap, but no notice is shown while it is up.
+        assert!(app.images.had_gap());
         assert!(app.info_notice.is_none());
         assert!(!painted_texts(&out)
             .iter()
             .any(|t| t == crate::tmdb::MISSING_NOTICE));
 
-        app.images.note_gap();
+        app.images.note_missing(ImageKind::Landscape, "start_item", &[]);
         let out = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
         assert!(app.start_screen.is_some(), "start screen should still be up");
         assert!(app.images.had_gap(), "recorded gap was not finished");

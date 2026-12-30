@@ -28,6 +28,7 @@ pub enum TmdbKeyState {
     Present(TmdbKey),
     Missing,
     Unreadable,
+    Rejected,
 }
 
 pub fn state_text(state: &TmdbKeyState) -> &'static str {
@@ -37,6 +38,9 @@ pub fn state_text(state: &TmdbKeyState) -> &'static str {
         TmdbKeyState::Missing => "Chiave TMDB: manca nella tua istanza.",
         TmdbKeyState::Unreadable => {
             "Chiave TMDB: non si è potuta leggere dalla tua istanza, quindi non si sa se c'è. StreamFast riprova al prossimo collegamento."
+        }
+        TmdbKeyState::Rejected => {
+            "Chiave TMDB: trovata nella tua istanza, ma TMDB l'ha rifiutata. Controllala nella configurazione della tua istanza."
         }
     }
 }
@@ -206,6 +210,10 @@ mod tests {
         assert_eq!(
             state_text(&TmdbKeyState::Unreadable),
             "Chiave TMDB: non si è potuta leggere dalla tua istanza, quindi non si sa se c'è. StreamFast riprova al prossimo collegamento."
+        );
+        assert_eq!(
+            state_text(&TmdbKeyState::Rejected),
+            "Chiave TMDB: trovata nella tua istanza, ma TMDB l'ha rifiutata. Controllala nella configurazione della tua istanza."
         );
         assert_eq!(
             KEY_PURPOSE,

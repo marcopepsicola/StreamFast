@@ -1643,18 +1643,11 @@ impl AioStreamsClient {
             .take(5)
             .map(|p| p.name)
             .collect();
-        let episode_of = if is_episode {
-            it.series_id
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .map(|sid| EpisodeOf {
-                    series_id: sid.to_string(),
-                    season: it.parent_index_number,
-                    number: it.index_number,
-                })
-        } else {
-            None
-        };
+        let episode_of = is_episode.then(|| EpisodeOf {
+            series_id: it.series_id.clone().unwrap_or_default(),
+            season: it.parent_index_number,
+            number: it.index_number,
+        });
         CatalogItem {
             id: it.id,
             media_type: item_media_type,

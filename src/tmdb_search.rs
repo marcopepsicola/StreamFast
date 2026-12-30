@@ -601,6 +601,9 @@ impl TmdbSearches {
                 return EpisodeIds::Have(t, i);
             }
         }
+        if series_id.is_empty() {
+            return EpisodeIds::Empty;
+        }
         let query = Query::SeriesIds {
             series_id: series_id.to_string(),
         };
@@ -2047,5 +2050,49 @@ mod tests {
             assert!(!shown.contains(invented_key), "outcome leaked key: {shown}");
             assert!(!shown.contains(invented_token), "outcome leaked token: {shown}");
         }
+    }
+
+    #[test]
+    fn episode_with_empty_series_id_and_no_usable_known_resolves_nothing() {
+        let s = TmdbSearches::new();
+        for subject in [
+            Subject::Episode {
+                series_id: String::new(),
+                known: None,
+                season: Some(1),
+                episode: Some(3),
+            },
+            Subject::Episode {
+                series_id: String::new(),
+                known: Some((None, None)),
+                season: Some(1),
+                episode: Some(3),
+            },
+            Subject::Episode {
+                series_id: String::new(),
+                known: Some((Some("bad".to_string()), Some("ttx".to_string()))),
+                season: None,
+                episode: None,
+            },
+        ] {
+            for want in [Want::Logo, Want::Wide, Want::Still] {
+                assert_eq!(s.resolve(&subject, want), Resolved::Nothing);
+            }
+        }
+        // A usable known id still answers without a SeriesIds question.
+        let known = Subject::Episode {
+            series_id: String::new(),
+            known: Some((Some("500025".to_string()), None)),
+            season: Some(1),
+            episode: Some(3),
+        };
+        assert_eq!(
+            s.resolve(&known, Want::Still),
+            Resolved::Ask(Query::Still {
+                tmdb_id: "500025".to_string(),
+                season: 1,
+                episode: 3,
+            })
+        );
     }
 }

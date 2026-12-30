@@ -36,6 +36,10 @@ use crate::tmdb::{
     state_text, TmdbKeyState, ATTRIBUTION, ATTRIBUTION_IT, KEY_MEMORY, KEY_PURPOSE, KEY_WHERE,
     MISSING_NOTICE,
 };
+use crate::tmdb_search::{
+    valid_imdb_id, valid_tmdb_id, Answer, Outcome, Query, Resolved, Subject, TmdbClient, TmdbHosts,
+    TmdbSearches, Want,
+};
 use crate::updater::{self, UpdateInfo};
 use crate::resume_recovery::load_resume;
 use crate::watch_positions::{
@@ -202,6 +206,12 @@ enum WorkerMsg {
         read: u64,
         state: TmdbKeyState,
     },
+    TmdbAnswer {
+        gen: u64,
+        read: u64,
+        query: Query,
+        outcome: Outcome,
+    },
     UpdateChecked(Option<UpdateInfo>),
     UpdateFinished(Result<String, String>),
     LibmpvInstalled(Result<String, String>),
@@ -278,6 +288,9 @@ pub struct StreamFastApp {
     tmdb_read: u64,
     tmdb_notice_shown: bool,
     tmdb_logo: Option<TextureHandle>,
+    tmdb_hosts: Option<TmdbHosts>,
+    tmdb_client: Option<Arc<TmdbClient>>,
+    tmdb_searches: TmdbSearches,
     mock_server: Option<DemoServer>,
     profiles: Vec<Profile>,
     profile_textures: HashMap<String, TextureHandle>,
@@ -509,6 +522,17 @@ impl StreamFastApp {
                 }
             }
         }
+        let tmdb_hosts = if mode == AppMode::Normal {
+            Some(TmdbHosts::real())
+        } else if let Some(DemoServer::Jellyfin(ref s)) = mock_server {
+            let origin = s.images_origin().to_string();
+            Some(TmdbHosts {
+                api: origin.clone(),
+                images: origin,
+            })
+        } else {
+            None
+        };
 
         Self {
             mode,
@@ -562,6 +586,9 @@ impl StreamFastApp {
             tmdb_read: 0,
             tmdb_notice_shown: false,
             tmdb_logo: None,
+            tmdb_hosts,
+            tmdb_client: None,
+            tmdb_searches: TmdbSearches::new(),
             mock_server,
             profiles: if auto_login_pending {
                 cache::load_profiles()
@@ -823,6 +850,7 @@ impl StreamFastApp {
         }
         self.generation += 1;
         let gen = self.generation;
+        self.tmdb_searches.new_connection();
         self.manifest_loading = true;
         self.catalog_queue.clear();
         self.error_text = None;
@@ -928,6 +956,8 @@ impl StreamFastApp {
         self.tmdb_read += 1;
         let read = self.tmdb_read;
         self.tmdb_key = TmdbKeyState::NotRead;
+        self.tmdb_client = None;
+        self.update_search_ready();
         let Some(client) = self.client.as_ref().cloned() else {
             return;
         };
@@ -943,7 +973,17 @@ impl StreamFastApp {
     fn forget_tmdb_key(&mut self) {
         self.tmdb_read += 1;
         self.tmdb_key = TmdbKeyState::NotRead;
+        self.tmdb_client = None;
         self.info_notice = None;
+        self.update_search_ready();
+    }
+
+    fn update_search_ready(&mut self) {
+        let ready = self.tmdb_client.is_some()
+            && matches!(self.tmdb_key, TmdbKeyState::Present(_))
+            && self.tmdb_searches.paused_for(Instant::now()).is_none()
+            && self.client.is_some();
+        self.images.set_search_ready(ready);
     }
 
     /// Decodes the TMDB logo on the first draw of the Informazioni tab and keeps its texture.
@@ -1274,6 +1314,158 @@ impl StreamFastApp {
             self.view = View::Browse;
         } else {
             self.connect(ctx);
+        }
+    }
+
+    fn search_subject(&self, key: &ImageKey) -> Option<(Subject, Want)> {
+        let want = match key.kind {
+            ImageKind::Logo => Want::Logo,
+            ImageKind::Backdrop => Want::Wide,
+            ImageKind::Landscape | ImageKind::Episode => Want::Still,
+            ImageKind::Poster => return None,
+        };
+        if key.kind == ImageKind::Episode {
+            let ep = self.episodes.iter().find(|e| e.id == key.id)?;
+            let series = self
+                .items_by_id
+                .get(self.selected_item_id.as_deref()?)?;
+            let (tmdb_id, imdb_id) = item_ids(series);
+            return Some((
+                Subject::Episode {
+                    series_id: series.id.clone(),
+                    known: Some((tmdb_id, imdb_id)),
+                    season: Some(ep.season_number),
+                    episode: Some(ep.episode_number),
+                },
+                Want::Still,
+            ));
+        }
+        let hero = self.hero_item();
+        let item = self
+            .items_by_id
+            .get(&key.id)
+            .or_else(|| self.resume_items.iter().find(|it| it.id == key.id))
+            .or_else(|| hero.as_ref().filter(|it| it.id == key.id))?;
+        if let Some(ep_of) = &item.episode_of {
+            let known = self.items_by_id.get(&ep_of.series_id).and_then(|series| {
+                let (tmdb_id, imdb_id) = item_ids(series);
+                (tmdb_id.is_some() || imdb_id.is_some()).then_some((tmdb_id, imdb_id))
+            });
+            return Some((
+                Subject::Episode {
+                    series_id: ep_of.series_id.clone(),
+                    known,
+                    season: ep_of.season,
+                    episode: ep_of.number,
+                },
+                want,
+            ));
+        }
+        let (tmdb_id, imdb_id) = item_ids(item);
+        Some((
+            Subject::Title {
+                series: is_series(&item.media_type),
+                tmdb_id,
+                imdb_id,
+            },
+            want,
+        ))
+    }
+
+    fn search_missing_pictures(&mut self, ctx: &egui::Context) {
+        let missing = self.images.take_missing();
+        if missing.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let can_search = self.tmdb_client.is_some()
+            && matches!(self.tmdb_key, TmdbKeyState::Present(_))
+            && self.client.is_some();
+        let pause = self.tmdb_searches.paused_for(now);
+        if !can_search || pause.is_some() {
+            if can_search {
+                if let Some(remaining) = pause {
+                    ctx.request_repaint_after(remaining);
+                }
+            }
+            return;
+        }
+        for key in missing {
+            let resolved = match self.search_subject(&key) {
+                Some((subject, want)) => self.tmdb_searches.resolve(&subject, want),
+                None => Resolved::Nothing,
+            };
+            match resolved {
+                Resolved::Address(address) => {
+                    self.images.set_tmdb(key, Some(address));
+                    ctx.request_repaint();
+                }
+                Resolved::Nothing => {
+                    self.images.set_tmdb(key, None);
+                    ctx.request_repaint();
+                }
+                Resolved::Ask(query) => {
+                    if !self.tmdb_searches.start(&query, now) {
+                        continue;
+                    }
+                    let gen = self.generation;
+                    let read = self.tmdb_read;
+                    let tx = self.tx.clone();
+                    let thread_ctx = ctx.clone();
+                    match &query {
+                        Query::SeriesIds { series_id } => {
+                            let Some(client) = self.client.clone() else {
+                                continue;
+                            };
+                            let series_id = series_id.clone();
+                            let query = query.clone();
+                            thread::spawn(move || {
+                                let result =
+                                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                        let (tmdb_id, imdb_id) =
+                                            client.fetch_provider_ids(&series_id);
+                                        Outcome::Answer(Answer::SeriesIds { tmdb_id, imdb_id })
+                                    }));
+                                let outcome = result.unwrap_or(Outcome::Answer(
+                                    Answer::SeriesIds {
+                                        tmdb_id: None,
+                                        imdb_id: None,
+                                    },
+                                ));
+                                let _ = tx.send(WorkerMsg::TmdbAnswer {
+                                    gen,
+                                    read,
+                                    query,
+                                    outcome,
+                                });
+                                thread_ctx.request_repaint();
+                            });
+                        }
+                        _ => {
+                            let Some(client) = self.tmdb_client.clone() else {
+                                continue;
+                            };
+                            let query = query.clone();
+                            thread::spawn(move || {
+                                let result = std::panic::catch_unwind(
+                                    std::panic::AssertUnwindSafe(|| client.ask(&query)),
+                                );
+                                let outcome = match result {
+                                    Ok(outcome) => outcome,
+                                    Err(_) => Outcome::Answer(nothing_answer(&query)),
+                                };
+                                let _ = tx.send(WorkerMsg::TmdbAnswer {
+                                    gen,
+                                    read,
+                                    query,
+                                    outcome,
+                                });
+                                thread_ctx.request_repaint();
+                            });
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1958,12 +2150,38 @@ impl StreamFastApp {
                 }
                 WorkerMsg::TmdbKeyRead { read, state } => {
                     if read == self.tmdb_read {
+                        self.tmdb_client = None;
+                        if let TmdbKeyState::Present(ref key) = state {
+                            if let Some(hosts) = self.tmdb_hosts.clone() {
+                                self.tmdb_client =
+                                    Some(Arc::new(TmdbClient::new(hosts, key.clone())));
+                                self.tmdb_searches.clear_pause();
+                            }
+                        }
                         self.tmdb_key = state;
+                    }
+                }
+                WorkerMsg::TmdbAnswer {
+                    gen,
+                    read,
+                    query,
+                    outcome,
+                } => {
+                    if matches!(query, Query::SeriesIds { .. }) && gen != self.generation {
+                        self.tmdb_searches.finish_stale(&query);
+                    } else {
+                        if matches!(&outcome, Outcome::Rejected) && read == self.tmdb_read {
+                            self.tmdb_key = TmdbKeyState::Rejected;
+                            self.tmdb_client = None;
+                        }
+                        self.tmdb_searches
+                            .finish(&query, outcome, Instant::now());
                     }
                 }
                 _ => {}
             }
         }
+        self.update_search_ready();
     }
 
     fn poll_player(&mut self, ctx: &egui::Context) -> PlayerStatus {
@@ -3577,18 +3795,17 @@ impl StreamFastApp {
                                     priority,
                                 );
                             }
-                            if priority != Priority::Near
-                                && (self.images.cannot_come(
+                            if priority != Priority::Near {
+                                self.images.note_missing(
                                     ImageKind::Backdrop,
                                     &hero.id,
                                     hero.backdrop.as_slice(),
-                                ) || self.images.cannot_come(
+                                );
+                                self.images.note_missing(
                                     ImageKind::Logo,
                                     &hero.id,
                                     hero.logo.as_slice(),
-                                ))
-                            {
-                                self.images.note_gap();
+                                );
                             }
                         }
 
@@ -3665,12 +3882,16 @@ impl StreamFastApp {
 
                         let (title_look, title_logo) = if priority.is_some() {
                             let logo_tex = self.images.get(ImageKind::Logo, &hero.id).cloned();
-                            let failed = self.images.has_failed(ImageKind::Logo, &hero.id);
+                            let logo_cannot = self.images.cannot_come(
+                                ImageKind::Logo,
+                                &hero.id,
+                                hero.logo.as_slice(),
+                            );
                             let look = self.title_logos.look(
                                 &hero.id,
-                                hero.logo.is_some(),
+                                !logo_cannot,
                                 logo_tex.is_some(),
-                                failed,
+                                logo_cannot,
                                 Instant::now(),
                             );
                             (look, logo_tex)
@@ -4214,29 +4435,18 @@ impl StreamFastApp {
             item.logo.as_slice(),
             Priority::Featured,
         );
-        if (self.images.cannot_come(
-            ImageKind::Backdrop,
-            &item.id,
-            item.backdrop.as_slice(),
-        ) && self.images.cannot_come(
-            ImageKind::Landscape,
-            &item.id,
-            item.landscape.as_slice(),
-        )) || self.images.cannot_come(
-            ImageKind::Logo,
-            &item.id,
-            item.logo.as_slice(),
-        ) {
-            self.images.note_gap();
-        }
+        self.images
+            .note_missing(ImageKind::Logo, &item.id, item.logo.as_slice());
 
         let logo_tex = self.images.get(ImageKind::Logo, &item.id).cloned();
-        let logo_failed = self.images.has_failed(ImageKind::Logo, &item.id);
+        let logo_cannot = self
+            .images
+            .cannot_come(ImageKind::Logo, &item.id, item.logo.as_slice());
         let title_look = self.title_logos.look(
             &item.id,
-            item.logo.is_some(),
+            !logo_cannot,
             logo_tex.is_some(),
-            logo_failed,
+            logo_cannot,
             Instant::now(),
         );
 
@@ -4624,14 +4834,12 @@ impl StreamFastApp {
                                                                     ep.image_url.as_slice(),
                                                                     priority,
                                                                 );
-                                                                if priority != Priority::Near
-                                                                    && self.images.cannot_come(
+                                                                if priority != Priority::Near {
+                                                                    self.images.note_missing(
                                                                         ImageKind::Episode,
                                                                         &ep.id,
                                                                         ep.image_url.as_slice(),
-                                                                    )
-                                                                {
-                                                                    self.images.note_gap();
+                                                                    );
                                                                 }
                                                                 let episode_tex = self
                                                                     .images
@@ -6432,6 +6640,7 @@ impl StreamFastApp {
 
         self.render_notice(ctx);
         self.run_pending_item_action(ctx);
+        self.search_missing_pictures(ctx);
         self.load_wanted_images(ctx);
         if self.images.had_gap()
             && self.tmdb_key == TmdbKeyState::Missing
@@ -6974,10 +7183,10 @@ fn want_wide_picture(images: &mut ImageShelf, item: &CatalogItem) -> Option<Text
     if let Some(tex) = images.get(ImageKind::Backdrop, id) {
         return Some(tex.clone());
     }
-    let backdrop_cannot_come =
-        images.cannot_come(ImageKind::Backdrop, id, item.backdrop.as_slice());
+    let instance_no_backdrop =
+        images.instance_cannot_give(ImageKind::Backdrop, id, item.backdrop.as_slice());
     let landscape_loaded = images.get(ImageKind::Landscape, id).is_some();
-    if landscape_loaded || backdrop_cannot_come {
+    if landscape_loaded || instance_no_backdrop {
         images.want(
             ImageKind::Landscape,
             id,
@@ -6988,9 +7197,14 @@ fn want_wide_picture(images: &mut ImageShelf, item: &CatalogItem) -> Option<Text
     if let Some(tex) = images.get(ImageKind::Landscape, id) {
         return Some(tex.clone());
     }
-    let landscape_cannot_come =
-        images.cannot_come(ImageKind::Landscape, id, item.landscape.as_slice());
-    if backdrop_cannot_come && landscape_cannot_come {
+    let instance_no_landscape =
+        images.instance_cannot_give(ImageKind::Landscape, id, item.landscape.as_slice());
+    if instance_no_backdrop && instance_no_landscape {
+        images.note_missing(ImageKind::Backdrop, id, item.backdrop.as_slice());
+    }
+    if images.cannot_come(ImageKind::Backdrop, id, item.backdrop.as_slice())
+        && instance_no_landscape
+    {
         images.want(
             ImageKind::Poster,
             id,
@@ -7031,10 +7245,8 @@ fn draw_poster_card(
             item.landscape.as_slice(),
             priority,
         );
-        if priority != Priority::Near
-            && images.cannot_come(ImageKind::Landscape, &item.id, item.landscape.as_slice())
-        {
-            images.note_gap();
+        if priority != Priority::Near {
+            images.note_missing(ImageKind::Landscape, &item.id, item.landscape.as_slice());
         }
     } else {
         images.want(
@@ -7683,6 +7895,40 @@ pub(crate) fn is_series(media_type: &str) -> bool {
     media_type.eq_ignore_ascii_case("series") || media_type.eq_ignore_ascii_case("tv")
 }
 
+fn item_ids(item: &CatalogItem) -> (Option<String>, Option<String>) {
+    let tmdb_id = item
+        .tmdb_id
+        .clone()
+        .filter(|s| valid_tmdb_id(s))
+        .or_else(|| {
+            item.id
+                .strip_prefix("tmdb:")
+                .filter(|rest| valid_tmdb_id(rest))
+                .map(str::to_string)
+        });
+    let imdb_id = item
+        .imdb_id
+        .clone()
+        .filter(|s| valid_imdb_id(s))
+        .or_else(|| valid_imdb_id(&item.id).then(|| item.id.clone()));
+    (tmdb_id, imdb_id)
+}
+
+fn nothing_answer(query: &Query) -> Answer {
+    match query {
+        Query::SeriesIds { .. } => Answer::SeriesIds {
+            tmdb_id: None,
+            imdb_id: None,
+        },
+        Query::Find { .. } => Answer::FoundTmdbId(None),
+        Query::Title { .. } => Answer::Images {
+            logo: None,
+            backdrop: None,
+        },
+        Query::Still { .. } => Answer::Still(None),
+    }
+}
+
 fn clean_display_text(s: &str) -> String {
     let cleaned: String = s
         .chars()
@@ -8139,6 +8385,9 @@ mod tests {
             tmdb_read: 0,
             tmdb_notice_shown: false,
             tmdb_logo: None,
+            tmdb_hosts: None,
+            tmdb_client: None,
+            tmdb_searches: TmdbSearches::new(),
             mock_server: None,
             profiles: Vec::new(),
             profile_textures: HashMap::new(),
@@ -19994,4 +20243,5 @@ mod tests {
     mod title_logo;
     mod wide_pictures;
     mod tmdb_key;
+    mod tmdb_fallback;
 }

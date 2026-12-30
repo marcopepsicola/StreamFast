@@ -85,6 +85,7 @@ struct FrameWant {
     key: ImageKey,
     urls: Vec<String>,
     priority: Priority,
+    from_tmdb: bool,
 }
 
 /// Decides which pictures are downloaded and which stay in memory, for every picture kind.
@@ -116,6 +117,16 @@ pub struct ImageShelf {
     gap_now: bool,
     /// `gap_now` of the last finished frame.
     gap_finished: bool,
+    /// Known TMDB result per key: an address, or `None` when TMDB has nothing.
+    tmdb: HashMap<ImageKey, Option<String>>,
+    /// Keys whose download with the instance addresses failed.
+    instance_failed: HashSet<ImageKey>,
+    /// Pictures of the frame being drawn that need a TMDB search.
+    missing: Vec<ImageKey>,
+    /// Whether a TMDB search is possible now.
+    search_ready: bool,
+    /// Downloads started from a TMDB address.
+    download_from_tmdb: HashSet<ImageKey>,
 }
 
 impl ImageShelf {
@@ -140,6 +151,11 @@ impl ImageShelf {
             frame: 0,
             gap_now: false,
             gap_finished: false,
+            tmdb: HashMap::new(),
+            instance_failed: HashSet::new(),
+            missing: Vec::new(),
+            search_ready: false,
+            download_from_tmdb: HashSet::new(),
         }
     }
 
@@ -168,6 +184,12 @@ impl ImageShelf {
     /// No addresses and no loaded texture: nothing to load.
     pub fn want(&mut self, kind: ImageKind, id: &str, urls: &[String], priority: Priority) {
         let key = ImageKey::new(kind, id);
+        let (urls, from_tmdb) = match self.tmdb.get(&key) {
+            Some(Some(address)) if urls.is_empty() || self.instance_failed.contains(&key) => {
+                (vec![address.clone()], true)
+            }
+            _ => (urls.to_vec(), false),
+        };
         if urls.is_empty() && !self.textures.contains_key(&key) {
             return;
         }
@@ -176,17 +198,20 @@ impl ImageShelf {
             if priority < entry.priority {
                 entry.priority = priority;
                 if !urls.is_empty() {
-                    entry.urls = urls.to_vec();
+                    entry.urls = urls;
+                    entry.from_tmdb = from_tmdb;
                 }
             } else if priority == entry.priority && entry.urls.is_empty() && !urls.is_empty() {
-                entry.urls = urls.to_vec();
+                entry.urls = urls;
+                entry.from_tmdb = from_tmdb;
             }
         } else {
             let idx = self.pending.len();
             self.pending.push(FrameWant {
                 key: key.clone(),
-                urls: urls.to_vec(),
+                urls,
                 priority,
+                from_tmdb,
             });
             self.pending_index.insert(key, idx);
         }
@@ -214,6 +239,21 @@ impl ImageShelf {
             }
             used = used.saturating_add(size);
             chosen.push(entry);
+        }
+        // A TMDB answer may have arrived after `want` captured the addresses of this frame.
+        for entry in &mut chosen {
+            if let Some(Some(address)) = self.tmdb.get(&entry.key) {
+                if entry.urls.is_empty() || self.instance_failed.contains(&entry.key) {
+                    if entry.urls.len() != 1 || entry.urls[0] != *address {
+                        entry.urls = vec![address.clone()];
+                        entry.from_tmdb = true;
+                    }
+                }
+            }
+        }
+        let mut from_tmdb = HashMap::new();
+        for entry in &chosen {
+            from_tmdb.insert(entry.key.clone(), entry.from_tmdb);
         }
         self.wanted = chosen
             .into_iter()
@@ -252,6 +292,11 @@ impl ImageShelf {
                     continue;
                 }
                 self.in_flight += 1;
+                if from_tmdb.get(&key).copied().unwrap_or(false) {
+                    self.download_from_tmdb.insert(key.clone());
+                } else {
+                    self.download_from_tmdb.remove(&key);
+                }
                 out.push(ImageJob { key, urls });
             }
         }
@@ -265,6 +310,7 @@ impl ImageShelf {
 
     pub fn arrived(&mut self, key: ImageKey, texture: TextureHandle) {
         self.in_flight = self.in_flight.saturating_sub(1);
+        self.download_from_tmdb.remove(&key);
         self.queue.finish(&key);
         let size = texture.byte_size();
         let old_size = self.known_bytes.insert(key.clone(), size);
@@ -283,6 +329,9 @@ impl ImageShelf {
         self.in_flight = self.in_flight.saturating_sub(1);
         self.queue.finish(key);
         self.known_bytes.insert(key.clone(), 0);
+        if !self.download_from_tmdb.remove(key) {
+            self.instance_failed.insert(key.clone());
+        }
     }
 
     /// True when the download of this key ended without a picture since the last `clear()`.
@@ -291,15 +340,62 @@ impl ImageShelf {
         self.known_bytes.get(&key) == Some(&0) && !self.textures.contains_key(&key)
     }
 
-    /// True when this picture is not in memory and cannot be loaded: no addresses, or the
-    /// download already failed.
-    pub fn cannot_come(&self, kind: ImageKind, id: &str, urls: &[String]) -> bool {
-        self.get(kind, id).is_none() && (urls.is_empty() || self.has_failed(kind, id))
+    /// True when the picture is not in memory and the instance has no address for it or its
+    /// download failed.
+    pub fn instance_cannot_give(&self, kind: ImageKind, id: &str, urls: &[String]) -> bool {
+        let key = ImageKey::new(kind, id);
+        !self.textures.contains_key(&key)
+            && (urls.is_empty() || self.instance_failed.contains(&key))
     }
 
-    /// Records a picture in view of this frame that is missing and TMDB could have given.
-    pub fn note_gap(&mut self) {
-        self.gap_now = true;
+    /// True when this picture is not in memory and cannot be loaded: the instance cannot give it
+    /// and TMDB has nothing, failed, or a search is not possible.
+    pub fn cannot_come(&self, kind: ImageKind, id: &str, urls: &[String]) -> bool {
+        if !self.instance_cannot_give(kind, id, urls) {
+            return false;
+        }
+        let key = ImageKey::new(kind, id);
+        match self.tmdb.get(&key) {
+            Some(Some(_)) => self.has_failed(kind, id),
+            Some(None) => true,
+            None => !self.search_ready,
+        }
+    }
+
+    /// Records a picture in view of this frame that the instance cannot give.
+    pub fn note_missing(&mut self, kind: ImageKind, id: &str, urls: &[String]) {
+        if !self.instance_cannot_give(kind, id, urls) {
+            return;
+        }
+        if self.cannot_come(kind, id, urls) {
+            self.gap_now = true;
+        }
+        let key = ImageKey::new(kind, id);
+        if !self.tmdb.contains_key(&key) && !self.missing.contains(&key) {
+            self.missing.push(key);
+        }
+    }
+
+    /// Pictures noted as missing since the last call.
+    pub fn take_missing(&mut self) -> Vec<ImageKey> {
+        std::mem::take(&mut self.missing)
+    }
+
+    /// Stores the TMDB result for a key; an address makes the key loadable again after a failed
+    /// instance download.
+    pub fn set_tmdb(&mut self, key: ImageKey, address: Option<String>) {
+        if address.is_some() {
+            if self.known_bytes.get(&key) == Some(&0) {
+                self.known_bytes.remove(&key);
+            }
+            self.queue.forget(&key);
+        }
+        self.tmdb.insert(key, address);
+    }
+
+    /// Whether a TMDB search is possible now.
+    pub fn set_search_ready(&mut self, ready: bool) {
+        self.search_ready = ready;
     }
 
     /// True when the last finished frame recorded a gap.
@@ -329,6 +425,10 @@ impl ImageShelf {
         self.last_used.clear();
         self.gap_now = false;
         self.gap_finished = false;
+        self.tmdb.clear();
+        self.instance_failed.clear();
+        self.missing.clear();
+        self.download_from_tmdb.clear();
     }
 
     fn size_of(&self, key: &ImageKey) -> usize {
@@ -426,18 +526,18 @@ mod tests {
 
         let mut s = ImageShelf::new();
         assert!(!s.had_gap());
-        s.note_gap();
+        s.note_missing(ImageKind::Landscape, "m", &[]);
         assert!(!s.had_gap());
         let _ = s.end_frame(false);
         assert!(s.had_gap());
         let _ = s.end_frame(false);
         assert!(!s.had_gap());
-        s.note_gap();
+        s.note_missing(ImageKind::Landscape, "m", &[]);
         let _ = s.end_frame(false);
         assert!(s.had_gap());
         s.clear();
         assert!(!s.had_gap());
-        s.note_gap();
+        s.note_missing(ImageKind::Landscape, "m", &[]);
         s.clear();
         let _ = s.end_frame(false);
         assert!(!s.had_gap());
@@ -916,5 +1016,138 @@ mod tests {
         assert!(!s.has_failed(ImageKind::Logo, "other"));
         s.clear();
         assert!(!s.has_failed(ImageKind::Logo, "title"));
+    }
+
+    #[test]
+    fn t_tmdb_only_when_instance_cannot_give_and_not_while_open() {
+        let mut s = ImageShelf::new();
+        let lk = ImageKey::new(ImageKind::Logo, "t");
+        let urls = url_list("inst");
+        assert!(s.instance_cannot_give(ImageKind::Logo, "t", &[]));
+        assert!(!s.instance_cannot_give(ImageKind::Logo, "t", &urls));
+        assert!(!s.cannot_come(ImageKind::Logo, "t", &urls));
+        assert!(s.cannot_come(ImageKind::Logo, "t", &[]));
+
+        // An open instance download is never missing.
+        s.want(ImageKind::Logo, "t", &urls, Priority::Visible);
+        let jobs = s.end_frame(true);
+        assert_eq!(job_ids(&jobs), vec!["t".to_string()]);
+        s.note_missing(ImageKind::Logo, "t", &urls);
+        assert!(s.take_missing().is_empty());
+        assert!(!s.cannot_come(ImageKind::Logo, "t", &urls));
+
+        // Failed instance download marks the key and asks for missing once.
+        s.failed(&lk);
+        assert!(s.instance_cannot_give(ImageKind::Logo, "t", &urls));
+        assert!(s.has_failed(ImageKind::Logo, "t"));
+        s.note_missing(ImageKind::Logo, "t", &urls);
+        s.note_missing(ImageKind::Logo, "t", &urls);
+        assert_eq!(s.take_missing(), vec![lk.clone()]);
+        assert!(s.take_missing().is_empty());
+        let _ = s.end_frame(true);
+        assert!(s.had_gap(), "gap with search impossible");
+    }
+
+    #[test]
+    fn u_tmdb_address_substitutes_address_and_answers_missing() {
+        let mut s = ImageShelf::new();
+        let lk = ImageKey::new(ImageKind::Logo, "t");
+        let urls = url_list("inst");
+        s.want(ImageKind::Logo, "t", &urls, Priority::Visible);
+        assert_eq!(job_ids(&s.end_frame(true)), vec!["t".to_string()]);
+        s.failed(&lk);
+        let _ = s.end_frame(true);
+
+        // No TMDB result yet: with search possible, cannot_come waits instead of giving up.
+        s.set_search_ready(true);
+        assert!(!s.cannot_come(ImageKind::Logo, "t", &urls));
+        assert!(!s.cannot_come(ImageKind::Logo, "t", &[]));
+        s.note_missing(ImageKind::Logo, "t", &urls);
+        let _ = s.end_frame(true);
+        assert!(!s.had_gap(), "no gap while TMDB is being asked");
+        assert_eq!(s.take_missing(), vec![lk.clone()]);
+        // Noted again while the search is open: one entry, no gap.
+        s.note_missing(ImageKind::Logo, "t", &urls);
+        s.note_missing(ImageKind::Logo, "t", &urls);
+        assert_eq!(s.take_missing(), vec![lk.clone()]);
+
+        // TMDB address: substitutes the address even though the instance failed once.
+        s.set_tmdb(lk.clone(), Some("tmdb".to_string()));
+        assert!(!s.has_failed(ImageKind::Logo, "t"));
+        assert!(!s.cannot_come(ImageKind::Logo, "t", &urls));
+        s.note_missing(ImageKind::Logo, "t", &urls);
+        assert!(s.take_missing().is_empty(), "a key with a TMDB result is not asked again");
+        s.want(ImageKind::Logo, "t", &urls, Priority::Visible);
+        let jobs = s.end_frame(true);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].urls, url_list("tmdb"));
+
+        // Failure of the TMDB address is final until clear().
+        s.failed(&lk);
+        assert!(s.cannot_come(ImageKind::Logo, "t", &urls));
+        s.want(ImageKind::Logo, "t", &urls, Priority::Visible);
+        assert!(s.end_frame(true).is_empty(), "failed TMDB address retried");
+        s.note_missing(ImageKind::Logo, "t", &urls);
+        assert!(s.take_missing().is_empty());
+        let _ = s.end_frame(true);
+        assert!(s.had_gap());
+
+        // TMDB with nothing: cannot_come at once.
+        let mut s2 = ImageShelf::new();
+        s2.set_search_ready(true);
+        let k2 = ImageKey::new(ImageKind::Landscape, "x");
+        assert!(!s2.cannot_come(ImageKind::Landscape, "x", &[]));
+        s2.set_tmdb(k2.clone(), None);
+        assert!(s2.cannot_come(ImageKind::Landscape, "x", &[]));
+        s2.note_missing(ImageKind::Landscape, "x", &[]);
+        let _ = s2.end_frame(true);
+        assert!(s2.had_gap());
+        assert!(s2.take_missing().is_empty());
+
+        // Empty instance addresses: a known TMDB address is wanted directly.
+        let mut s3 = ImageShelf::new();
+        s3.set_search_ready(true);
+        s3.set_tmdb(k2.clone(), Some("taddr".to_string()));
+        s3.want(ImageKind::Landscape, "x", &[], Priority::Visible);
+        let jobs = s3.end_frame(true);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].key, k2);
+        assert_eq!(jobs[0].urls, url_list("taddr"));
+        s3.failed(&k2);
+        assert!(s3.cannot_come(ImageKind::Landscape, "x", &[]));
+        assert!(
+            !s3.instance_failed.contains(&k2),
+            "TMDB failure is not an instance failure"
+        );
+        s3.want(ImageKind::Landscape, "x", &[], Priority::Visible);
+        assert!(s3.end_frame(true).is_empty());
+    }
+
+    #[test]
+    fn v_clear_empties_tmdb_state_but_keeps_search_ready() {
+        let mut s = ImageShelf::new();
+        let lk = ImageKey::new(ImageKind::Logo, "t");
+        let urls = url_list("inst");
+        s.want(ImageKind::Logo, "t", &urls, Priority::Visible);
+        let _ = s.end_frame(true);
+        s.failed(&lk);
+        s.set_search_ready(true);
+        s.note_missing(ImageKind::Logo, "t", &urls);
+        s.set_tmdb(lk.clone(), Some("tmdb".to_string()));
+        s.clear();
+        assert!(s.missing.is_empty());
+        assert!(s.tmdb.is_empty());
+        assert!(s.instance_failed.is_empty());
+        assert!(s.download_from_tmdb.is_empty());
+        // search_ready stays: with search possible and no result yet a missing picture waits.
+        s.note_missing(ImageKind::Logo, "t", &[]);
+        let _ = s.end_frame(true);
+        assert!(!s.had_gap());
+        assert_eq!(s.take_missing(), vec![lk.clone()]);
+        s.set_search_ready(false);
+        assert!(s.cannot_come(ImageKind::Logo, "t", &[]));
+        // The previously failed key is loadable again after clear.
+        s.want(ImageKind::Logo, "t", &urls, Priority::Visible);
+        assert_eq!(job_ids(&s.end_frame(true)), vec!["t".to_string()]);
     }
 }
