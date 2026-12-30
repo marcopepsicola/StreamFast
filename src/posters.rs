@@ -4,54 +4,145 @@ use eframe::egui::TextureHandle;
 
 use crate::load_queue::LoadQueue;
 
-/// How many poster downloads may run at the same time (whole app).
-pub const MAX_OPEN_POSTERS: usize = 6;
-/// How many poster textures stay in memory at once.
-pub const MAX_POSTERS: usize = 400;
+/// How many image downloads may run at the same time (whole app).
+pub const MAX_OPEN_IMAGES: usize = 6;
+/// How many bytes of image textures stay in memory at once.
+pub const MAX_IMAGE_BYTES: usize = 200 * 1024 * 1024;
 
-/// Decides which posters are downloaded and which stay in memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ImageKind {
+    Poster,
+    Backdrop,
+    Logo,
+    Landscape,
+    Episode,
+}
+
+impl ImageKind {
+    /// Largest texture kept for this kind.
+    pub fn max_size(self) -> (u32, u32) {
+        match self {
+            ImageKind::Poster => (600, 900),
+            ImageKind::Backdrop => (1920, 1080),
+            ImageKind::Logo => (800, 400),
+            ImageKind::Landscape | ImageKind::Episode => (640, 640),
+        }
+    }
+
+    fn estimate_bytes(self) -> usize {
+        let (w, h) = match self {
+            ImageKind::Poster => (300, 450),
+            ImageKind::Backdrop => (1280, 720),
+            ImageKind::Logo => (500, 200),
+            ImageKind::Landscape | ImageKind::Episode => (560, 315),
+        };
+        (w as usize) * (h as usize) * 4
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ImageKey {
+    pub kind: ImageKind,
+    pub id: String,
+}
+
+impl ImageKey {
+    pub fn new(kind: ImageKind, id: impl Into<String>) -> Self {
+        Self {
+            kind,
+            id: id.into(),
+        }
+    }
+
+    pub fn texture_name(&self) -> String {
+        let prefix = match self.kind {
+            ImageKind::Poster => "poster",
+            ImageKind::Backdrop => "bd",
+            ImageKind::Logo => "logo",
+            ImageKind::Landscape => "land",
+            ImageKind::Episode => "ep",
+        };
+        format!("{prefix}_{}", self.id)
+    }
+}
+
+/// Banner and open sheet; in view; close to the view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Priority {
+    Featured,
+    Visible,
+    Near,
+}
+
+/// One download to start: the key and the addresses to try in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageJob {
+    pub key: ImageKey,
+    pub urls: Vec<String>,
+}
+
+struct FrameWant {
+    key: ImageKey,
+    urls: Vec<String>,
+    priority: Priority,
+}
+
+/// Decides which pictures are downloaded and which stay in memory, for every picture kind.
 ///
-/// Once per frame, cards call `want` while drawing; after drawing, `end_frame` returns the downloads to start;
-/// when a download ends, the app calls `arrived` or `failed`. No network and no threads here.
-pub struct PosterShelf {
-    textures: HashMap<String, TextureHandle>,
-    queue: LoadQueue<String>,
+/// Once per frame, whoever draws a picture calls `want` while drawing; after drawing, `end_frame`
+/// returns the downloads to start; when a download ends, the app calls `arrived` or `failed`.
+/// No network and no threads here.
+pub struct ImageShelf {
+    textures: HashMap<ImageKey, TextureHandle>,
+    /// Sum of the bytes of the textures in memory.
+    bytes: usize,
+    /// Real texture size per key once known (0 for a failed picture), kept after eviction:
+    /// with the estimate alone, a near picture larger than it would be evicted and downloaded
+    /// again for ever.
+    known_bytes: HashMap<ImageKey, usize>,
+    queue: LoadQueue<ImageKey>,
     /// Downloads really running, including those of an old connection still finishing.
     in_flight: usize,
-    max_posters: usize,
+    max_bytes: usize,
     max_open: usize,
-    /// (id, url) asked for in the frame being drawn.
-    visible: Vec<(String, String)>,
-    near: Vec<(String, String)>,
-    /// (id, url) of the last finished frame: visible ones first.
-    wanted: Vec<(String, String)>,
-    last_used: HashMap<String, u64>,
+    /// `want` calls of the frame being drawn.
+    pending: Vec<FrameWant>,
+    pending_index: HashMap<ImageKey, usize>,
+    /// Keys and addresses of the last finished frame, in download order.
+    wanted: Vec<ImageJob>,
+    last_used: HashMap<ImageKey, u64>,
     frame: u64,
 }
 
-impl PosterShelf {
-    /// A shelf with `MAX_POSTERS` textures and `MAX_OPEN_POSTERS` simultaneous downloads.
+impl ImageShelf {
+    /// A shelf with `MAX_IMAGE_BYTES` and `MAX_OPEN_IMAGES` simultaneous downloads.
     pub fn new() -> Self {
-        Self::with_limits(MAX_POSTERS, MAX_OPEN_POSTERS)
+        Self::with_limits(MAX_IMAGE_BYTES, MAX_OPEN_IMAGES)
     }
 
-    pub fn with_limits(max_posters: usize, max_open: usize) -> Self {
+    pub fn with_limits(max_bytes: usize, max_open: usize) -> Self {
         Self {
             textures: HashMap::new(),
+            bytes: 0,
+            known_bytes: HashMap::new(),
             queue: LoadQueue::new(max_open),
             in_flight: 0,
-            max_posters,
+            max_bytes,
             max_open,
-            visible: Vec::new(),
-            near: Vec::new(),
+            pending: Vec::new(),
+            pending_index: HashMap::new(),
             wanted: Vec::new(),
             last_used: HashMap::new(),
             frame: 0,
         }
     }
 
-    pub fn get(&self, id: &str) -> Option<&TextureHandle> {
-        self.textures.get(id)
+    pub fn get(&self, kind: ImageKind, id: &str) -> Option<&TextureHandle> {
+        self.textures.get(&ImageKey::new(kind, id))
+    }
+
+    pub fn count(&self, kind: ImageKind) -> usize {
+        self.textures.keys().filter(|key| key.kind == kind).count()
     }
 
     pub fn len(&self) -> usize {
@@ -62,86 +153,128 @@ impl PosterShelf {
         self.textures.is_empty()
     }
 
-    /// Records a card's poster for this frame. No url: nothing to load.
-    pub fn want(&mut self, id: &str, url: Option<&str>, visible: bool) {
-        let Some(url) = url else { return };
-        let entry = (id.to_string(), url.to_string());
-        if visible {
-            self.visible.push(entry);
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// Records a picture drawn in this frame. Whoever draws a picture must `want` it in the same
+    /// frame; a loaded picture counts even without addresses and is never dropped.
+    /// No addresses and no loaded texture: nothing to load.
+    pub fn want(&mut self, kind: ImageKind, id: &str, urls: &[String], priority: Priority) {
+        let key = ImageKey::new(kind, id);
+        if urls.is_empty() && !self.textures.contains_key(&key) {
+            return;
+        }
+        if let Some(&idx) = self.pending_index.get(&key) {
+            let entry = &mut self.pending[idx];
+            if priority < entry.priority {
+                entry.priority = priority;
+                if !urls.is_empty() {
+                    entry.urls = urls.to_vec();
+                }
+            } else if priority == entry.priority && entry.urls.is_empty() && !urls.is_empty() {
+                entry.urls = urls.to_vec();
+            }
         } else {
-            self.near.push(entry);
+            let idx = self.pending.len();
+            self.pending.push(FrameWant {
+                key: key.clone(),
+                urls: urls.to_vec(),
+                priority,
+            });
+            self.pending_index.insert(key, idx);
         }
     }
 
-    /// Finishes the frame and returns the `(id, url)` downloads to start now.
+    /// Finishes the frame and returns the downloads to start now.
     ///
-    /// The waiting list is rebuilt every frame: a card that scrolled away loses its turn, and visible posters
-    /// always go first.
-    pub fn end_frame(&mut self, can_load: bool) -> Vec<(String, String)> {
+    /// The waiting list is rebuilt every frame: a picture no longer wanted loses its turn.
+    /// Featured and Visible come first, in call order, and are never cut; Near ones follow in
+    /// call order while the sum of the sizes taken stays within `max_bytes`.
+    pub fn end_frame(&mut self, can_load: bool) -> Vec<ImageJob> {
         self.frame += 1;
         let frame = self.frame;
-        self.wanted.clear();
-        let mut seen: HashSet<String> = HashSet::new();
-        for (id, url) in &self.visible {
-            if seen.insert(id.clone()) {
-                self.wanted.push((id.clone(), url.clone()));
-            }
-        }
-        for (id, url) in &self.near {
-            if self.wanted.len() >= self.max_posters {
+        let mut pending = std::mem::take(&mut self.pending);
+        self.pending_index.clear();
+        pending.sort_by_key(|entry| entry.priority);
+        let mut chosen = Vec::with_capacity(pending.len());
+        let mut used = 0usize;
+        for entry in pending {
+            let size = self.size_of(&entry.key);
+            if entry.priority == Priority::Near && used.saturating_add(size) > self.max_bytes {
                 break;
             }
-            if seen.insert(id.clone()) {
-                self.wanted.push((id.clone(), url.clone()));
-            }
+            used = used.saturating_add(size);
+            chosen.push(entry);
         }
-        for (id, _) in &self.wanted {
-            if self.textures.contains_key(id) {
-                self.last_used.insert(id.clone(), frame);
+        self.wanted = chosen
+            .into_iter()
+            .map(|entry| ImageJob {
+                key: entry.key,
+                urls: entry.urls,
+            })
+            .collect();
+        for job in &self.wanted {
+            if self.textures.contains_key(&job.key) {
+                self.last_used.insert(job.key.clone(), frame);
             }
         }
         self.evict();
         self.queue.keep_waiting(|_| false);
         let mut out = Vec::new();
         if can_load {
-            for (id, _) in &self.wanted {
-                self.queue.request(id.clone());
+            for job in &self.wanted {
+                if job.urls.is_empty() || self.textures.contains_key(&job.key) {
+                    continue;
+                }
+                self.queue.request(job.key.clone());
             }
             while self.in_flight < self.max_open {
-                let Some(id) = self.queue.next() else {
+                let Some(key) = self.queue.next() else {
                     break;
                 };
-                self.in_flight += 1;
-                let url = self
+                let urls = self
                     .wanted
                     .iter()
-                    .find(|(want_id, _)| *want_id == id)
-                    .map(|(_, url)| url.clone())
+                    .find(|job| job.key == key)
+                    .map(|job| job.urls.clone())
                     .unwrap_or_default();
-                out.push((id, url));
+                if urls.is_empty() {
+                    self.queue.finish(&key);
+                    continue;
+                }
+                self.in_flight += 1;
+                out.push(ImageJob { key, urls });
             }
         }
-        self.visible.clear();
-        self.near.clear();
         out
     }
 
-    /// `(id, url)` of the last finished frame, visible ones first.
-    pub fn wanted(&self) -> &[(String, String)] {
+    /// Keys and addresses of the last finished frame.
+    pub fn wanted(&self) -> &[ImageJob] {
         &self.wanted
     }
 
-    pub fn arrived(&mut self, id: String, texture: TextureHandle) {
+    pub fn arrived(&mut self, key: ImageKey, texture: TextureHandle) {
         self.in_flight = self.in_flight.saturating_sub(1);
-        self.queue.finish(&id);
-        self.last_used.insert(id.clone(), self.frame);
-        self.textures.insert(id, texture);
+        self.queue.finish(&key);
+        let size = texture.byte_size();
+        let old_size = self.known_bytes.insert(key.clone(), size);
+        if self.textures.contains_key(&key) {
+            if let Some(old) = old_size {
+                self.bytes = self.bytes.saturating_sub(old);
+            }
+        }
+        self.last_used.insert(key.clone(), self.frame);
+        self.textures.insert(key, texture);
+        self.bytes = self.bytes.saturating_add(size);
         self.evict();
     }
 
-    pub fn failed(&mut self, id: &str) {
+    pub fn failed(&mut self, key: &ImageKey) {
         self.in_flight = self.in_flight.saturating_sub(1);
-        self.queue.finish(&id.to_string());
+        self.queue.finish(key);
+        self.known_bytes.insert(key.clone(), 0);
     }
 
     /// One download of the old connection ended: frees a slot without touching the queue.
@@ -153,38 +286,54 @@ impl PosterShelf {
         self.in_flight
     }
 
-    /// New connection: drops everything from the old one. `in_flight` stays because the old threads are still
-    /// downloading, and the cap is for the whole app.
+    /// New connection: drops everything from the old one. `in_flight` stays because the old threads
+    /// are still downloading, and the cap is for the whole app.
     pub fn clear(&mut self) {
         self.textures.clear();
+        self.bytes = 0;
+        self.known_bytes.clear();
         self.queue.clear();
         self.wanted.clear();
-        self.visible.clear();
-        self.near.clear();
+        self.pending.clear();
+        self.pending_index.clear();
         self.last_used.clear();
     }
 
-    /// Removes the least recently used textures not in `wanted` while over `max_posters`.
+    fn size_of(&self, key: &ImageKey) -> usize {
+        self.known_bytes
+            .get(key)
+            .copied()
+            .unwrap_or_else(|| key.kind.estimate_bytes())
+    }
+
+    /// Drops the least recently wanted textures not in `wanted` while the total bytes are over
+    /// `max_bytes`; candidates are sorted once, by last use then key.
     fn evict(&mut self) {
-        if self.textures.len() <= self.max_posters {
+        if self.bytes <= self.max_bytes {
             return;
         }
-        let wanted: HashSet<String> = self.wanted.iter().map(|(id, _)| id.clone()).collect();
-        while self.textures.len() > self.max_posters {
-            let victim = self
-                .textures
-                .keys()
-                .filter(|id| !wanted.contains(*id))
-                .min_by(|a, b| {
-                    let la = self.last_used.get(*a).copied().unwrap_or(0);
-                    let lb = self.last_used.get(*b).copied().unwrap_or(0);
-                    la.cmp(&lb).then_with(|| a.cmp(b))
-                })
-                .cloned();
-            let Some(id) = victim else { break };
-            self.textures.remove(&id);
-            self.last_used.remove(&id);
-            self.queue.forget(&id);
+        let wanted: HashSet<ImageKey> = self.wanted.iter().map(|job| job.key.clone()).collect();
+        let mut candidates: Vec<ImageKey> = self
+            .textures
+            .keys()
+            .filter(|key| !wanted.contains(*key))
+            .cloned()
+            .collect();
+        candidates.sort_by(|a, b| {
+            let la = self.last_used.get(a).copied().unwrap_or(0);
+            let lb = self.last_used.get(b).copied().unwrap_or(0);
+            la.cmp(&lb).then_with(|| a.cmp(b))
+        });
+        for key in candidates {
+            if self.bytes <= self.max_bytes {
+                break;
+            }
+            if self.textures.remove(&key).is_some() {
+                let size = self.known_bytes.get(&key).copied().unwrap_or(0);
+                self.bytes = self.bytes.saturating_sub(size);
+            }
+            self.last_used.remove(&key);
+            self.queue.forget(&key);
         }
     }
 }
@@ -194,6 +343,8 @@ mod tests {
     use super::*;
     use eframe::egui;
 
+    const POSTER_EST: usize = 300 * 450 * 4;
+
     fn tex() -> TextureHandle {
         egui::Context::default().load_texture(
             "t",
@@ -202,186 +353,214 @@ mod tests {
         )
     }
 
-    fn ids(jobs: &[(String, String)]) -> Vec<String> {
-        jobs.iter().map(|(id, _)| id.clone()).collect()
+    fn tex_sized(w: usize, h: usize) -> TextureHandle {
+        egui::Context::default().load_texture(
+            "t",
+            egui::ColorImage::new([w, h], egui::Color32::WHITE),
+            egui::TextureOptions::LINEAR,
+        )
+    }
+
+    fn key(id: &str) -> ImageKey {
+        ImageKey::new(ImageKind::Poster, id)
+    }
+
+    fn url_list(u: &str) -> Vec<String> {
+        vec![u.to_string()]
+    }
+
+    fn want(s: &mut ImageShelf, id: &str, url: &str, priority: Priority) {
+        s.want(ImageKind::Poster, id, &url_list(url), priority);
+    }
+
+    fn job_ids(jobs: &[ImageJob]) -> Vec<String> {
+        jobs.iter().map(|job| job.key.id.clone()).collect()
     }
 
     #[test]
     fn a_twenty_wanted_respects_open_cap() {
-        let mut s = PosterShelf::new();
+        let mut s = ImageShelf::new();
         for i in 0..20 {
-            s.want(&format!("id{i}"), Some("u"), false);
+            want(&mut s, &format!("id{i}"), "u", Priority::Near);
         }
         assert_eq!(s.end_frame(true).len(), 6);
         for i in 0..20 {
-            s.want(&format!("id{i}"), Some("u"), false);
+            want(&mut s, &format!("id{i}"), "u", Priority::Near);
         }
         assert_eq!(s.end_frame(true).len(), 0);
-        s.arrived("id0".to_string(), tex());
-        s.failed("id1");
+        s.arrived(key("id0"), tex());
+        s.failed(&key("id1"));
         for i in 0..20 {
-            s.want(&format!("id{i}"), Some("u"), false);
+            want(&mut s, &format!("id{i}"), "u", Priority::Near);
         }
         let jobs = s.end_frame(true);
-        assert_eq!(ids(&jobs), vec!["id6".to_string(), "id7".to_string()]);
+        assert_eq!(job_ids(&jobs), vec!["id6".to_string(), "id7".to_string()]);
         assert_eq!(s.in_flight(), 6);
     }
 
     #[test]
     fn b_visible_before_near_and_dedup() {
-        let mut s = PosterShelf::new();
-        s.want("near1", Some("un"), false);
-        s.want("vis1", Some("uv"), true);
-        s.want("vis1", Some("uv"), true);
-        s.want("near1", Some("un"), false);
-        s.want("vis2", Some("uv"), true);
+        let mut s = ImageShelf::new();
+        want(&mut s, "near1", "un", Priority::Near);
+        want(&mut s, "vis1", "uv", Priority::Visible);
+        want(&mut s, "vis1", "uv", Priority::Visible);
+        want(&mut s, "near1", "un", Priority::Near);
+        want(&mut s, "vis2", "uv", Priority::Visible);
         let jobs = s.end_frame(true);
+        let wanted: Vec<(ImageKey, Vec<String>)> = s
+            .wanted()
+            .iter()
+            .map(|job| (job.key.clone(), job.urls.clone()))
+            .collect();
         assert_eq!(
-            s.wanted(),
-            &[
-                ("vis1".to_string(), "uv".to_string()),
-                ("vis2".to_string(), "uv".to_string()),
-                ("near1".to_string(), "un".to_string()),
+            wanted,
+            vec![
+                (key("vis1"), url_list("uv")),
+                (key("vis2"), url_list("uv")),
+                (key("near1"), url_list("un")),
             ]
         );
         assert_eq!(
-            ids(&jobs),
+            job_ids(&jobs),
             vec!["vis1".to_string(), "vis2".to_string(), "near1".to_string()]
         );
     }
 
     #[test]
     fn c_unwanted_waiting_drops_and_returns_when_wanted_again() {
-        let mut s = PosterShelf::with_limits(10, 1);
-        s.want("a", Some("u"), true);
-        s.want("b", Some("u"), true);
-        assert_eq!(ids(&s.end_frame(true)), vec!["a".to_string()]);
-        s.arrived("a".to_string(), tex());
-        s.want("a", Some("u"), true);
+        let mut s = ImageShelf::with_limits(10 * POSTER_EST, 1);
+        want(&mut s, "a", "u", Priority::Visible);
+        want(&mut s, "b", "u", Priority::Visible);
+        assert_eq!(job_ids(&s.end_frame(true)), vec!["a".to_string()]);
+        s.arrived(key("a"), tex());
+        want(&mut s, "a", "u", Priority::Visible);
         assert_eq!(s.end_frame(true).len(), 0);
-        s.want("b", Some("u"), true);
-        assert_eq!(ids(&s.end_frame(true)), vec!["b".to_string()]);
+        want(&mut s, "b", "u", Priority::Visible);
+        assert_eq!(job_ids(&s.end_frame(true)), vec!["b".to_string()]);
     }
 
     #[test]
     fn d_failed_not_asked_until_clear() {
-        let mut s = PosterShelf::new();
-        s.want("a", Some("u"), true);
-        assert_eq!(ids(&s.end_frame(true)), vec!["a".to_string()]);
-        s.failed("a");
+        let mut s = ImageShelf::new();
+        want(&mut s, "a", "u", Priority::Visible);
+        assert_eq!(job_ids(&s.end_frame(true)), vec!["a".to_string()]);
+        s.failed(&key("a"));
         for _ in 0..2 {
-            s.want("a", Some("u"), true);
+            want(&mut s, "a", "u", Priority::Visible);
             assert_eq!(s.end_frame(true).len(), 0);
         }
         s.clear();
-        s.want("a", Some("u"), true);
-        assert_eq!(ids(&s.end_frame(true)), vec!["a".to_string()]);
+        want(&mut s, "a", "u", Priority::Visible);
+        assert_eq!(job_ids(&s.end_frame(true)), vec!["a".to_string()]);
     }
 
     #[test]
     fn e_cap_evicts_least_recently_wanted_keeps_wanted() {
-        let mut s = PosterShelf::with_limits(3, 6);
+        let mut s = ImageShelf::with_limits(3 * POSTER_EST, 6);
         for id in ["a", "b", "c"] {
-            s.want(id, Some("u"), true);
+            want(&mut s, id, "u", Priority::Visible);
         }
-        for id in ids(&s.end_frame(true)) {
-            s.arrived(id, tex());
+        for job in s.end_frame(true) {
+            s.arrived(job.key, tex_sized(300, 450));
         }
         assert_eq!(s.len(), 3);
 
-        // Tie on last_used (all frame 1): lowest id goes first.
-        s.want("d", Some("u"), true);
-        assert_eq!(ids(&s.end_frame(true)), vec!["d".to_string()]);
-        s.arrived("d".to_string(), tex());
+        // Tie on last_used (all frame 1): lowest key goes first.
+        want(&mut s, "d", "u", Priority::Visible);
+        assert_eq!(job_ids(&s.end_frame(true)), vec!["d".to_string()]);
+        s.arrived(key("d"), tex_sized(300, 450));
         assert_eq!(s.len(), 3);
-        assert!(s.get("a").is_none());
+        assert!(s.get(ImageKind::Poster, "a").is_none());
         for id in ["b", "c", "d"] {
-            assert!(s.get(id).is_some(), "{id} should stay");
+            assert!(s.get(ImageKind::Poster, id).is_some(), "{id} should stay");
         }
 
         // b and c tie again at frame 1; b is evicted.
-        s.want("e", Some("u"), true);
-        assert_eq!(ids(&s.end_frame(true)), vec!["e".to_string()]);
-        s.arrived("e".to_string(), tex());
+        want(&mut s, "e", "u", Priority::Visible);
+        assert_eq!(job_ids(&s.end_frame(true)), vec!["e".to_string()]);
+        s.arrived(key("e"), tex_sized(300, 450));
         assert_eq!(s.len(), 3);
-        assert!(s.get("b").is_none());
+        assert!(s.get(ImageKind::Poster, "b").is_none());
         for id in ["c", "d", "e"] {
-            assert!(s.get(id).is_some(), "{id} should stay");
+            assert!(s.get(ImageKind::Poster, id).is_some(), "{id} should stay");
         }
 
         // c is wanted even though d was used later; d is evicted and c stays.
-        s.want("c", Some("u"), true);
-        s.want("f", Some("u"), true);
-        assert_eq!(ids(&s.end_frame(true)), vec!["f".to_string()]);
-        s.arrived("f".to_string(), tex());
+        want(&mut s, "c", "u", Priority::Visible);
+        want(&mut s, "f", "u", Priority::Visible);
+        assert_eq!(job_ids(&s.end_frame(true)), vec!["f".to_string()]);
+        s.arrived(key("f"), tex_sized(300, 450));
         assert_eq!(s.len(), 3);
-        assert!(s.get("d").is_none());
+        assert!(s.get(ImageKind::Poster, "d").is_none());
         for id in ["c", "e", "f"] {
-            assert!(s.get(id).is_some(), "{id} should stay");
+            assert!(s.get(ImageKind::Poster, id).is_some(), "{id} should stay");
         }
     }
 
     #[test]
     fn f_evicted_wanted_again_is_returned() {
-        let mut s = PosterShelf::with_limits(1, 2);
-        s.want("a", Some("u"), true);
-        assert_eq!(ids(&s.end_frame(true)), vec!["a".to_string()]);
-        s.arrived("a".to_string(), tex());
+        let mut s = ImageShelf::with_limits(POSTER_EST, 2);
+        want(&mut s, "a", "u", Priority::Visible);
+        assert_eq!(job_ids(&s.end_frame(true)), vec!["a".to_string()]);
+        s.arrived(key("a"), tex_sized(300, 450));
 
-        s.want("b", Some("u"), true);
-        assert_eq!(ids(&s.end_frame(true)), vec!["b".to_string()]);
-        s.arrived("b".to_string(), tex());
+        want(&mut s, "b", "u", Priority::Visible);
+        assert_eq!(job_ids(&s.end_frame(true)), vec!["b".to_string()]);
+        s.arrived(key("b"), tex_sized(300, 450));
         assert_eq!(s.len(), 1);
-        assert!(s.get("a").is_none());
+        assert!(s.get(ImageKind::Poster, "a").is_none());
 
-        s.want("a", Some("u"), true);
-        assert_eq!(ids(&s.end_frame(true)), vec!["a".to_string()]);
+        want(&mut s, "a", "u", Priority::Visible);
+        assert_eq!(job_ids(&s.end_frame(true)), vec!["a".to_string()]);
     }
 
     #[test]
     fn g_visible_over_cap_all_stay_and_no_near() {
-        let mut s = PosterShelf::with_limits(2, 6);
+        let mut s = ImageShelf::with_limits(2 * POSTER_EST, 6);
         for id in ["v1", "v2", "v3", "v4"] {
-            s.want(id, Some("u"), true);
+            want(&mut s, id, "u", Priority::Visible);
         }
-        s.want("n1", Some("u"), false);
+        want(&mut s, "n1", "u", Priority::Near);
         let jobs = s.end_frame(true);
-        assert_eq!(ids(&jobs), vec!["v1", "v2", "v3", "v4"]);
+        assert_eq!(job_ids(&jobs), vec!["v1", "v2", "v3", "v4"]);
         assert_eq!(s.wanted().len(), 4);
-        assert!(s.wanted().iter().all(|(id, _)| id != "n1"));
-        for id in ids(&jobs) {
-            s.arrived(id, tex());
+        assert!(s.wanted().iter().all(|job| job.key.id != "n1"));
+        for job in jobs {
+            s.arrived(job.key, tex_sized(300, 450));
         }
         assert_eq!(s.len(), 4);
         for _ in 0..3 {
             for id in ["v1", "v2", "v3", "v4"] {
-                s.want(id, Some("u"), true);
+                want(&mut s, id, "u", Priority::Visible);
             }
-            s.want("n1", Some("u"), false);
+            want(&mut s, "n1", "u", Priority::Near);
             assert_eq!(s.end_frame(true).len(), 0);
             assert_eq!(s.len(), 4);
             for id in ["v1", "v2", "v3", "v4"] {
-                assert!(s.get(id).is_some(), "{id} should stay");
+                assert!(
+                    s.get(ImageKind::Poster, id).is_some(),
+                    "{id} should stay"
+                );
             }
         }
     }
 
     #[test]
     fn h_near_over_cap_settles() {
-        let mut s = PosterShelf::with_limits(2, 6);
+        let mut s = ImageShelf::with_limits(2 * POSTER_EST, 6);
         let all = ["n1", "n2", "n3", "n4", "n5"];
         for id in all {
-            s.want(id, Some("u"), false);
+            want(&mut s, id, "u", Priority::Near);
         }
         let jobs = s.end_frame(true);
         assert_eq!(s.wanted().len(), 2);
-        assert_eq!(ids(&jobs), vec!["n1", "n2"]);
-        for id in ids(&jobs) {
-            s.arrived(id, tex());
+        assert_eq!(job_ids(&jobs), vec!["n1", "n2"]);
+        for job in jobs {
+            s.arrived(job.key, tex_sized(300, 450));
         }
         for _ in 0..3 {
             for id in all {
-                s.want(id, Some("u"), false);
+                want(&mut s, id, "u", Priority::Near);
             }
             assert_eq!(s.end_frame(true).len(), 0);
             assert_eq!(s.wanted().len(), 2);
@@ -391,9 +570,9 @@ mod tests {
 
     #[test]
     fn i_clear_keeps_in_flight_until_old_connections_end() {
-        let mut s = PosterShelf::new();
+        let mut s = ImageShelf::new();
         for i in 0..6 {
-            s.want(&format!("id{i}"), Some("u"), true);
+            want(&mut s, &format!("id{i}"), "u", Priority::Visible);
         }
         assert_eq!(s.end_frame(true).len(), 6);
         assert_eq!(s.in_flight(), 6);
@@ -406,24 +585,255 @@ mod tests {
             s.ended_for_old_connection();
             assert_eq!(s.in_flight(), 5);
             for i in 0..6 {
-                s.want(&format!("id{i}"), Some("u"), true);
+                want(&mut s, &format!("id{i}"), "u", Priority::Visible);
             }
             let jobs = s.end_frame(true);
             assert_eq!(jobs.len(), 1);
-            assert_eq!(jobs[0].0, format!("id{step}"));
+            assert_eq!(jobs[0].key.id, format!("id{step}"));
             assert_eq!(s.in_flight(), 6);
         }
     }
 
     #[test]
     fn j_cannot_load_defers_to_next_frame() {
-        let mut s = PosterShelf::new();
-        s.want("a", Some("u"), true);
-        s.want("b", Some("u"), true);
+        let mut s = ImageShelf::new();
+        want(&mut s, "a", "u", Priority::Visible);
+        want(&mut s, "b", "u", Priority::Visible);
         assert_eq!(s.end_frame(false).len(), 0);
         assert_eq!(s.wanted().len(), 2);
-        s.want("a", Some("u"), true);
-        s.want("b", Some("u"), true);
-        assert_eq!(ids(&s.end_frame(true)), vec!["a".to_string(), "b".to_string()]);
+        want(&mut s, "a", "u", Priority::Visible);
+        want(&mut s, "b", "u", Priority::Visible);
+        assert_eq!(
+            job_ids(&s.end_frame(true)),
+            vec!["a".to_string(), "b".to_string()]
+        );
+    }
+
+    #[test]
+    fn k_same_id_across_kinds_are_separate_entries() {
+        let mut s = ImageShelf::new();
+        s.want(ImageKind::Poster, "x", &url_list("p"), Priority::Visible);
+        s.want(ImageKind::Backdrop, "x", &url_list("b"), Priority::Visible);
+        s.want(ImageKind::Logo, "x", &url_list("l"), Priority::Visible);
+        let jobs = s.end_frame(true);
+        assert_eq!(
+            jobs.iter().map(|job| job.key.kind).collect::<Vec<_>>(),
+            vec![ImageKind::Poster, ImageKind::Backdrop, ImageKind::Logo]
+        );
+        s.arrived(ImageKey::new(ImageKind::Poster, "x"), tex_sized(300, 450));
+        assert!(s.get(ImageKind::Poster, "x").is_some());
+        assert!(s.get(ImageKind::Backdrop, "x").is_none());
+        assert!(s.get(ImageKind::Logo, "x").is_none());
+        assert_eq!(s.count(ImageKind::Poster), 1);
+        assert_eq!(s.count(ImageKind::Backdrop), 0);
+        assert_eq!(s.len(), 1);
+        assert_eq!(
+            ImageKey::new(ImageKind::Poster, "7").texture_name(),
+            "poster_7"
+        );
+        assert_eq!(
+            ImageKey::new(ImageKind::Backdrop, "7").texture_name(),
+            "bd_7"
+        );
+        assert_eq!(ImageKey::new(ImageKind::Logo, "7").texture_name(), "logo_7");
+        assert_eq!(
+            ImageKey::new(ImageKind::Landscape, "7").texture_name(),
+            "land_7"
+        );
+        assert_eq!(
+            ImageKey::new(ImageKind::Episode, "7").texture_name(),
+            "ep_7"
+        );
+    }
+
+    #[test]
+    fn l_order_featured_visible_near_and_best_priority() {
+        let mut s = ImageShelf::new();
+        want(&mut s, "near1", "un", Priority::Near);
+        want(&mut s, "vis1", "uv", Priority::Visible);
+        want(&mut s, "feat1", "uf", Priority::Featured);
+        want(&mut s, "nf", "unf", Priority::Near);
+        want(&mut s, "nf", "uf2", Priority::Featured);
+        let jobs = s.end_frame(true);
+        assert_eq!(
+            job_ids(&jobs),
+            vec![
+                "feat1".to_string(),
+                "nf".to_string(),
+                "vis1".to_string(),
+                "near1".to_string()
+            ]
+        );
+
+        // A key called Near then Featured counts as Featured and is never cut by the budget.
+        let mut s = ImageShelf::with_limits(1, 6);
+        want(&mut s, "nf", "u", Priority::Near);
+        want(&mut s, "nf", "u", Priority::Featured);
+        want(&mut s, "n2", "u", Priority::Near);
+        let jobs = s.end_frame(true);
+        assert_eq!(job_ids(&jobs), vec!["nf".to_string()]);
+    }
+
+    #[test]
+    fn m_waiting_picture_no_longer_wanted_never_starts() {
+        let mut s = ImageShelf::with_limits(MAX_IMAGE_BYTES, 1);
+        want(&mut s, "a", "ua", Priority::Visible);
+        want(&mut s, "b", "ub", Priority::Visible);
+        assert_eq!(job_ids(&s.end_frame(true)), vec!["a".to_string()]);
+
+        // "b" waits for a place but is not wanted in this frame: it loses its turn.
+        want(&mut s, "a", "ua", Priority::Visible);
+        assert!(s.end_frame(true).is_empty());
+
+        s.arrived(key("a"), tex());
+        want(&mut s, "c", "uc", Priority::Visible);
+        let jobs = s.end_frame(true);
+        assert_eq!(job_ids(&jobs), vec!["c".to_string()]);
+        assert!(jobs.iter().all(|job| job.key.id != "b"));
+    }
+
+    #[test]
+    fn n_large_backdrop_evicts_several_posters_bytes_within_limit() {
+        let poster_bytes = 300 * 450 * 4;
+        let limit = 8 * poster_bytes;
+        let mut s = ImageShelf::with_limits(limit, 6);
+        for id in ["p0", "p1", "p2", "p3"] {
+            want(&mut s, id, "u", Priority::Visible);
+        }
+        let jobs = s.end_frame(true);
+        assert_eq!(jobs.len(), 4);
+        for job in jobs {
+            s.arrived(job.key, tex_sized(300, 450));
+        }
+        assert_eq!(s.bytes(), 4 * poster_bytes);
+
+        let backdrop = ImageKey::new(ImageKind::Backdrop, "bd0");
+        s.want(
+            ImageKind::Backdrop,
+            "bd0",
+            &url_list("b"),
+            Priority::Featured,
+        );
+        let jobs = s.end_frame(true);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].key, backdrop);
+        s.arrived(backdrop, tex_sized(1280, 720));
+
+        assert_eq!(s.bytes(), poster_bytes + 1280 * 720 * 4);
+        assert!(s.bytes() <= limit);
+        assert_eq!(s.len(), 2);
+        assert!(s.get(ImageKind::Backdrop, "bd0").is_some());
+        assert!(
+            s.get(ImageKind::Poster, "p3").is_some(),
+            "most recently wanted poster should stay"
+        );
+        for id in ["p0", "p1", "p2"] {
+            assert!(
+                s.get(ImageKind::Poster, id).is_none(),
+                "{id} should be evicted"
+            );
+        }
+    }
+
+    #[test]
+    fn o_visible_picture_never_dropped_over_limit() {
+        let mut s = ImageShelf::with_limits(1, 6);
+        for id in ["v1", "v2", "v3"] {
+            want(&mut s, id, "u", Priority::Visible);
+        }
+        let jobs = s.end_frame(true);
+        assert_eq!(job_ids(&jobs), vec!["v1", "v2", "v3"]);
+        for job in jobs {
+            let id = job.key.id.clone();
+            s.arrived(job.key, tex_sized(300, 450));
+            assert!(
+                s.get(ImageKind::Poster, &id).is_some(),
+                "{id} dropped over the limit"
+            );
+        }
+        assert_eq!(s.len(), 3);
+        assert_eq!(s.bytes(), 3 * 300 * 450 * 4);
+    }
+
+    #[test]
+    fn p_near_twice_estimate_settles() {
+        let limit = 3 * POSTER_EST;
+        let mut s = ImageShelf::with_limits(limit, 6);
+        let ids: Vec<String> = (0..5).map(|i| format!("n{i}")).collect();
+        let mut consecutive_empty = 0;
+        let mut settled = false;
+        for _ in 0..30 {
+            for id in &ids {
+                want(&mut s, id, "u", Priority::Near);
+            }
+            let jobs = s.end_frame(true);
+            if jobs.is_empty() {
+                consecutive_empty += 1;
+                if consecutive_empty == 5 {
+                    settled = true;
+                    break;
+                }
+            } else {
+                consecutive_empty = 0;
+                for job in jobs {
+                    // 450x600x4 = 1_080_000 bytes, twice the poster estimate.
+                    s.arrived(job.key, tex_sized(450, 600));
+                }
+            }
+        }
+        assert!(settled, "near pictures did not settle");
+        assert!(s.bytes() <= limit);
+        assert!(s.wanted().len() < ids.len());
+    }
+
+    #[test]
+    fn q_replacing_texture_counts_bytes_once() {
+        let mut s = ImageShelf::new();
+        s.arrived(key("a"), tex_sized(300, 450));
+        assert_eq!(s.bytes(), 300 * 450 * 4);
+        s.arrived(key("a"), tex_sized(300, 450));
+        assert_eq!(s.bytes(), 300 * 450 * 4);
+        s.arrived(key("a"), tex_sized(100, 100));
+        assert_eq!(s.bytes(), 100 * 100 * 4);
+        assert_eq!(s.len(), 1);
+    }
+
+    #[test]
+    fn r_loaded_texture_without_addresses_is_kept_and_gives_no_job() {
+        let mut s = ImageShelf::new();
+        let k = key("a");
+        want(&mut s, "a", "u", Priority::Visible);
+        assert_eq!(job_ids(&s.end_frame(true)), vec!["a".to_string()]);
+        s.arrived(k.clone(), tex_sized(300, 450));
+
+        s.want(ImageKind::Poster, "a", &[], Priority::Near);
+        assert!(s.end_frame(true).is_empty());
+        assert_eq!(s.wanted().len(), 1);
+        assert_eq!(s.wanted()[0].key, k);
+        assert!(s.get(ImageKind::Poster, "a").is_some());
+
+        for _ in 0..3 {
+            s.want(ImageKind::Poster, "a", &[], Priority::Visible);
+            assert!(s.end_frame(true).is_empty());
+            assert!(s.get(ImageKind::Poster, "a").is_some());
+        }
+
+        // Without addresses and without a texture there is nothing to want.
+        let mut s = ImageShelf::new();
+        s.want(ImageKind::Poster, "missing", &[], Priority::Visible);
+        assert!(s.end_frame(true).is_empty());
+        assert!(s.wanted().is_empty());
+    }
+
+    #[test]
+    fn s_clear_empties_bytes() {
+        let mut s = ImageShelf::new();
+        s.arrived(key("a"), tex_sized(300, 450));
+        assert!(s.bytes() > 0);
+        s.clear();
+        assert_eq!(s.bytes(), 0);
+        assert_eq!(s.len(), 0);
+        assert!(s.is_empty());
+        assert_eq!(s.count(ImageKind::Poster), 0);
     }
 }

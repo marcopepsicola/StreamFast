@@ -21,7 +21,8 @@ use crate::mock_jellyfin::{MockJellyfinServer, DEMO_IMAGE_DELAY};
 use crate::mock_server::MockAioStreamsServer;
 use crate::page_titles::PageTitles;
 use crate::player::{create_player, MediaPlayer};
-use crate::posters::PosterShelf;
+use crate::image_fit::shrink_to_fit;
+use crate::posters::{ImageJob, ImageKey, ImageKind, ImageShelf, Priority};
 use crate::server_reports::{Report, ReportSchedule};
 use crate::start_screen::StartScreen;
 use crate::types::{
@@ -164,15 +165,15 @@ enum WorkerMsg {
         query: String,
         res: Result<Vec<CatalogItem>, String>,
     },
-    PosterLoaded {
+    ImageLoaded {
         gen: u64,
-        item_id: String,
+        key: ImageKey,
         image: ImageRgba,
     },
     // The error text is not sent: it may hold an address.
-    PosterFailed {
+    ImageFailed {
         gen: u64,
-        item_id: String,
+        key: ImageKey,
     },
     BackdropLoaded {
         gen: u64,
@@ -295,7 +296,7 @@ pub struct StreamFastApp {
     catalog_errors: HashMap<String, String>, // why a catalog is missing, by catalog id
     row_scroll_offsets: HashMap<String, f32>,
     items_by_id: HashMap<String, CatalogItem>,
-    posters: PosterShelf,
+    images: ImageShelf,
     backdrop_textures: HashMap<String, TextureHandle>,
     backdrops_requested: HashSet<String>,
 
@@ -584,7 +585,7 @@ impl StreamFastApp {
             catalog_errors: HashMap::new(),
             row_scroll_offsets: HashMap::new(),
             items_by_id: initial_items,
-            posters: PosterShelf::new(),
+            images: ImageShelf::new(),
             backdrop_textures: HashMap::new(),
             backdrops_requested: HashSet::new(),
             seasons: Vec::new(),
@@ -845,7 +846,7 @@ impl StreamFastApp {
         self.resume_error = None;
         self.catalog_errors.clear();
         self.items_by_id.clear();
-        self.posters.clear();
+        self.images.clear();
         self.backdrop_textures.clear();
         self.backdrops_requested.clear();
         self.search_results.clear();
@@ -1259,27 +1260,30 @@ impl StreamFastApp {
         }
     }
 
-    fn load_wanted_posters(&mut self, ctx: &egui::Context) {
-        let jobs = self.posters.end_frame(self.client.is_some());
+    fn load_wanted_images(&mut self, ctx: &egui::Context) {
+        let jobs = self.images.end_frame(self.client.is_some());
         let Some(ref client) = self.client else {
             return;
         };
         let gen = self.generation;
-        for (item_id, url) in jobs {
+        for job in jobs {
             let client = Arc::clone(client);
             let tx = self.tx.clone();
             let ctx = ctx.clone();
             thread::spawn(move || {
-                match client.fetch_image(&url) {
-                    Ok(image) => {
-                        let _ = tx.send(WorkerMsg::PosterLoaded {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    fetch_first_image(&client, &job)
+                }));
+                match result {
+                    Ok(Some(image)) => {
+                        let _ = tx.send(WorkerMsg::ImageLoaded {
                             gen,
-                            item_id,
+                            key: job.key,
                             image,
                         });
                     }
-                    Err(_) => {
-                        let _ = tx.send(WorkerMsg::PosterFailed { gen, item_id });
+                    _ => {
+                        let _ = tx.send(WorkerMsg::ImageFailed { gen, key: job.key });
                     }
                 }
                 ctx.request_repaint();
@@ -1777,23 +1781,19 @@ impl StreamFastApp {
                         }
                     }
                 }
-                WorkerMsg::PosterLoaded {
-                    gen,
-                    item_id,
-                    image,
-                } => {
+                WorkerMsg::ImageLoaded { gen, key, image } => {
                     if gen == self.generation {
-                        let tex = texture_from_rgba(ctx, &format!("poster_{item_id}"), &image);
-                        self.posters.arrived(item_id, tex);
+                        let tex = texture_from_rgba(ctx, &key.texture_name(), &image);
+                        self.images.arrived(key, tex);
                     } else {
-                        self.posters.ended_for_old_connection();
+                        self.images.ended_for_old_connection();
                     }
                 }
-                WorkerMsg::PosterFailed { gen, item_id } => {
+                WorkerMsg::ImageFailed { gen, key } => {
                     if gen == self.generation {
-                        self.posters.failed(&item_id);
+                        self.images.failed(&key);
                     } else {
-                        self.posters.ended_for_old_connection();
+                        self.images.ended_for_old_connection();
                     }
                 }
                 WorkerMsg::BackdropLoaded {
@@ -2187,7 +2187,7 @@ impl StreamFastApp {
                 self.profiles.len(),
                 self.profile_textures.len(),
                 item_count,
-                self.posters.len(),
+                self.images.count(ImageKind::Poster),
                 self.streams.len(),
                 status.state,
                 self.video_frames_received,
@@ -2241,7 +2241,7 @@ impl StreamFastApp {
         if self.profiles.len() >= 2
             && avatars_ready >= 2
             && item_count > 0
-            && !self.posters.is_empty()
+            && self.images.count(ImageKind::Poster) > 0
             && !self.streams.is_empty()
             && playback_ready
         {
@@ -2251,7 +2251,7 @@ impl StreamFastApp {
                 self.profiles.len(),
                 avatars_ready,
                 item_count,
-                self.posters.len(),
+                self.images.count(ImageKind::Poster),
                 self.streams.len(),
                 status.state,
                 self.video_frames_received,
@@ -3526,7 +3526,7 @@ impl StreamFastApp {
                         });
                     } else {
                         let results = self.search_results.clone();
-                        if let Some(id) = draw_poster_grid(ui, &results, &mut self.posters) {
+                        if let Some(id) = draw_poster_grid(ui, &results, &mut self.images) {
                             open_detail_id = Some(id);
                         }
                     }
@@ -3572,9 +3572,14 @@ impl StreamFastApp {
                             );
                         } else {
                             if rect.intersects(ui.clip_rect()) {
-                                self.posters.want(&hero.id, hero.poster.as_deref(), true);
+                                self.images.want(
+                                    ImageKind::Poster,
+                                    &hero.id,
+                                    hero.poster.as_slice(),
+                                    Priority::Featured,
+                                );
                             }
-                            if let Some(tex) = self.posters.get(&hero.id) {
+                            if let Some(tex) = self.images.get(ImageKind::Poster, &hero.id) {
                                 // Fit full poster without cropping faces until backdrop arrives
                                 let ts = tex.size_vec2();
                                 let aspect = if ts.y > 0.0 { ts.x / ts.y } else { 0.67 };
@@ -3730,7 +3735,7 @@ impl StreamFastApp {
                             "resume_row",
                             "Continua a guardare",
                             &resume_copy,
-                            &mut self.posters,
+                            &mut self.images,
                             &self.backdrop_textures,
                             &mut self.row_scroll_offsets,
                         ) {
@@ -3802,7 +3807,7 @@ impl StreamFastApp {
                             });
                         }
                     } else if let Some(id) =
-                        draw_poster_grid(ui, self.page_titles.titles(want_series), &mut self.posters)
+                        draw_poster_grid(ui, self.page_titles.titles(want_series), &mut self.images)
                     {
                         open_detail_id = Some(id);
                     }
@@ -3884,7 +3889,7 @@ impl StreamFastApp {
                                     &cat.id,
                                     &cat.name,
                                     Some(items),
-                                    &mut self.posters,
+                                    &mut self.images,
                                     &mut self.row_scroll_offsets,
                                     show_top10,
                                     &mut open_catalog,
@@ -3917,7 +3922,7 @@ impl StreamFastApp {
                                     &cat.id,
                                     &cat.name,
                                     None,
-                                    &mut self.posters,
+                                    &mut self.images,
                                     &mut self.row_scroll_offsets,
                                     show_top10,
                                     &mut open_catalog,
@@ -4064,7 +4069,7 @@ impl StreamFastApp {
                             .max_height((modal_h - 84.0).max(160.0))
                             .show(ui, |ui| {
                                 if let Some(id) =
-                                    draw_poster_grid(ui, &items, &mut self.posters)
+                                    draw_poster_grid(ui, &items, &mut self.images)
                                 {
                                     open_detail_id = Some(id);
                                 }
@@ -4154,12 +4159,17 @@ impl StreamFastApp {
                                 p.rect_filled(top_rect, Rounding::ZERO, BG_HERO);
 
                                 if !self.backdrop_textures.contains_key(&item.id) {
-                                    self.posters.want(&item.id, item.poster.as_deref(), true);
+                                    self.images.want(
+                                        ImageKind::Poster,
+                                        &item.id,
+                                        item.poster.as_slice(),
+                                        Priority::Featured,
+                                    );
                                 }
                                 if let Some(tex) = self
                                     .backdrop_textures
                                     .get(&item.id)
-                                    .or_else(|| self.posters.get(&item.id))
+                                    .or_else(|| self.images.get(ImageKind::Poster, &item.id))
                                 {
                                     // Bias vertical crop upward (0.20) so actors' faces are never clipped.
                                     let uv = cover_uv_biased(tex.size_vec2(), top_rect.size(), 0.20);
@@ -4461,7 +4471,8 @@ impl StreamFastApp {
                                                                         .get(&item.id)
                                                                 })
                                                                 .or_else(|| {
-                                                                    self.posters.get(&item.id)
+                                                                    self.images
+                                                                        .get(ImageKind::Poster, &item.id)
                                                                 })
                                                             {
                                                                 let tint = if self
@@ -4786,7 +4797,7 @@ impl StreamFastApp {
                                                         if draw_poster_card(
                                                             ui,
                                                             sim,
-                                                            &mut self.posters,
+                                                            &mut self.images,
                                                             None,
                                                             near,
                                                             sim_w,
@@ -6154,11 +6165,16 @@ impl StreamFastApp {
     fn start_screen_picture(&mut self, item_id: &str) -> Option<TextureHandle> {
         if let Some(item) = self.items_by_id.get(item_id) {
             let poster = item.poster.clone();
-            self.posters.want(item_id, poster.as_deref(), true);
+            self.images.want(
+                ImageKind::Poster,
+                item_id,
+                poster.as_slice(),
+                Priority::Featured,
+            );
         }
         self.backdrop_textures
             .get(item_id)
-            .or_else(|| self.posters.get(item_id))
+            .or_else(|| self.images.get(ImageKind::Poster, item_id))
             .cloned()
     }
 
@@ -6277,7 +6293,7 @@ impl StreamFastApp {
 
         self.render_notice(ctx);
         self.run_pending_item_action(ctx);
-        self.load_wanted_posters(ctx);
+        self.load_wanted_images(ctx);
     }
 }
 
@@ -6408,7 +6424,7 @@ fn draw_landscape_row(
     row_id: &str,
     title: &str,
     items: &[CatalogItem],
-    posters: &mut PosterShelf,
+    images: &mut ImageShelf,
     backdrop_textures: &HashMap<String, TextureHandle>,
     offsets: &mut HashMap<String, f32>,
 ) -> Option<String> {
@@ -6476,7 +6492,7 @@ fn draw_landscape_row(
             ui.add_space(24.0);
             for item in items {
                 let backdrop = backdrop_textures.get(&item.id);
-                if draw_poster_card(ui, item, posters, backdrop, near, LANDSCAPE_W, LANDSCAPE_H) {
+                if draw_poster_card(ui, item, images, backdrop, near, LANDSCAPE_W, LANDSCAPE_H) {
                     clicked = Some(item.id.clone());
                 }
                 ui.add_space(14.0);
@@ -6512,7 +6528,7 @@ fn draw_catalog_row(
     row_id: &str,
     title: &str,
     items: Option<&[CatalogItem]>,
-    posters: &mut PosterShelf,
+    images: &mut ImageShelf,
     offsets: &mut HashMap<String, f32>,
     show_top10: bool,
     open_catalog: &mut bool,
@@ -6682,7 +6698,7 @@ fn draw_catalog_row(
                             if draw_poster_card(
                                 ui,
                                 item,
-                                posters,
+                                images,
                                 None,
                                 near,
                                 POSTER_W,
@@ -6717,7 +6733,7 @@ fn draw_catalog_row(
                     } else if draw_poster_card(
                         ui,
                         item,
-                        posters,
+                        images,
                         None,
                         near,
                         POSTER_W,
@@ -6740,7 +6756,7 @@ fn draw_catalog_row(
 fn draw_poster_grid(
     ui: &mut egui::Ui,
     items: &[CatalogItem],
-    posters: &mut PosterShelf,
+    images: &mut ImageShelf,
 ) -> Option<String> {
     let mut clicked = None;
     let pad_x = 24.0_f32;
@@ -6769,7 +6785,7 @@ fn draw_poster_grid(
                 if i > 0 {
                     ui.add_space(gap);
                 }
-                if draw_poster_card(ui, item, posters, None, near, card_w, poster_h) {
+                if draw_poster_card(ui, item, images, None, near, card_w, poster_h) {
                     clicked = Some(item.id.clone());
                 }
             }
@@ -6782,7 +6798,7 @@ fn draw_poster_grid(
 fn draw_poster_card(
     ui: &mut egui::Ui,
     item: &CatalogItem,
-    posters: &mut PosterShelf,
+    images: &mut ImageShelf,
     backdrop: Option<&TextureHandle>,
     near: Rect,
     card_w: f32,
@@ -6798,12 +6814,18 @@ fn draw_poster_card(
     let tex = match backdrop {
         Some(tex) => Some(tex),
         None => {
-            posters.want(
+            let priority = if card_rect.intersects(ui.clip_rect()) {
+                Priority::Visible
+            } else {
+                Priority::Near
+            };
+            images.want(
+                ImageKind::Poster,
                 &item.id,
-                item.poster.as_deref(),
-                card_rect.intersects(ui.clip_rect()),
+                item.poster.as_slice(),
+                priority,
             );
-            posters.get(&item.id)
+            images.get(ImageKind::Poster, &item.id)
         }
     };
     let painter = ui.painter();
@@ -7531,6 +7553,16 @@ pub(crate) fn detect_languages(text: &str) -> Vec<String> {
     out
 }
 
+/// Tries the addresses in order, one at a time; the first success wins, shrunk to the kind's max size.
+fn fetch_first_image(client: &AioStreamsClient, job: &ImageJob) -> Option<ImageRgba> {
+    for url in &job.urls {
+        if let Ok(image) = client.fetch_image(url.as_str()) {
+            return Some(shrink_to_fit(image, job.key.kind.max_size()));
+        }
+    }
+    None
+}
+
 fn texture_from_rgba(ctx: &egui::Context, name: &str, img: &ImageRgba) -> TextureHandle {
     let color = ColorImage::from_rgba_unmultiplied(
         [img.width as usize, img.height as usize],
@@ -7892,7 +7924,7 @@ mod tests {
             catalog_errors: HashMap::new(),
             row_scroll_offsets: HashMap::new(),
             items_by_id: HashMap::new(),
-            posters: PosterShelf::new(),
+            images: ImageShelf::new(),
             backdrop_textures: HashMap::new(),
             backdrops_requested: HashSet::new(),
             seasons: Vec::new(),
@@ -8583,13 +8615,13 @@ mod tests {
                 ..Default::default()
             })
             .collect();
-        let mut posters = PosterShelf::new();
+        let mut images = ImageShelf::new();
 
         for w in [900.0, 1240.0, 1366.0, 1920.0] {
             let ctx = egui::Context::default();
             let out = run_frame(&ctx, Vec2::new(w, 800.0), vec![], |ctx| {
                 egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
-                    let _ = draw_poster_grid(ui, &items, &mut posters);
+                    let _ = draw_poster_grid(ui, &items, &mut images);
                 });
             });
             let (rects, _) = collect_output(&out);
@@ -11409,7 +11441,8 @@ mod tests {
             let bd = ctx.load_texture("bd_m2", img(), TextureOptions::LINEAR);
             let poster = ctx.load_texture("poster_m2", img(), TextureOptions::LINEAR);
             app.backdrop_textures.insert("m2".into(), bd.clone());
-            app.posters.arrived("m2".into(), poster.clone());
+            app.images
+                .arrived(ImageKey::new(ImageKind::Poster, "m2"), poster.clone());
             click_text(&ctx, size, "Film Ripresa", |ctx| app.draw_frame(ctx));
             let out = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
             let ids = painted_texture_ids(&out);
@@ -11423,7 +11456,8 @@ mod tests {
             let (mut app, _log, _status, _nf) =
                 start_screen_app_cached(false, Some(remembered_v2()));
             let poster = ctx.load_texture("poster_m2_only", img(), TextureOptions::LINEAR);
-            app.posters.arrived("m2".into(), poster.clone());
+            app.images
+                .arrived(ImageKey::new(ImageKind::Poster, "m2"), poster.clone());
             click_text(&ctx, size, "Film Ripresa", |ctx| app.draw_frame(ctx));
             let out = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
             let ids = painted_texture_ids(&out);
@@ -16449,10 +16483,11 @@ mod tests {
     }
 
     fn wanted_ids(app: &StreamFastApp) -> Vec<String> {
-        app.posters
+        app.images
             .wanted()
             .iter()
-            .map(|(id, _)| id.clone())
+            .filter(|job| job.key.kind == ImageKind::Poster)
+            .map(|job| job.key.id.clone())
             .collect()
     }
 
@@ -16463,7 +16498,7 @@ mod tests {
         events: Vec<egui::Event>,
     ) -> egui::FullOutput {
         let out = browse_frame_with_events(app, ctx, size, events);
-        let _ = app.posters.end_frame(false);
+        let _ = app.images.end_frame(false);
         out
     }
 
@@ -16793,7 +16828,7 @@ mod tests {
             let ctx = egui::Context::default();
             for _ in 0..4 {
                 let _ = run_frame(&ctx, size, vec![], |ctx| app.render_catalog_modal(ctx));
-                let _ = app.posters.end_frame(false);
+                let _ = app.images.end_frame(false);
             }
             let wanted = wanted_ids(&app);
             assert!(
@@ -16833,7 +16868,7 @@ mod tests {
                 let _ = run_frame(&ctx, Vec2::new(1000.0, 900.0), vec![], |ctx| {
                     app.render_detail_modal(ctx)
                 });
-                let _ = app.posters.end_frame(false);
+                let _ = app.images.end_frame(false);
             }
             let wanted = wanted_ids(&app);
             assert!(
@@ -16919,7 +16954,7 @@ mod tests {
         let far_clip = Rect::from_min_max(Pos2::new(0.0, 20000.0), Pos2::new(1000.0, 22000.0));
 
         let measure_row = |clip: Rect, items: Option<&[CatalogItem]>, top10: bool| {
-            let mut shelf = PosterShelf::new();
+            let mut shelf = ImageShelf::new();
             let mut offsets = HashMap::new();
             let mut open_catalog = false;
             measure_clip_drawn_height(clip, |ui| {
@@ -16951,7 +16986,7 @@ mod tests {
         }
 
         let measure_grid = |clip: Rect| {
-            let mut shelf = PosterShelf::new();
+            let mut shelf = ImageShelf::new();
             measure_clip_drawn_height(clip, |ui| {
                 let _ = draw_poster_grid(ui, &items, &mut shelf);
             })
@@ -16971,7 +17006,7 @@ mod tests {
         events: Vec<egui::Event>,
     ) -> egui::FullOutput {
         let out = browse_frame_with_events(app, ctx, size, events);
-        app.load_wanted_posters(ctx);
+        app.load_wanted_images(ctx);
         out
     }
 
@@ -16980,21 +17015,26 @@ mod tests {
         ctx: &egui::Context,
         size: Vec2,
         max_posters: usize,
+        max_bytes: usize,
     ) -> bool {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             app.process_messages(ctx);
             let _ = poster_shelf_frame(app, ctx, size, vec![]);
-            assert!(app.posters.len() <= max_posters, "shelf exceeded cap");
-            assert!(app.posters.in_flight() <= 6, "open downloads exceeded cap");
+            assert!(app.images.len() <= max_posters, "shelf exceeded cap");
+            assert!(
+                app.images.bytes() <= max_bytes,
+                "shelf exceeded byte limit"
+            );
+            assert!(app.images.in_flight() <= 6, "open downloads exceeded cap");
             let all_loaded = {
-                let wanted = app.posters.wanted();
+                let wanted = app.images.wanted();
                 !wanted.is_empty()
                     && wanted
                         .iter()
-                        .all(|(id, _)| app.posters.get(id).is_some())
+                        .all(|job| app.images.get(job.key.kind, &job.key.id).is_some())
             };
-            if all_loaded && app.posters.in_flight() == 0 {
+            if all_loaded && app.images.in_flight() == 0 {
                 return true;
             }
             if Instant::now() >= deadline {
@@ -17012,7 +17052,9 @@ mod tests {
         app.client = Some(Arc::new(AioStreamsClient::new(app.current_config())));
         app.manifest_loading = false;
         let max_posters = 72;
-        app.posters = PosterShelf::with_limits(max_posters, 6);
+        // The mock server sends 64x96 poster PNGs; the limit is that many posters in bytes.
+        let max_bytes = max_posters * 64 * 96 * 4;
+        app.images = ImageShelf::with_limits(max_bytes, 6);
 
         let mut manifest = Manifest {
             id: "m".into(),
@@ -17055,13 +17097,16 @@ mod tests {
             vec![egui::Event::PointerMoved(Pos2::new(500.0, 350.0))],
         );
         assert!(
-            wait_for_current_posters(&mut app, &ctx, size, max_posters),
+            wait_for_current_posters(&mut app, &ctx, size, max_posters, max_bytes),
             "top posters did not load"
         );
         let top_ids = wanted_ids(&app);
         assert!(!top_ids.is_empty());
         for id in &top_ids {
-            assert!(app.posters.get(id).is_some(), "top poster {id} missing");
+            assert!(
+                app.images.get(ImageKind::Poster, id).is_some(),
+                "top poster {id} missing"
+            );
         }
 
         let mut reached_bottom = false;
@@ -17076,10 +17121,11 @@ mod tests {
                     modifiers: egui::Modifiers::NONE,
                 }],
             );
-            assert!(app.posters.len() <= max_posters);
-            assert!(app.posters.in_flight() <= 6);
+            assert!(app.images.len() <= max_posters);
+            assert!(app.images.bytes() <= max_bytes);
+            assert!(app.images.in_flight() <= 6);
             assert!(
-                wait_for_current_posters(&mut app, &ctx, size, max_posters),
+                wait_for_current_posters(&mut app, &ctx, size, max_posters, max_bytes),
                 "step posters did not load"
             );
             let wanted = wanted_ids(&app);
@@ -17103,7 +17149,8 @@ mod tests {
                     &mut app,
                     &ctx,
                     size,
-                    max_posters
+                    max_posters,
+                    max_bytes
                 ));
                 reached_bottom = true;
                 break;
@@ -17113,12 +17160,12 @@ mod tests {
 
         let gone = top_ids
             .iter()
-            .find(|id| app.posters.get(id).is_none())
+            .find(|id| app.images.get(ImageKind::Poster, id).is_none())
             .cloned();
         assert!(
             gone.is_some(),
             "no top poster evicted; shelf has {}",
-            app.posters.len()
+            app.images.len()
         );
         let gone = gone.unwrap();
 
@@ -17133,11 +17180,11 @@ mod tests {
             }],
         );
         assert!(
-            wait_for_current_posters(&mut app, &ctx, size, max_posters),
+            wait_for_current_posters(&mut app, &ctx, size, max_posters, max_bytes),
             "top posters did not reload"
         );
         assert!(
-            app.posters.get(&gone).is_some(),
+            app.images.get(ImageKind::Poster, &gone).is_some(),
             "top poster {gone} did not come back"
         );
     }
@@ -17151,19 +17198,29 @@ mod tests {
         let ctx = egui::Context::default();
 
         // Same generation failure frees the place and is not asked again.
-        app.posters.want("p1", Some("/p/p1.png"), true);
-        assert_eq!(app.posters.end_frame(true).len(), 1);
-        assert_eq!(app.posters.in_flight(), 1);
+        app.images.want(
+            ImageKind::Poster,
+            "p1",
+            &["/p/p1.png".to_string()],
+            Priority::Visible,
+        );
+        assert_eq!(app.images.end_frame(true).len(), 1);
+        assert_eq!(app.images.in_flight(), 1);
         app.tx
-            .send(WorkerMsg::PosterFailed {
+            .send(WorkerMsg::ImageFailed {
                 gen: app.generation,
-                item_id: "p1".into(),
+                key: ImageKey::new(ImageKind::Poster, "p1"),
             })
             .unwrap();
         app.process_messages(&ctx);
-        assert_eq!(app.posters.in_flight(), 0);
-        app.posters.want("p1", Some("/p/p1.png"), true);
-        assert!(app.posters.end_frame(true).is_empty());
+        assert_eq!(app.images.in_flight(), 0);
+        app.images.want(
+            ImageKind::Poster,
+            "p1",
+            &["/p/p1.png".to_string()],
+            Priority::Visible,
+        );
+        assert!(app.images.end_frame(true).is_empty());
 
         // Old generation messages store nothing and free their places.
         let mut app = make_test_app(Box::new(MockPlayer::new(
@@ -17171,10 +17228,20 @@ mod tests {
             Arc::new(Mutex::new(PlayerStatus::default())),
             Arc::new(Mutex::new(None)),
         )));
-        app.posters.want("live1", Some("/p/live1.png"), true);
-        app.posters.want("live2", Some("/p/live2.png"), true);
-        assert_eq!(app.posters.end_frame(true).len(), 2);
-        assert_eq!(app.posters.in_flight(), 2);
+        app.images.want(
+            ImageKind::Poster,
+            "live1",
+            &["/p/live1.png".to_string()],
+            Priority::Visible,
+        );
+        app.images.want(
+            ImageKind::Poster,
+            "live2",
+            &["/p/live2.png".to_string()],
+            Priority::Visible,
+        );
+        assert_eq!(app.images.end_frame(true).len(), 2);
+        assert_eq!(app.images.in_flight(), 2);
         let old_gen = app.generation.wrapping_sub(1);
         let img = ImageRgba {
             width: 1,
@@ -17182,22 +17249,22 @@ mod tests {
             pixels: vec![255, 255, 255, 255],
         };
         app.tx
-            .send(WorkerMsg::PosterLoaded {
+            .send(WorkerMsg::ImageLoaded {
                 gen: old_gen,
-                item_id: "old_load".into(),
+                key: ImageKey::new(ImageKind::Poster, "old_load"),
                 image: img,
             })
             .unwrap();
         app.tx
-            .send(WorkerMsg::PosterFailed {
+            .send(WorkerMsg::ImageFailed {
                 gen: old_gen,
-                item_id: "old_fail".into(),
+                key: ImageKey::new(ImageKind::Poster, "old_fail"),
             })
             .unwrap();
         app.process_messages(&ctx);
-        assert_eq!(app.posters.in_flight(), 0);
-        assert_eq!(app.posters.len(), 0);
-        assert!(app.posters.get("old_load").is_none());
+        assert_eq!(app.images.in_flight(), 0);
+        assert_eq!(app.images.len(), 0);
+        assert!(app.images.get(ImageKind::Poster, "old_load").is_none());
     }
 
     #[test]
@@ -17239,6 +17306,66 @@ mod tests {
             wanted.is_empty(),
             "arrival of an off-screen catalog asked posters: {wanted:?}"
         );
+    }
+
+    #[test]
+    fn fetch_first_image_tries_addresses_in_order_and_stops_at_first_success() {
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        let client = AioStreamsClient::new(server.default_config());
+        let url = |id: &str| {
+            format!(
+                "{}/Items/{}/Images/Primary?maxWidth=300&quality=78",
+                server.base_url(),
+                id
+            )
+        };
+        let bad = url(crate::mock_jellyfin::MOVIE_IMAGES_404);
+        let good = url(crate::mock_jellyfin::MOVIE_LOGO_WIDE);
+        let never = url(crate::mock_jellyfin::MOVIE_LOGO_TALL);
+
+        server.clear_requests();
+        let job = ImageJob {
+            key: ImageKey::new(ImageKind::Poster, crate::mock_jellyfin::MOVIE_LOGO_WIDE),
+            urls: vec![bad.clone(), good, never],
+        };
+        let image = fetch_first_image(&client, &job).expect("second address works");
+        assert!(image.width > 0 && image.height > 0);
+        assert!(image.width <= 600 && image.height <= 900);
+
+        let records = server.requests();
+        assert_eq!(
+            records.len(),
+            3,
+            "one failed attempt then the two hops of the good one"
+        );
+        assert_eq!(records[0].host, crate::mock_jellyfin::MockHost::Instance);
+        assert!(records[0]
+            .target
+            .contains(crate::mock_jellyfin::MOVIE_IMAGES_404));
+        assert_eq!(records[1].host, crate::mock_jellyfin::MockHost::Instance);
+        assert!(records[1]
+            .target
+            .contains(crate::mock_jellyfin::MOVIE_LOGO_WIDE));
+        assert_eq!(records[2].host, crate::mock_jellyfin::MockHost::Images);
+        assert!(records[0].received_at <= records[1].received_at);
+        assert!(
+            records
+                .iter()
+                .all(|req| !req.target.contains(crate::mock_jellyfin::MOVIE_LOGO_TALL)),
+            "third address was asked"
+        );
+
+        server.clear_requests();
+        let bad_job = ImageJob {
+            key: ImageKey::new(ImageKind::Poster, "all_bad"),
+            urls: vec![bad, url(crate::mock_jellyfin::MOVIE_NO_IMAGES)],
+        };
+        assert!(fetch_first_image(&client, &bad_job).is_none());
+        let records = server.requests();
+        assert_eq!(records.len(), 2);
+        assert!(records
+            .iter()
+            .all(|req| req.host == crate::mock_jellyfin::MockHost::Instance));
     }
 
     fn test_catalog_ref(media_type: &str, id: &str, name: &str) -> crate::types::CatalogRef {

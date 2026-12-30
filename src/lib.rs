@@ -13,6 +13,7 @@ pub mod ui;
 pub mod page_titles;
 pub mod load_queue;
 pub mod posters;
+pub mod image_fit;
 pub mod start_screen;
 pub mod watch_positions;
 pub mod server_reports;
