@@ -73,7 +73,6 @@ impl MockJellyfinServer {
             auto_play_first_stream: false,
             top10_mode: None,
             top10_catalog_ids: Vec::new(),
-            tmdb_api_key: None,
             default_volume: None,
             poster_labels_enabled: None,
         })
@@ -207,7 +206,6 @@ fn jellyfin_test_client(base_url: String) -> AioStreamsClient {
         auto_play_first_stream: false,
         top10_mode: None,
         top10_catalog_ids: Vec::new(),
-        tmdb_api_key: None,
         default_volume: None,
         poster_labels_enabled: None,
     })
@@ -275,7 +273,6 @@ impl ScriptedJellyfinServer {
             auto_play_first_stream: false,
             top10_mode: None,
             top10_catalog_ids: Vec::new(),
-            tmdb_api_key: None,
             default_volume: None,
             poster_labels_enabled: None,
         })
@@ -746,7 +743,6 @@ fn test_stremio_behavior_hints_and_description() {
         auto_play_first_stream: false,
             top10_mode: None,
             top10_catalog_ids: Vec::new(),
-            tmdb_api_key: None,
             default_volume: None,
             poster_labels_enabled: None,
     });
@@ -880,7 +876,6 @@ fn test_m2_cover_art_only_m3_ddp_boundaries_and_m4_audio_codec_channel_pairing()
         auto_play_first_stream: false,
             top10_mode: None,
             top10_catalog_ids: Vec::new(),
-            tmdb_api_key: None,
             default_volume: None,
             poster_labels_enabled: None,
     });
@@ -973,7 +968,6 @@ fn test_jellyfin_resume_position_ticks_for_movie_and_episode() {
         auto_play_first_stream: false,
         top10_mode: None,
         top10_catalog_ids: Vec::new(),
-        tmdb_api_key: None,
         default_volume: None,
         poster_labels_enabled: None,
     });
@@ -1074,7 +1068,6 @@ fn test_fetch_resume_list_keeps_all_positive_positions() {
         auto_play_first_stream: false,
         top10_mode: None,
         top10_catalog_ids: Vec::new(),
-        tmdb_api_key: None,
         default_volume: None,
         poster_labels_enabled: None,
     });
@@ -1395,7 +1388,6 @@ fn test_strict_profile_sessions_refuse_leak_and_keep_lenient_fallback() {
             auto_play_first_stream: false,
             top10_mode: None,
             top10_catalog_ids: Vec::new(),
-            tmdb_api_key: None,
             default_volume: None,
             poster_labels_enabled: None,
         })
@@ -1456,7 +1448,6 @@ fn test_playback_reports_on_stremio_address_connect_nowhere() {
         auto_play_first_stream: false,
         top10_mode: None,
         top10_catalog_ids: Vec::new(),
-        tmdb_api_key: None,
         default_volume: None,
         poster_labels_enabled: None,
     });

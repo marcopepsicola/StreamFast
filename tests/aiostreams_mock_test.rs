@@ -115,7 +115,6 @@ fn returns_401_on_invalid_credentials() {
         auto_play_first_stream: false,
             top10_mode: None,
             top10_catalog_ids: Vec::new(),
-            tmdb_api_key: None,
             default_volume: None,
             poster_labels_enabled: None,
     };
@@ -257,7 +256,6 @@ fn profiles_404_falls_back_to_user_and_manifest() {
         auto_play_first_stream: false,
             top10_mode: None,
             top10_catalog_ids: Vec::new(),
-            tmdb_api_key: None,
             default_volume: None,
             poster_labels_enabled: None,
             default_sub_lang: None,
@@ -305,7 +303,6 @@ fn serve_manifest_once(body: &'static str) -> (AioStreamsClient, thread::JoinHan
         auto_play_first_stream: false,
         top10_mode: None,
         top10_catalog_ids: Vec::new(),
-        tmdb_api_key: None,
         default_volume: None,
         poster_labels_enabled: None,
     });

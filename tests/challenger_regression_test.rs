@@ -77,7 +77,6 @@ fn probe_streams_non_http_schemes_and_401_500() {
         auto_play_first_stream: false,
             top10_mode: None,
             top10_catalog_ids: Vec::new(),
-            tmdb_api_key: None,
             default_volume: None,
             poster_labels_enabled: None,
     });

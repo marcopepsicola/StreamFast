@@ -32,6 +32,7 @@ use crate::types::{
     AioConfig, AudioCodec, CatalogItem, DynamicRange, Episode, ImageRgba, LastVersion, Manifest,
     PlaybackState, PlayerStatus, Profile, Season, StreamVersion, VideoCodec,
 };
+use crate::tmdb::TmdbKeyState;
 use crate::updater::{self, UpdateInfo};
 use crate::resume_recovery::load_resume;
 use crate::watch_positions::{
@@ -194,6 +195,10 @@ enum WorkerMsg {
         item_id: String,
         res: Result<Vec<StreamVersion>, String>,
     },
+    TmdbKeyRead {
+        read: u64,
+        state: TmdbKeyState,
+    },
     UpdateChecked(Option<UpdateInfo>),
     UpdateFinished(Result<String, String>),
     LibmpvInstalled(Result<String, String>),
@@ -239,7 +244,6 @@ pub struct StreamFastApp {
     auto_play_first_stream: bool,
     top10_mode: String,
     top10_catalog_ids: Vec<String>,
-    tmdb_api_key: String,
     default_volume: u8,
     poster_labels_enabled: bool,
     settings_tab: usize,
@@ -267,6 +271,8 @@ pub struct StreamFastApp {
     libmpv_status: Option<String>,
 
     client: Option<Arc<AioStreamsClient>>,
+    tmdb_key: TmdbKeyState,
+    tmdb_read: u64,
     mock_server: Option<DemoServer>,
     profiles: Vec<Profile>,
     profile_textures: HashMap<String, TextureHandle>,
@@ -402,7 +408,6 @@ impl StreamFastApp {
         let mut auto_play_first_stream = false;
         let mut top10_mode = "off".to_string();
         let mut top10_catalog_ids = Vec::new();
-        let mut tmdb_api_key = String::new();
         let mut default_volume = 100u8;
         let mut poster_labels_enabled = true;
 
@@ -431,9 +436,6 @@ impl StreamFastApp {
                     top10_mode = m;
                 }
                 top10_catalog_ids = saved.top10_catalog_ids;
-                if let Some(k) = saved.tmdb_api_key {
-                    tmdb_api_key = k;
-                }
                 if let Some(v) = saved.default_volume {
                     default_volume = v.min(100);
                 }
@@ -528,7 +530,6 @@ impl StreamFastApp {
             auto_play_first_stream,
             top10_mode,
             top10_catalog_ids,
-            tmdb_api_key,
             default_volume,
             poster_labels_enabled,
             settings_tab: 0,
@@ -551,6 +552,8 @@ impl StreamFastApp {
             libmpv_installing: false,
             libmpv_status: None,
             client: None,
+            tmdb_key: TmdbKeyState::NotRead,
+            tmdb_read: 0,
             mock_server,
             profiles: if auto_login_pending {
                 cache::load_profiles()
@@ -722,10 +725,6 @@ impl StreamFastApp {
             auto_play_first_stream: self.auto_play_first_stream,
             top10_mode: Some(self.top10_mode.clone()),
             top10_catalog_ids: self.top10_catalog_ids.clone(),
-            tmdb_api_key: {
-                let k = self.tmdb_api_key.trim();
-                (!k.is_empty()).then(|| k.to_string())
-            },
             default_volume: Some(self.default_volume),
             poster_labels_enabled: Some(self.poster_labels_enabled),
         }
@@ -856,6 +855,7 @@ impl StreamFastApp {
             AioStreamsClient::new(cfg).with_image_cache(self.image_cache.clone()),
         );
         self.client = Some(Arc::clone(&client));
+        self.read_tmdb_key(ctx);
         let watch = self.watch_target();
         if let Some((store, profile)) = watch.as_ref() {
             for (title, pos) in store.local_points(profile) {
@@ -913,6 +913,27 @@ impl StreamFastApp {
 
     fn is_loading(&self) -> bool {
         self.manifest_loading || self.catalog_queue.is_busy()
+    }
+
+    fn read_tmdb_key(&mut self, ctx: &egui::Context) {
+        self.tmdb_read += 1;
+        let read = self.tmdb_read;
+        self.tmdb_key = TmdbKeyState::NotRead;
+        let Some(client) = self.client.as_ref().cloned() else {
+            return;
+        };
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let state = client.fetch_tmdb_key();
+            let _ = tx.send(WorkerMsg::TmdbKeyRead { read, state });
+            ctx.request_repaint();
+        });
+    }
+
+    fn forget_tmdb_key(&mut self) {
+        self.tmdb_read += 1;
+        self.tmdb_key = TmdbKeyState::NotRead;
     }
 
     fn start_catalogs(&mut self, ctx: &egui::Context) {
@@ -1192,6 +1213,8 @@ impl StreamFastApp {
     }
 
     fn reload_for_profile(&mut self, profile: Profile, ctx: &egui::Context) {
+        let account_changed = (!profile.uuid.is_empty() && profile.uuid != self.uuid)
+            || matches!(profile.password.as_deref(), Some(pw) if pw != self.password);
         self.active_profile_id = Some(profile.id);
         if !profile.uuid.is_empty() {
             self.uuid = profile.uuid;
@@ -1207,6 +1230,9 @@ impl StreamFastApp {
                 let client = AioStreamsClient::new(self.current_config())
                     .with_image_cache(self.image_cache.clone());
                 self.client = Some(Arc::new(client));
+            }
+            if account_changed {
+                self.read_tmdb_key(ctx);
             }
             self.resume_items.clear();
             self.resume_positions.clear();
@@ -1903,6 +1929,11 @@ impl StreamFastApp {
                 } => {
                     self.finish_item_action(profile_id, item_id, action, res);
                 }
+                WorkerMsg::TmdbKeyRead { read, state } => {
+                    if read == self.tmdb_read {
+                        self.tmdb_key = state;
+                    }
+                }
                 _ => {}
             }
         }
@@ -2522,6 +2553,7 @@ impl StreamFastApp {
             }
             if logout {
                 self.generation = self.generation.wrapping_add(1);
+                self.forget_tmdb_key();
                 self.manifest_loading = false;
                 self.catalog_queue.clear();
                 self.show_profile_menu = false;
@@ -2902,6 +2934,7 @@ impl StreamFastApp {
                     .clicked()
                 {
                     self.generation = self.generation.wrapping_add(1);
+                    self.forget_tmdb_key();
                     self.manifest_loading = false;
                     self.catalog_queue.clear();
                     self.show_profile_menu = false;
@@ -7963,7 +7996,6 @@ mod tests {
             auto_play_first_stream: false,
             top10_mode: "auto".into(),
             top10_catalog_ids: Vec::new(),
-            tmdb_api_key: String::new(),
             default_volume: 100,
             poster_labels_enabled: true,
             settings_tab: 0,
@@ -7986,6 +8018,8 @@ mod tests {
             libmpv_installing: false,
             libmpv_status: None,
             client: None,
+            tmdb_key: TmdbKeyState::NotRead,
+            tmdb_read: 0,
             mock_server: None,
             profiles: Vec::new(),
             profile_textures: HashMap::new(),
@@ -13008,7 +13042,6 @@ mod tests {
             auto_play_first_stream: false,
             top10_mode: None,
             top10_catalog_ids: Vec::new(),
-            tmdb_api_key: None,
             default_volume: None,
             poster_labels_enabled: None,
         }
@@ -19840,4 +19873,5 @@ mod tests {
     mod image_queue;
     mod title_logo;
     mod wide_pictures;
+    mod tmdb_key;
 }

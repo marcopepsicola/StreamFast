@@ -43,7 +43,7 @@ fn load_config_at(path: &std::path::Path) -> Option<AioConfig> {
     Some(cfg)
 }
 
-fn save_config_at(path: &std::path::Path, cfg: &AioConfig) -> Result<(), String> {
+pub(crate) fn save_config_at(path: &std::path::Path, cfg: &AioConfig) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Errore creazione cartella config: {e}"))?;
@@ -97,7 +97,6 @@ mod tests {
             auto_play_first_stream: false,
             top10_mode: None,
             top10_catalog_ids: Vec::new(),
-            tmdb_api_key: None,
             default_volume: None,
             poster_labels_enabled: None,
         };
@@ -117,7 +116,7 @@ mod tests {
     }
 
     #[test]
-    fn test_config_keeps_poster_labels_and_tmdb_key_when_resaved() {
+    fn test_config_loads_old_tmdb_key_file_and_drops_it_on_save() {
         let base = std::env::var_os("STREAMFAST_TEST_TMPDIR")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
@@ -143,16 +142,21 @@ mod tests {
         .unwrap();
 
         let first = load_config_at(&path).expect("config should load");
-        assert_eq!(first.tmdb_api_key, Some("tmdb-test".to_string()));
+        assert_eq!(first.base_url, "https://example.com/jellyfin");
+        assert_eq!(first.uuid, "user2");
+        assert_eq!(first.password, "pw2");
+        assert_eq!(first.active_profile_id.as_deref(), Some("prof2"));
         assert_eq!(first.poster_labels_enabled, Some(false));
         assert_eq!(first.default_volume, Some(35));
 
         save_config_at(&path, &first).unwrap();
-        let saved: serde_json::Value =
-            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(saved["tmdb_api_key"], serde_json::json!("tmdb-test"));
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("tmdb_api_key"));
+        assert!(!text.contains("tmdb-test"));
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved["poster_labels_enabled"], serde_json::json!(false));
         assert_eq!(saved["default_volume"], serde_json::json!(35));
+        assert_eq!(saved["uuid"], serde_json::json!("user2"));
 
         assert_eq!(load_config_at(&path), Some(first));
         let _ = fs::remove_dir_all(&dir);

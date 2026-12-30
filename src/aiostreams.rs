@@ -13,6 +13,7 @@ use crate::types::{
     AioConfig, AudioCodec, CatalogItem, CatalogRef, DynamicRange, Episode, ImageRgba, Manifest,
     Profile, Season, StreamVersion, VideoCodec, MIXED_MEDIA_TYPE,
 };
+use crate::tmdb::{from_user_answer, TmdbKeyState};
 use crate::web_address::{resolve_location, same_origin, without_api_key};
 
 const MAX_OPEN_SEARCHES: usize = 4;
@@ -2669,38 +2670,27 @@ fn instance_origin(base_url: &str) -> String {
 }
 
 impl AioStreamsClient {
-    pub fn fetch_tmdb_credentials(&self) -> Result<(Option<String>, Option<String>), String> {
+    pub fn fetch_tmdb_key(&self) -> TmdbKeyState {
         let origin = instance_origin(&self.config.base_url);
         let url = format!("{}/api/v1/user", origin);
-        let creds = format!("{}:{}", self.config.uuid, self.config.password);
-        let auth = format!("Basic {}", base64_encode(creds.as_bytes()));
-
-        let mut resp = self
+        let auth = self.basic_auth_header();
+        let req = self
             .agent
             .get(&url)
-            .header("Authorization", &auth)
-            .call()
-            .map_err(|e| format!("GET {} failed: {}", url, e))?;
-        let body = resp
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| format!("read {} failed: {}", url, e))?;
-        let json: serde_json::Value =
-            serde_json::from_str(&body).map_err(|e| format!("parse {} failed: {}", url, e))?;
-
-        let data = json
-            .get("data")
-            .filter(|v| v.is_object())
-            .unwrap_or(&json);
-        let extract = |key: &str| -> Option<String> {
-            data.get(key)
-                .or_else(|| json.get(key))
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
+            .config()
+            .max_redirects(0)
+            .build()
+            .header("Authorization", &auth);
+        let Ok(resp) = req.call() else {
+            return TmdbKeyState::Unreadable;
         };
-
-        Ok((extract("tmdbApiKey"), extract("tmdbAccessToken")))
+        if resp.status().as_u16() != 200 {
+            return TmdbKeyState::Unreadable;
+        }
+        let Ok(body) = resp.into_body().read_to_vec() else {
+            return TmdbKeyState::Unreadable;
+        };
+        from_user_answer(&body)
     }
 }
 
