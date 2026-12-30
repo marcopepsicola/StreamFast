@@ -21,3 +21,4 @@ C0018 | Know when a libmpv seek has really arrived before trusting the position 
 C0019 | Send background reports one at a time and in order, and prove it | test,http,threads,jellyfin,playback | 2026-12-30 | 2.2/T3 | -
 C0020 | Recover a watch point after a crash when the server's list lags behind | test,resume,crash,jellyfin,profiles | 2026-12-30 | 2.2/T4 | -
 C0021 | Test the updater without replacing the running exe | test,updater,sha256,http | 2026-12-30 | 2.2/T5 | -
+C0022 | Check whether update() runs while the window is minimized | test,eframe,minimized,window,playback | 2026-12-30 | 2.2/T6 | -
