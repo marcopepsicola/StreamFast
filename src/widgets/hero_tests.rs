@@ -16,7 +16,7 @@ fn test_hero_rect_text_stack_and_no_picture() {
     let called = Cell::new(false);
     let height = 400.0;
     let (rect, out) = run_ui(&ctx, vec![], |ui| {
-        hero(ui, height, 32.0, None, |ui| {
+        hero(ui, height, 32.0, HeroPicture::None, |ui| {
             called.set(true);
             let (r1, _) = ui.allocate_exact_size(Vec2::new(120.0, 20.0), egui::Sense::hover());
             first.set(r1);
@@ -62,7 +62,7 @@ fn test_hero_picture_rect_fades_and_out_of_view() {
     );
     let height = 400.0;
     let (rect, out) = run_ui(&ctx, vec![], |ui| {
-        hero(ui, height, 32.0, Some(&tex), |_ui| {})
+        hero(ui, height, 32.0, HeroPicture::Cover(&tex), |_ui| {})
     });
     let shapes = shapes_of(&out);
     let pic = shapes
@@ -118,7 +118,7 @@ fn test_hero_picture_rect_fades_and_out_of_view() {
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(ui, |ui| {
                 ui.add_space(400.0);
-                hero_rect = hero(ui, 300.0, 32.0, None, |_ui| {
+                hero_rect = hero(ui, 300.0, 32.0, HeroPicture::None, |_ui| {
                     called.set(true);
                 });
             });
@@ -331,7 +331,7 @@ fn test_hero_picture_left_edge_and_fade_overhang() {
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 720.0));
         let (rect, out) = run_ui_at(&ctx, screen, vec![], |ui| {
             ui.add_space(20.0);
-            hero(ui, 400.0, 32.0, Some(&tex), |ui| {
+            hero(ui, 400.0, 32.0, HeroPicture::Cover(&tex), |ui| {
                 let (r, _) = ui.allocate_exact_size(
                     Vec2::new(ui.available_width(), 1.0),
                     egui::Sense::hover(),

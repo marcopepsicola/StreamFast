@@ -23,3 +23,4 @@ pub mod tmdb;
 pub mod tmdb_search;
 pub mod theme;
 pub mod widgets;
+pub(crate) mod home_view;

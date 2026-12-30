@@ -335,6 +335,16 @@ fn painted_mesh_infos(full: &egui::FullOutput, ctx: &egui::Context) -> Vec<Paint
                     colors: m.vertices.iter().map(|v| v.color).collect(),
                 });
             }
+            egui::epaint::Shape::Rect(r)
+                if r.fill_texture_id != egui::TextureId::default() =>
+            {
+                out.push(PaintedMeshInfo {
+                    name: texture_name(ctx, r.fill_texture_id),
+                    rect: r.rect,
+                    uv: r.uv,
+                    colors: vec![r.fill],
+                });
+            }
             egui::epaint::Shape::Vec(v) => {
                 for inner in v {
                     walk(inner, ctx, out);

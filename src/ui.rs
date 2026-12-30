@@ -25,14 +25,13 @@ use crate::image_fit::shrink_to_fit;
 use crate::posters::{ImageJob, ImageKey, ImageKind, ImageShelf, Priority};
 use crate::server_reports::{Report, ReportSchedule};
 use crate::start_screen::StartScreen;
+use crate::home_view::{draw_banner, BannerClick};
 use crate::theme::{self, bold_family};
 use crate::widgets::{
-    cover_uv, notice, paint_horizontal_gradient, paint_vertical_gradient, top_bar, NoticeKind,
-    TopBar, TopBarProfile, TopBarUpdate,
+    cover_uv, notice, paint_vertical_gradient, top_bar, NoticeKind, TopBar, TopBarProfile,
+    TopBarUpdate,
 };
-use crate::title_logo::{
-    show_title, TitleLogoWaits, TitleLook, BANNER_LOGO_MAX, SHEET_LOGO_MAX,
-};
+use crate::title_logo::{show_title, TitleLogoWaits, SHEET_LOGO_MAX};
 use crate::types::{
     AioConfig, AudioCodec, CatalogItem, DynamicRange, Episode, ImageRgba, LastVersion, Manifest,
     PlaybackState, PlayerStatus, Profile, Season, StreamVersion, VideoCodec,
@@ -71,7 +70,6 @@ const LANDSCAPE_W: f32 = 304.0;
 const LANDSCAPE_H: f32 = 171.0;
 // One arrow step of a catalog row: how far left/right of the clip a poster is asked in advance.
 const NEAR_CARDS_W: f32 = 680.0;
-const HERO_H: f32 = 460.0;
 const ROUND_SM: Rounding = Rounding::same(6.0);
 const ROUND_LG: Rounding = Rounding::same(12.0);
 const SCRIM_COLOR: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 128);
@@ -3582,7 +3580,9 @@ impl StreamFastApp {
             .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
             .show(ui, |ui| {
                 let content_top = ui.cursor().top();
-                ui.add_space(12.0);
+                if hero_item.is_none() {
+                    ui.add_space(12.0);
+                }
 
                 // Remote search results
                 if search_active {
@@ -3627,290 +3627,25 @@ impl StreamFastApp {
                     return;
                 }
 
-                // Large Hero Banner using real Backdrop (fallback to contain-fitted Poster so nothing is cropped!)
                 if let Some(ref hero) = hero_item {
-                    let w = (ui.available_width() - 48.0).max(520.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(24.0);
-                        let (rect, _) =
-                            ui.allocate_exact_size(Vec2::new(w, HERO_H), egui::Sense::hover());
-                        let p = ui.painter();
-                        p.rect_filled(rect, Rounding::ZERO, BG_HERO);
-
-                        let priority = if rect.intersects(ui.clip_rect()) {
-                            Some(Priority::Featured)
-                        } else if rect.intersects(near_rect(ui)) {
-                            Some(Priority::Near)
-                        } else {
-                            None
-                        };
-                        if let Some(priority) = priority {
-                            self.images.want(
-                                ImageKind::Backdrop,
-                                &hero.id,
-                                hero.backdrop.as_slice(),
-                                priority,
+                    let click = ui
+                        .scope(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::ZERO;
+                            let click = draw_banner(
+                                ui,
+                                hero,
+                                &mut self.images,
+                                &mut self.title_logos,
                             );
-                            self.images.want(
-                                ImageKind::Logo,
-                                &hero.id,
-                                hero.logo.as_slice(),
-                                priority,
-                            );
-                            if self.images.get(ImageKind::Backdrop, &hero.id).is_none() {
-                                self.images.want(
-                                    ImageKind::Poster,
-                                    &hero.id,
-                                    hero.poster.as_slice(),
-                                    priority,
-                                );
-                            }
-                            if priority != Priority::Near {
-                                self.images.note_missing(
-                                    ImageKind::Backdrop,
-                                    &hero.id,
-                                    hero.backdrop.as_slice(),
-                                );
-                                self.images.note_missing(
-                                    ImageKind::Logo,
-                                    &hero.id,
-                                    hero.logo.as_slice(),
-                                );
-                            }
-                        }
-
-                        let loaded_backdrop = if priority.is_some() {
-                            self.images.get(ImageKind::Backdrop, &hero.id)
-                        } else {
-                            None
-                        };
-                        if let Some(tex) = loaded_backdrop {
-                            let art_w = (w * 0.72).max(400.0);
-                            let art_rect = Rect::from_min_max(
-                                Pos2::new(rect.right() - art_w, rect.top()),
-                                rect.right_bottom(),
-                            );
-                            let uv = cover_uv(tex.size_vec2(), art_rect.size(), 0.5);
-                            p.image(tex.id(), art_rect, uv, Color32::WHITE);
-                            paint_horizontal_gradient(
-                                p,
-                                Rect::from_min_max(
-                                    art_rect.left_top(),
-                                    Pos2::new(art_rect.left() + art_w * 0.58, rect.bottom()),
-                                ),
-                                BG_HERO,
-                                Color32::from_rgba_unmultiplied(BG_HERO.r(), BG_HERO.g(), BG_HERO.b(), 0),
-                            );
-                            paint_vertical_gradient(
-                                p,
-                                Rect::from_min_max(
-                                    Pos2::new(art_rect.left(), rect.bottom() - 140.0),
-                                    rect.right_bottom(),
-                                ),
-                                Color32::from_rgba_unmultiplied(BG_HERO.r(), BG_HERO.g(), BG_HERO.b(), 0),
-                                BG_HERO,
-                            );
-                        } else if priority.is_some() {
-                            if let Some(tex) = self.images.get(ImageKind::Poster, &hero.id) {
-                                // Fit full poster without cropping faces until backdrop arrives
-                                let ts = tex.size_vec2();
-                                let aspect = if ts.y > 0.0 { ts.x / ts.y } else { 0.67 };
-                                let draw_h = HERO_H;
-                                let draw_w = (draw_h * aspect).min(w * 0.52);
-                                let art_rect = Rect::from_min_max(
-                                    Pos2::new(rect.right() - draw_w - 28.0, rect.top()),
-                                    Pos2::new(rect.right() - 28.0, rect.bottom()),
-                                );
-                                p.image(
-                                    tex.id(),
-                                    art_rect,
-                                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                                    Color32::WHITE,
-                                );
-                                paint_horizontal_gradient(
-                                    p,
-                                    Rect::from_min_max(
-                                        art_rect.left_top(),
-                                        Pos2::new(art_rect.left() + draw_w * 0.45, rect.bottom()),
-                                    ),
-                                    BG_HERO,
-                                    Color32::from_rgba_unmultiplied(BG_HERO.r(), BG_HERO.g(), BG_HERO.b(), 0),
-                                );
-                                paint_vertical_gradient(
-                                    p,
-                                    Rect::from_min_max(
-                                        Pos2::new(art_rect.left(), rect.bottom() - 120.0),
-                                        art_rect.right_bottom(),
-                                    ),
-                                    Color32::from_rgba_unmultiplied(BG_HERO.r(), BG_HERO.g(), BG_HERO.b(), 0),
-                                    BG_HERO,
-                                );
-                            }
-                        }
-
-                        p.rect_stroke(rect, Rounding::ZERO, Stroke::new(1.0_f32, BORDER_SUBTLE));
-
-                        let (title_look, title_logo) = if priority.is_some() {
-                            let logo_tex = self.images.get(ImageKind::Logo, &hero.id).cloned();
-                            let logo_cannot = self.images.cannot_come(
-                                ImageKind::Logo,
-                                &hero.id,
-                                hero.logo.as_slice(),
-                            );
-                            let look = self.title_logos.look(
-                                &hero.id,
-                                !logo_cannot,
-                                logo_tex.is_some(),
-                                logo_cannot,
-                                Instant::now(),
-                            );
-                            (look, logo_tex)
-                        } else {
-                            (TitleLook::Name, None)
-                        };
-
-                        let text_rect = Rect::from_min_max(
-                            rect.left_top() + Vec2::new(44.0, 96.0),
-                            Pos2::new(rect.left() + (w * 0.50).max(340.0), rect.bottom() - 36.0),
-                        );
-                        #[allow(deprecated)]
-                        ui.allocate_ui_at_rect(text_rect, |ui| {
-                            ui.vertical(|ui| {
-                                ui.set_max_width(text_rect.width());
-                                let mut title_job = egui::text::LayoutJob::default();
-                                RichText::new(&hero.name)
-                                    .size(42.0)
-                                    .strong()
-                                    .color(Color32::WHITE)
-                                    .append_to(
-                                        &mut title_job,
-                                        ui.style(),
-                                        egui::FontSelection::Default,
-                                        ui.text_valign(),
-                                    );
-                                title_job.wrap.max_width = ui.available_width();
-                                title_job.wrap.max_rows = 3;
-                                let name_galley = ui.fonts(|f| f.layout_job(title_job));
-                                show_title(
-                                    ui,
-                                    name_galley,
-                                    &title_look,
-                                    title_logo.as_ref(),
-                                    &hero.name,
-                                    BANNER_LOGO_MAX,
-                                );
-                                ui.add_space(10.0);
-                                let mut meta = Vec::new();
-                                meta.push(
-                                    if is_series(&hero.media_type) {
-                                        "Serie"
-                                    } else {
-                                        "Film"
-                                    }
-                                    .to_string(),
-                                );
-                                if let Some(ref yr) = hero.release_info {
-                                    meta.push(yr.clone());
-                                }
-                                if let Some(ref r) = hero.imdb_rating {
-                                    meta.push(format!("IMDb {r}"));
-                                }
-                                ui.label(
-                                    RichText::new(meta.join("  |  "))
-                                        .size(14.5)
-                                        .color(TEXT_MUTED),
-                                );
-                                ui.add_space(16.0);
-                                if let Some(ref desc) = hero.description {
-                                    let desc_text = truncate_text(desc, 260);
-                                    let desc_color = Color32::from_rgb(224, 228, 236);
-                                    let desc_widget = egui::WidgetText::from(
-                                        RichText::new(&desc_text).size(15.0).color(desc_color),
-                                    );
-                                    let full_galley = desc_widget.clone().into_galley(
-                                        ui,
-                                        Some(egui::TextWrapMode::Wrap),
-                                        ui.available_width(),
-                                        egui::FontSelection::Default,
-                                    );
-                                    let budget = text_rect.bottom()
-                                        - ui.cursor().top()
-                                        - 28.0
-                                        - 44.0
-                                        - ui.spacing().item_spacing.y;
-                                    let mut used = 0.0_f32;
-                                    let mut fit_rows = 0usize;
-                                    for row in &full_galley.rows {
-                                        if used + row.height() > budget {
-                                            break;
-                                        }
-                                        used += row.height();
-                                        fit_rows += 1;
-                                    }
-                                    let total_rows = full_galley.rows.len();
-                                    if fit_rows >= total_rows {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(desc_text)
-                                                    .size(15.0)
-                                                    .color(desc_color),
-                                            )
-                                            .wrap(),
-                                        );
-                                    } else if fit_rows > 0 {
-                                        let mut job = desc_widget.into_layout_job(
-                                            ui.style(),
-                                            egui::FontSelection::Default,
-                                            ui.text_valign(),
-                                        );
-                                        job.wrap.max_width = ui.available_width();
-                                        job.wrap.max_rows = fit_rows;
-                                        ui.add(egui::Label::new(job).wrap());
-                                    }
-                                }
-                                ui.add_space(28.0);
-                                ui.horizontal(|ui| {
-                                    let play_btn = egui::Button::new(
-                                        RichText::new("Riproduci")
-                                            .size(15.5)
-                                            .strong()
-                                            .color(Color32::BLACK),
-                                    )
-                                    .fill(Color32::WHITE)
-                                    .stroke(Stroke::NONE)
-                                    .rounding(Rounding::ZERO)
-                                    .min_size(Vec2::new(146.0, 44.0));
-                                    if ui
-                                        .add(play_btn)
-                                        .on_hover_cursor(CursorIcon::PointingHand)
-                                        .clicked()
-                                    {
-                                        play_item = Some(hero.clone());
-                                    }
-
-                                    ui.add_space(12.0);
-                                    let info_btn = egui::Button::new(
-                                        RichText::new("Altre info")
-                                            .size(15.5)
-                                            .strong()
-                                            .color(Color32::WHITE),
-                                    )
-                                    .fill(Color32::from_rgba_unmultiplied(64, 70, 86, 220))
-                                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(100, 108, 128)))
-                                    .rounding(Rounding::ZERO)
-                                    .min_size(Vec2::new(124.0, 44.0));
-                                    if ui
-                                        .add(info_btn)
-                                        .on_hover_cursor(CursorIcon::PointingHand)
-                                        .clicked()
-                                    {
-                                        open_detail_id = Some(hero.id.clone());
-                                    }
-                                });
-                            });
-                        });
-                    });
-                    ui.add_space(32.0);
+                            ui.add_space(theme::SECTION_GAP - 8.0);
+                            click
+                        })
+                        .inner;
+                    match click {
+                        Some(BannerClick::Play) => play_item = Some(hero.clone()),
+                        Some(BannerClick::Info) => open_detail_id = Some(hero.id.clone()),
+                        None => {}
+                    }
                 }
 
                 // Error for "Continua a guardare" (only on Home)
@@ -6636,7 +6371,7 @@ fn draw_load_error(ui: &mut egui::Ui, text: &str) {
     });
 }
 
-fn near_rect(ui: &egui::Ui) -> Rect {
+pub(crate) fn near_rect(ui: &egui::Ui) -> Rect {
     let clip = ui.clip_rect();
     clip.expand2(Vec2::new(NEAR_CARDS_W, clip.height() * 0.5))
 }
@@ -11063,6 +10798,11 @@ mod tests {
         fn walk(shape: &egui::epaint::Shape, out: &mut Vec<egui::TextureId>) {
             match shape {
                 egui::epaint::Shape::Mesh(m) => out.push(m.texture_id),
+                egui::epaint::Shape::Rect(r)
+                    if r.fill_texture_id != egui::TextureId::default() =>
+                {
+                    out.push(r.fill_texture_id)
+                }
                 egui::epaint::Shape::Vec(v) => {
                     for inner in v {
                         walk(inner, out);
@@ -20056,6 +19796,7 @@ mod tests {
 
     mod image_timing;
     mod image_queue;
+    mod home_banner;
     mod title_logo;
     mod top_bar;
     mod wide_pictures;

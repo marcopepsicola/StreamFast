@@ -18,8 +18,8 @@ use streamfast::types::ImageRgba;
 use streamfast::widgets::{
     continue_card_missing, continue_card_texture, hero, hero_facts, hero_name, hero_overview,
     loading_card, missing_image_card, poster_card_texture, primary_button, rank_number, rank_width,
-    row_edges, row_header, secondary_button, top_bar, Icon, RowEdges, RowStep, TopBar,
-    TopBarProfile, TopBarUpdate,
+    row_edges, row_header, secondary_button, top_bar, HeroPicture, Icon, RowEdges, RowStep,
+    TopBar, TopBarProfile, TopBarUpdate,
 };
 
 struct Title {
@@ -721,7 +721,7 @@ fn draw_home(
 ) {
     let hero_h = theme::hero_height(window_h);
     let hero_title = &TITLES[HERO_INDEX];
-    hero(ui, hero_h, pad, art.hero_bg.as_ref(), |ui| {
+    hero(ui, hero_h, pad, art.hero_bg.as_ref().map_or(HeroPicture::None, HeroPicture::Cover), |ui| {
         let _ = ui.allocate_ui_with_layout(
             Vec2::new(ui.available_width(), theme::BUTTON_HEIGHT),
             Layout::left_to_right(Align::Center),
@@ -928,7 +928,7 @@ fn draw_casi(
     window_w: f32,
 ) {
     let hero_h = theme::hero_height(760.0);
-    hero(ui, hero_h, pad, art.casi_banner.as_ref(), |ui| {
+    hero(ui, hero_h, pad, art.casi_banner.as_ref().map_or(HeroPicture::None, HeroPicture::Cover), |ui| {
         let _ = ui.allocate_ui_with_layout(
             Vec2::new(ui.available_width(), theme::BUTTON_HEIGHT),
             Layout::left_to_right(Align::Center),

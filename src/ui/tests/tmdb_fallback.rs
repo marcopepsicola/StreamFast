@@ -209,6 +209,14 @@ fn painted_meshes(out: &egui::FullOutput, ctx: &egui::Context) -> Vec<PaintedMes
                 name: mesh_name(ctx, m.texture_id),
                 size: mesh_size(ctx, m.texture_id),
             }),
+            egui::epaint::Shape::Rect(r)
+                if r.fill_texture_id != egui::TextureId::default() =>
+            {
+                out.push(PaintedMesh {
+                    name: mesh_name(ctx, r.fill_texture_id),
+                    size: mesh_size(ctx, r.fill_texture_id),
+                })
+            }
             egui::epaint::Shape::Vec(v) => {
                 for inner in v {
                     walk(inner, ctx, out);

@@ -6,15 +6,25 @@ use crate::theme::*;
 
 use super::paint::{paint_soft_fade_extended, paint_texture_cover, FadeSide};
 
-/// Home hero banner: background with an optional cover picture on the right and soft fades over
-/// it, plus a text column on the left. `pad` is the text column's left padding. The text closure
-/// lays its parts out bottom-up: its first added part sits at the bottom, its last above it.
-/// When the rect is not visible the closure is not called.
+/// Picture drawn on the right of the hero banner.
+#[derive(Clone, Copy)]
+pub enum HeroPicture<'a> {
+    None,
+    /// Cover-cropped picture filling the right side under soft fades.
+    Cover(&'a egui::TextureHandle),
+    /// Whole picture fitted in the right-hand box, without fades.
+    Poster(&'a egui::TextureHandle),
+}
+
+/// Home hero banner: background with an optional picture on the right (cover with soft fades,
+/// or a whole poster), plus a text column on the left. `pad` is the text column's left padding.
+/// The text closure lays its parts out bottom-up: its first added part sits at the bottom, its
+/// last above it. When the rect is not visible the closure is not called.
 pub fn hero(
     ui: &mut egui::Ui,
     height: f32,
     pad: f32,
-    picture: Option<&egui::TextureHandle>,
+    picture: HeroPicture<'_>,
     add_text: impl FnOnce(&mut egui::Ui),
 ) -> Rect {
     let width = ui.available_width().max(0.0);
@@ -33,39 +43,66 @@ pub fn hero(
         Pos2::new(text_x + text_w, (rect.bottom() - 16.0).max(rect.top())),
     );
 
-    if let Some(tex) = picture {
-        let pic_left = (text_rect.right() - 110.0).round().max(rect.left());
-        let pic_rect = Rect::from_min_max(
-            Pos2::new(pic_left, rect.top()),
-            rect.right_bottom(),
-        );
-        let pw = pic_rect.width();
-        paint_texture_cover(&painter, pic_rect, tex, 0.0, 0.2);
-        // The fades reach 1 px past the picture on their opaque side and both ends, clipped
-        // to the hero expanded by 1 px, so the picture's soft edge shows no hairline.
-        let clipped = painter.with_clip_rect(rect.expand(1.0));
-        // Left fade: opaque BG at the picture's left edge, clear at 0.42 * pw.
-        let left_fade = Rect::from_min_max(
-            pic_rect.min,
-            Pos2::new(pic_rect.left() + 0.42 * pw, pic_rect.bottom()),
-        );
-        paint_soft_fade_extended(&clipped, left_fade, FadeSide::Left, BG, 1.0, 1.0);
-        // Bottom fade: clear at half the hero height, opaque BG at the bottom.
-        let mid_y = pic_rect.top() + rect.height() * 0.5;
-        let bottom_fade = Rect::from_min_max(
-            Pos2::new(pic_rect.left(), mid_y),
-            pic_rect.right_bottom(),
-        );
-        paint_soft_fade_extended(&clipped, bottom_fade, FadeSide::Bottom, BG, 1.0, 1.0);
-        // Top fade: opaque BG at the top, clear 40 px below.
-        let top_fade = Rect::from_min_max(
-            pic_rect.min,
-            Pos2::new(
-                pic_rect.right(),
-                pic_rect.top() + pic_rect.height().min(40.0),
-            ),
-        );
-        paint_soft_fade_extended(&clipped, top_fade, FadeSide::Top, BG, 1.0, 1.0);
+    match picture {
+        HeroPicture::None => {}
+        HeroPicture::Cover(tex) => {
+            let pic_left = (text_rect.right() - 110.0).round().max(rect.left());
+            let pic_rect = Rect::from_min_max(
+                Pos2::new(pic_left, rect.top()),
+                rect.right_bottom(),
+            );
+            let pw = pic_rect.width();
+            paint_texture_cover(&painter, pic_rect, tex, 0.0, 0.2);
+            // The fades reach 1 px past the picture on their opaque side and both ends, clipped
+            // to the hero expanded by 1 px, so the picture's soft edge shows no hairline.
+            let clipped = painter.with_clip_rect(rect.expand(1.0));
+            // Left fade: opaque BG at the picture's left edge, clear at 0.42 * pw.
+            let left_fade = Rect::from_min_max(
+                pic_rect.min,
+                Pos2::new(pic_rect.left() + 0.42 * pw, pic_rect.bottom()),
+            );
+            paint_soft_fade_extended(&clipped, left_fade, FadeSide::Left, BG, 1.0, 1.0);
+            // Bottom fade: clear at half the hero height, opaque BG at the bottom.
+            let mid_y = pic_rect.top() + rect.height() * 0.5;
+            let bottom_fade = Rect::from_min_max(
+                Pos2::new(pic_rect.left(), mid_y),
+                pic_rect.right_bottom(),
+            );
+            paint_soft_fade_extended(&clipped, bottom_fade, FadeSide::Bottom, BG, 1.0, 1.0);
+            // Top fade: opaque BG at the top, clear 40 px below.
+            let top_fade = Rect::from_min_max(
+                pic_rect.min,
+                Pos2::new(
+                    pic_rect.right(),
+                    pic_rect.top() + pic_rect.height().min(40.0),
+                ),
+            );
+            paint_soft_fade_extended(&clipped, top_fade, FadeSide::Top, BG, 1.0, 1.0);
+        }
+        HeroPicture::Poster(tex) => {
+            let box_rect = Rect::from_min_max(
+                Pos2::new(text_rect.right() + 24.0, rect.top() + 16.0),
+                Pos2::new(rect.right() - pad, rect.bottom() - 16.0),
+            );
+            let tex_size = tex.size_vec2();
+            if tex_size.x > 0.0
+                && tex_size.y > 0.0
+                && box_rect.width() > 0.0
+                && box_rect.height() > 0.0
+            {
+                let scale =
+                    (box_rect.width() / tex_size.x).min(box_rect.height() / tex_size.y);
+                let size = tex_size * scale;
+                let fitted = Rect::from_min_size(
+                    Pos2::new(
+                        box_rect.right() - size.x,
+                        box_rect.center().y - size.y * 0.5,
+                    ),
+                    size,
+                );
+                paint_texture_cover(&painter, fitted, tex, RADIUS_CARD, 0.5);
+            }
+        }
     }
 
     let mut text_ui = ui.new_child(

@@ -28,7 +28,7 @@ pub use cards::{
     poster_card, poster_card_texture, rank_number, rank_width,
 };
 pub use field::search_field;
-pub use hero::{hero, hero_facts, hero_name, hero_overview};
+pub use hero::{hero, hero_facts, hero_name, hero_overview, HeroPicture};
 pub use icons::{draw_icon, Icon};
 pub use notice::{notice, NoticeKind, NoticeResponse};
 pub use paint::{cover_uv, paint_horizontal_gradient, paint_texture_cover, paint_vertical_gradient};

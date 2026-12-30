@@ -147,6 +147,15 @@ fn paint_meshes(out: &egui::FullOutput, ctx: &egui::Context) -> Vec<PaintedMesh>
                     uv,
                 });
             }
+            egui::epaint::Shape::Rect(r)
+                if r.fill_texture_id != egui::TextureId::default() =>
+            {
+                out.push(PaintedMesh {
+                    name: texture_name(ctx, r.fill_texture_id),
+                    rect: r.rect,
+                    uv: r.uv,
+                });
+            }
             egui::epaint::Shape::Vec(v) => {
                 for inner in v {
                     walk(inner, ctx, out);
@@ -203,11 +212,16 @@ fn rect_inside(inner: Rect, outer: Rect) -> bool {
         && inner.max.y <= outer.max.y + 0.5
 }
 
-fn banner_rect(out: &egui::FullOutput) -> Rect {
+fn banner_rect(out: &egui::FullOutput, size: Vec2) -> Rect {
+    let hero_h = crate::theme::hero_height(size.y);
     let (rects, _) = collect_output(out);
     rects
         .iter()
-        .filter(|r| r.fill == BG_HERO && (r.rect.height() - HERO_H).abs() < 1.0)
+        .filter(|r| {
+            r.fill == crate::theme::BG
+                && (r.rect.height() - hero_h).abs() < 1.0
+                && (r.rect.width() - size.x).abs() < 1.0
+        })
         .map(|r| r.rect)
         .max_by(|a, b| a.width().partial_cmp(&b.width()).unwrap())
         .expect("banner background rect painted")
@@ -218,7 +232,7 @@ fn sheet_header_rect(out: &egui::FullOutput) -> Option<Rect> {
     rects
         .iter()
         .filter(|r| {
-            r.fill == BG_HERO && r.rect.height() > 100.0 && r.rect.height() < HERO_H - 1.0
+            r.fill == BG_HERO && r.rect.height() > 100.0 && r.rect.height() < 459.0
         })
         .map(|r| r.rect)
         .max_by(|a, b| a.width().partial_cmp(&b.width()).unwrap())
@@ -255,6 +269,16 @@ fn find_text_where(
     paint_texts(out)
         .into_iter()
         .find(|t| (t.size - size).abs() < 0.6 && rect_inside(t.rect, area) && pred(&t.text))
+}
+
+fn find_banner_name(
+    out: &egui::FullOutput,
+    name: &str,
+    area: Rect,
+) -> Option<PaintedText> {
+    find_text_inside(out, name, crate::theme::FONT_HERO_TITLE, area).or_else(|| {
+        find_text_inside(out, name, crate::theme::FONT_HERO_TITLE_LONG, area)
+    })
 }
 
 fn run_until(
@@ -342,14 +366,14 @@ fn test_logo_banner_and_sheet_keep_ratio_size_and_uv() {
         app.title_logos.clear();
         let target = format!("logo_{id}");
         let out = run_until(&mut app, &ctx, size, Duration::from_secs(20), |out| {
-            find_mesh_inside(out, &ctx, &target, banner_rect(out)).is_some()
+            find_mesh_inside(out, &ctx, &target, banner_rect(out, size)).is_some()
         });
-        let banner = banner_rect(&out);
+        let banner = banner_rect(&out, size);
         let mesh = find_mesh_inside(&out, &ctx, &target, banner)
             .expect("banner logo painted");
         check_logo(&mesh, vw, vh, BANNER_LOGO_MAX, banner, ctx.pixels_per_point());
         assert!(
-            find_text_inside(&out, &name, 42.0, banner).is_none(),
+            find_banner_name(&out, &name, banner).is_none(),
             "written banner name painted while the logo is shown: {name:?}"
         );
 
@@ -390,10 +414,10 @@ fn test_unusable_logo_shows_written_name_in_banner_and_sheet() {
         set_home_item(&mut app, item);
         app.title_logos.clear();
         let out = run_until(&mut app, &ctx, size, Duration::from_secs(20), |out| {
-            find_text_inside(out, &name, 42.0, banner_rect(out)).is_some()
+            find_banner_name(out, &name, banner_rect(out, size)).is_some()
         });
         assert!(
-            find_text_inside(&out, &name, 42.0, banner_rect(&out)).is_some(),
+            find_banner_name(&out, &name, banner_rect(&out, size)).is_some(),
             "banner name not painted for {id}"
         );
         assert!(
@@ -450,15 +474,15 @@ struct LayoutRects {
     play: Rect,
 }
 
-fn capture_layout(out: &egui::FullOutput, name: &str, desc: &str) -> LayoutRects {
-    let banner = banner_rect(out);
-    let meta = find_text_inside(out, "Film  |  2024", 14.5, banner)
+fn capture_layout(out: &egui::FullOutput, size: Vec2, name: &str, desc: &str) -> LayoutRects {
+    let banner = banner_rect(out, size);
+    let meta = find_text_inside(out, "Film   2024", 13.0, banner)
         .unwrap_or_else(|| panic!("meta line not painted for {name}"))
         .rect;
     let description = find_text_inside(out, desc, 15.0, banner)
         .unwrap_or_else(|| panic!("description not painted for {name}"))
         .rect;
-    let play = find_text_inside(out, "Riproduci", 15.5, banner)
+    let play = find_text_inside(out, "Riproduci", 15.0, banner)
         .unwrap_or_else(|| panic!("Riproduci not painted for {name}"))
         .rect;
     LayoutRects {
@@ -509,19 +533,19 @@ fn test_title_states_do_not_move_meta_description_or_button() {
 
     // Waiting for the logo.
     let out = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
-    let banner = banner_rect(&out);
-    assert!(find_text_inside(&out, name, 42.0, banner).is_none());
+    let banner = banner_rect(&out, size);
+    assert!(find_banner_name(&out, name, banner).is_none());
     assert!(find_mesh_inside(&out, &ctx, &target, banner).is_none());
-    let waiting = capture_layout(&out, name, desc);
+    let waiting = capture_layout(&out, size, name, desc);
 
     // More than a second later, without waiting: move the wait entry back.
     app.title_logos
         .set_waiting_since(id, Instant::now() - Duration::from_secs(2));
     let out = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
-    let banner = banner_rect(&out);
-    assert!(find_text_inside(&out, name, 42.0, banner).is_some());
+    let banner = banner_rect(&out, size);
+    assert!(find_banner_name(&out, name, banner).is_some());
     assert!(find_mesh_inside(&out, &ctx, &target, banner).is_none());
-    let named = capture_layout(&out, name, desc);
+    let named = capture_layout(&out, size, name, desc);
 
     // Logo arrived: inject a texture with the key and name the shelf expects.
     let tex = ctx.load_texture(
@@ -532,19 +556,19 @@ fn test_title_states_do_not_move_meta_description_or_button() {
     app.images
         .arrived(ImageKey::new(ImageKind::Logo, id), tex);
     let out = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
-    let banner = banner_rect(&out);
+    let banner = banner_rect(&out, size);
     assert!(find_mesh_inside(&out, &ctx, &target, banner).is_some());
-    assert!(find_text_inside(&out, name, 42.0, banner).is_none());
-    let logo = capture_layout(&out, name, desc);
+    assert!(find_banner_name(&out, name, banner).is_none());
+    let logo = capture_layout(&out, size, name, desc);
 
     // The same title without any logo address.
     app.images.clear();
     app.catalog_rows.get_mut("c0").unwrap()[0].logo = None;
     let out = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
-    let banner = banner_rect(&out);
-    assert!(find_text_inside(&out, name, 42.0, banner).is_some());
+    let banner = banner_rect(&out, size);
+    assert!(find_banner_name(&out, name, banner).is_some());
     assert!(find_mesh_inside(&out, &ctx, &target, banner).is_none());
-    let no_logo = capture_layout(&out, name, desc);
+    let no_logo = capture_layout(&out, size, name, desc);
 
     assert_same_layout(&waiting, &named);
     assert_same_layout(&waiting, &logo);
@@ -579,8 +603,8 @@ fn test_slow_logo_waits_then_name_then_logo() {
         let frame_start = Instant::now();
         let out = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
         let elapsed = frame_start.duration_since(start);
-        let banner = banner_rect(&out);
-        let painted_name = find_text_inside(&out, name, 42.0, banner);
+        let banner = banner_rect(&out, size);
+        let painted_name = find_banner_name(&out, name, banner);
         let painted_logo = find_mesh_inside(&out, &ctx, &target, banner);
         assert!(
             !(painted_name.is_some() && painted_logo.is_some()),
@@ -665,9 +689,9 @@ fn test_small_windows_keep_banner_and_sheet_contents_inside() {
         set_home_item(&mut app, item);
 
         let out = run_until(&mut app, &ctx, size, Duration::from_secs(20), |out| {
-            find_mesh_inside(out, &ctx, &target, banner_rect(out)).is_some()
+            find_mesh_inside(out, &ctx, &target, banner_rect(out, size)).is_some()
         });
-        let banner = banner_rect(&out);
+        let banner = banner_rect(&out, size);
         let logo = find_mesh_inside(&out, &ctx, &target, banner)
             .expect("banner logo painted");
         assert!(
@@ -675,13 +699,13 @@ fn test_small_windows_keep_banner_and_sheet_contents_inside() {
             "logo outside banner at {size:?}: {:?}",
             logo.rect
         );
-        let meta = find_text_inside(&out, "Film  |  2024", 14.5, banner)
+        let meta = find_text_inside(&out, "Film   2024", 13.0, banner)
             .unwrap_or_else(|| panic!("meta outside banner at {size:?}"));
         let description = find_text_where(&out, 15.0, banner, |t| {
             t.starts_with("Una descrizione")
         })
         .unwrap_or_else(|| panic!("description outside banner at {size:?}"));
-        let play = find_text_inside(&out, "Riproduci", 15.5, banner)
+        let play = find_text_inside(&out, "Riproduci", 15.0, banner)
             .unwrap_or_else(|| panic!("Riproduci outside banner at {size:?}"));
         assert!(
             description.rows >= 1 && description.elided,
@@ -700,19 +724,19 @@ fn test_small_windows_keep_banner_and_sheet_contents_inside() {
         app.images.clear();
         app.catalog_rows.get_mut("c0").unwrap()[0].logo = None;
         let out = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
-        let banner = banner_rect(&out);
-        let title = find_text_inside(&out, &name, 42.0, banner)
+        let banner = banner_rect(&out, size);
+        let title = find_banner_name(&out, &name, banner)
             .unwrap_or_else(|| panic!("name outside banner at {size:?}"));
-        assert_eq!(title.rows, 3, "name is not three rows at {size:?}");
+        assert_eq!(title.rows, 2, "name is not two rows at {size:?}");
         assert!(title.elided, "long name was not elided at {size:?}");
         assert!(find_mesh_inside(&out, &ctx, &target, banner).is_none());
-        let meta = find_text_inside(&out, "Film  |  2024", 14.5, banner)
+        let meta = find_text_inside(&out, "Film   2024", 13.0, banner)
             .unwrap_or_else(|| panic!("meta outside banner without logo at {size:?}"));
         let description = find_text_where(&out, 15.0, banner, |t| {
             t.starts_with("Una descrizione")
         })
         .unwrap_or_else(|| panic!("description outside banner without logo at {size:?}"));
-        let play = find_text_inside(&out, "Riproduci", 15.5, banner)
+        let play = find_text_inside(&out, "Riproduci", 15.0, banner)
             .unwrap_or_else(|| panic!("Riproduci outside banner without logo at {size:?}"));
         assert!(
             description.rows >= 1 && description.elided,
@@ -795,7 +819,7 @@ fn test_short_banner_description_is_painted_whole() {
     set_home_item(&mut app, item);
     app.title_logos.clear();
     let out = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
-    let banner = banner_rect(&out);
+    let banner = banner_rect(&out, size);
     let painted = find_text_inside(&out, desc, 15.0, banner)
         .unwrap_or_else(|| panic!("short description not painted whole"));
     assert_eq!(painted.text, desc);

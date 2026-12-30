@@ -98,6 +98,15 @@ fn paint_meshes(out: &egui::FullOutput, ctx: &egui::Context) -> Vec<PaintedMesh>
                 name: texture_name(ctx, m.texture_id),
                 rect: m.calc_bounds(),
             }),
+            egui::epaint::Shape::Rect(r)
+                if r.fill_texture_id != egui::TextureId::default() =>
+            {
+                out.push(PaintedMesh {
+                    id: r.fill_texture_id,
+                    name: texture_name(ctx, r.fill_texture_id),
+                    rect: r.rect,
+                })
+            }
             egui::epaint::Shape::Vec(v) => {
                 for inner in v {
                     walk(inner, ctx, out);
@@ -132,7 +141,7 @@ fn sheet_header_rect(out: &egui::FullOutput) -> Option<Rect> {
     rects
         .iter()
         .filter(|r| {
-            r.fill == BG_HERO && r.rect.height() > 100.0 && r.rect.height() < HERO_H - 1.0
+            r.fill == BG_HERO && r.rect.height() > 100.0 && r.rect.height() < 459.0
         })
         .map(|r| r.rect)
         .max_by(|a, b| a.width().partial_cmp(&b.width()).unwrap())
