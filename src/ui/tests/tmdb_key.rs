@@ -1092,7 +1092,7 @@ fn test_neutral_notice_border_and_failed_notice_priority() {
     let ctx = egui::Context::default();
     let size = Vec2::new(1000.0, 700.0);
     let mut app = make_home_app(vec![], vec![]);
-    let red = Color32::from_rgb(255, 120, 120);
+    let error = crate::theme::ERROR;
     let now = Instant::now();
     app.info_notice = Some((
         crate::tmdb::MISSING_NOTICE.to_string(),
@@ -1100,7 +1100,7 @@ fn test_neutral_notice_border_and_failed_notice_priority() {
     ));
     app.notice = Some(("Errore di prova".to_string(), now + Duration::from_secs(10)));
 
-    // With a failed-action notice up, only that one is drawn, red as before.
+    // With a failed-action notice up, only that one is drawn, with the error border.
     let out = run_frame(&ctx, size, vec![], |ctx| app.render_notice(ctx));
     let texts = painted_texts(&out);
     assert!(texts.iter().any(|t| t == "Errore di prova"));
@@ -1109,12 +1109,12 @@ fn test_neutral_notice_border_and_failed_notice_priority() {
         .any(|t| t == crate::tmdb::MISSING_NOTICE));
     let strokes = painted_rect_strokes(&out);
     assert!(
-        strokes.iter().any(|(_, c)| *c == red),
-        "failed-action notice border is not red: {strokes:?}"
+        strokes.iter().any(|(_, c)| *c == error),
+        "failed-action notice border is not ERROR: {strokes:?}"
     );
     assert!(!strokes.iter().any(|(_, c)| *c == TEXT_MUTED));
 
-    // After it ends, the neutral one comes with a border that is not red.
+    // After it ends, the neutral one comes with no border.
     app.notice.as_mut().unwrap().1 = Instant::now();
     let out = run_frame(&ctx, size, vec![], |ctx| app.render_notice(ctx));
     let texts = painted_texts(&out);
@@ -1123,10 +1123,10 @@ fn test_neutral_notice_border_and_failed_notice_priority() {
         .any(|t| t == crate::tmdb::MISSING_NOTICE));
     assert!(!texts.iter().any(|t| t == "Errore di prova"));
     let strokes = painted_rect_strokes(&out);
-    assert!(!strokes.is_empty(), "neutral notice has no border");
-    let border = strokes[0].1;
-    assert_eq!(border, TEXT_MUTED, "neutral notice border colour");
-    assert_ne!(border, red, "neutral notice border is red");
+    assert!(
+        strokes.is_empty(),
+        "neutral notice must have no border: {strokes:?}"
+    );
 }
 
 #[test]

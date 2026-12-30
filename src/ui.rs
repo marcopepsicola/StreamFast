@@ -25,8 +25,11 @@ use crate::image_fit::shrink_to_fit;
 use crate::posters::{ImageJob, ImageKey, ImageKind, ImageShelf, Priority};
 use crate::server_reports::{Report, ReportSchedule};
 use crate::start_screen::StartScreen;
-use crate::theme::bold_family;
-use crate::widgets::{cover_uv, paint_horizontal_gradient, paint_vertical_gradient};
+use crate::theme::{self, bold_family};
+use crate::widgets::{
+    cover_uv, notice, paint_horizontal_gradient, paint_vertical_gradient, top_bar, NoticeKind,
+    TopBar, TopBarProfile, TopBarUpdate,
+};
 use crate::title_logo::{
     show_title, TitleLogoWaits, TitleLook, BANNER_LOGO_MAX, SHEET_LOGO_MAX,
 };
@@ -48,14 +51,13 @@ use crate::watch_positions::{
     is_finished, UseGuard, WatchStep, WatchStore, WatchTracker, SAVE_INTERVAL,
 };
 
-pub(crate) const BG_DARK: Color32 = Color32::from_rgb(10, 12, 16);
 const BG_HERO: Color32 = Color32::from_rgb(16, 18, 25);
 const BG_SURFACE: Color32 = Color32::from_rgb(16, 19, 26);
 const BG_CARD: Color32 = Color32::from_rgb(28, 33, 44);
 const BG_CARD_HOVER: Color32 = Color32::from_rgb(40, 47, 62);
 const BORDER_SUBTLE: Color32 = Color32::from_rgb(56, 65, 82);
 const ACCENT_RED: Color32 = Color32::from_rgb(229, 9, 20);
-pub(crate) const TEXT_PRIMARY: Color32 = Color32::from_rgb(244, 245, 248);
+const TEXT_PRIMARY: Color32 = Color32::from_rgb(244, 245, 248);
 const TEXT_MUTED: Color32 = Color32::from_rgb(156, 163, 176);
 const PLACEHOLDER_COLOR: Color32 = Color32::from_rgb(102, 110, 124);
 
@@ -71,6 +73,7 @@ const LANDSCAPE_H: f32 = 171.0;
 const NEAR_CARDS_W: f32 = 680.0;
 const HERO_H: f32 = 460.0;
 const ROUND_SM: Rounding = Rounding::same(6.0);
+#[allow(dead_code)] // used by pages of a later phase
 const ROUND_MD: Rounding = Rounding::same(10.0);
 const ROUND_LG: Rounding = Rounding::same(12.0);
 const SCRIM_COLOR: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 128);
@@ -681,44 +684,8 @@ impl StreamFastApp {
         if self.style_applied {
             return;
         }
-
-        crate::theme::load_fonts(ctx);
-
-        let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = BG_DARK;
-        visuals.window_fill = BG_SURFACE;
-        visuals.extreme_bg_color = Color32::from_rgb(12, 14, 20);
-        visuals.faint_bg_color = BG_CARD;
-        visuals.window_rounding = ROUND_MD;
-        visuals.menu_rounding = ROUND_SM;
-        visuals.window_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
-        visuals.window_shadow = egui::epaint::Shadow::NONE;
-        visuals.popup_shadow = egui::epaint::Shadow::NONE;
-
-        visuals.widgets.noninteractive.rounding = ROUND_SM;
-        visuals.widgets.noninteractive.bg_fill = BG_SURFACE;
-        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-
-        visuals.widgets.inactive.rounding = ROUND_SM;
-        visuals.widgets.inactive.bg_fill = Color32::from_rgb(28, 32, 42);
-        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
-        visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-
-        visuals.widgets.hovered.rounding = ROUND_SM;
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(44, 50, 64);
-        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(130, 140, 160));
-        visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-
-        visuals.widgets.active.rounding = ROUND_SM;
-        visuals.widgets.active.bg_fill = Color32::from_rgb(58, 66, 84);
-        visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-        visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-
-        visuals.widgets.open.rounding = ROUND_SM;
-        visuals.selection.bg_fill = ACCENT_RED;
-        visuals.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
-
-        ctx.set_visuals(visuals);
+        theme::load_fonts(ctx);
+        theme::apply_theme(ctx);
         self.style_applied = true;
     }
 
@@ -2436,241 +2403,168 @@ impl StreamFastApp {
         let mut run_update: Option<UpdateInfo> = None;
         let mut submit_search = false;
 
-        egui::TopBottomPanel::top("navbar")
-            .exact_height(60.0)
-            .frame(
-                egui::Frame::none()
-                    .fill(Color32::from_rgba_unmultiplied(10, 12, 16, 248))
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(24, 28, 36)))
-                    .inner_margin(Margin::symmetric(24.0, 8.0)),
-            )
+        let show_nav = self.manifest.is_some() && self.view != View::Profiles;
+        let nav: &[&str] = if show_nav {
+            &["Home", "Film", "Serie"]
+        } else {
+            &[]
+        };
+        let active = if self.view == View::Browse && self.search_submitted.is_empty() {
+            match self.nav {
+                NavFilter::Home => Some(0),
+                NavFilter::Movies => Some(1),
+                NavFilter::Series => Some(2),
+            }
+        } else {
+            None
+        };
+        let active_profile = self
+            .profiles
+            .iter()
+            .find(|p| self.active_profile_id.as_deref() == Some(p.id.as_str()))
+            .cloned();
+        let profile = match active_profile.as_ref() {
+            Some(p) => match self.profile_textures.get(&p.id) {
+                Some(tex) => TopBarProfile::Picture(tex, &p.name),
+                None => TopBarProfile::Name(&p.name),
+            },
+            None if self.view != View::Login => TopBarProfile::Connect,
+            None => TopBarProfile::None,
+        };
+        let update = match (&self.available_update, self.update_in_progress) {
+            (None, _) => TopBarUpdate::None,
+            (Some(_), true) => TopBarUpdate::Running,
+            (Some(upd), false) => TopBarUpdate::Ready(upd.version.as_str()),
+        };
+        let settings = self.view != View::Login;
+        let loading = self.is_loading() || self.search_loading;
+        let search = if show_nav {
+            Some(&mut self.search_query)
+        } else {
+            None
+        };
+
+        let resp = egui::TopBottomPanel::top("navbar")
+            .exact_height(theme::TOP_BAR_HEIGHT)
+            .show_separator_line(false)
+            .frame(egui::Frame::none().fill(theme::BG))
             .show(ctx, |ui| {
-                ui.horizontal_centered(|ui| {
-                    let logo_resp = ui
-                        .add(
-                            egui::Label::new(
-                                RichText::new("STREAMFAST")
-                                    .size(22.0)
-                                    .strong()
-                                    .color(ACCENT_RED),
-                            )
-                            .sense(egui::Sense::click()),
-                        )
-                        .on_hover_cursor(CursorIcon::PointingHand);
-                    if logo_resp.clicked() && self.manifest.is_some() {
-                        self.search_query.clear();
-                        self.search_submitted.clear();
-                        self.show_detail_modal = false;
-                        self.show_versions_modal = false;
+                top_bar(
+                    ui,
+                    TopBar {
+                        nav,
+                        active,
+                        search,
+                        update,
+                        settings,
+                        profile,
+                        loading,
+                    },
+                )
+            })
+            .inner;
+
+        if resp.brand && self.manifest.is_some() {
+            self.search_query.clear();
+            self.search_submitted.clear();
+            self.show_detail_modal = false;
+            self.show_versions_modal = false;
+            self.view = View::Browse;
+            self.nav = NavFilter::Home;
+        }
+
+        if let Some(idx) = resp.nav {
+            let filter = match idx {
+                0 => Some(NavFilter::Home),
+                1 => Some(NavFilter::Movies),
+                2 => Some(NavFilter::Series),
+                _ => None,
+            };
+            if let Some(filter) = filter {
+                self.nav = filter;
+                self.search_query.clear();
+                self.search_submitted.clear();
+                self.search_results.clear();
+                self.show_detail_modal = false;
+                self.view = View::Browse;
+            }
+        }
+
+        if let Some(search_resp) = resp.search {
+            if search_resp.changed() {
+                self.search_last_change = Some(Instant::now());
+                let q = self.search_query.trim().to_ascii_lowercase();
+                if q.is_empty() {
+                    self.search_submitted.clear();
+                    self.search_results.clear();
+                    self.search_error = None;
+                    self.search_loading = false;
+                } else {
+                    // Instant 0ms local results while remote AIOStreams search loads
+                    self.search_submitted = self.search_query.trim().to_string();
+                    self.search_results = self
+                        .items_by_id
+                        .values()
+                        .filter(|it| it.name.to_ascii_lowercase().contains(&q))
+                        .cloned()
+                        .collect();
+                    self.show_detail_modal = false;
+                    self.show_versions_modal = false;
+                    if self.view != View::Browse {
                         self.view = View::Browse;
-                        self.nav = NavFilter::Home;
                     }
+                }
+            }
+            if search_resp.lost_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+                submit_search = true;
+            }
+        }
 
-                    ui.add_space(28.0);
-                    if self.manifest.is_some() && self.view != View::Profiles {
-                        for (label, filter) in [
-                            ("Home", NavFilter::Home),
-                            ("Film", NavFilter::Movies),
-                            ("Serie", NavFilter::Series),
-                        ] {
-                            let active = self.nav == filter
-                                && self.view == View::Browse
-                                && self.search_submitted.is_empty();
-                            let resp = ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(label)
-                                            .size(15.5)
-                                            .color(if active { Color32::WHITE } else { TEXT_MUTED })
-                                            .strong(),
-                                    )
-                                    .min_size(Vec2::new(0.0, 34.0))
-                                    .fill(if active {
-                                        Color32::from_rgb(36, 40, 50)
-                                    } else {
-                                        Color32::TRANSPARENT
-                                    })
-                                    .stroke(if active {
-                                        Stroke::new(1.0_f32, Color32::from_rgb(66, 74, 92))
-                                    } else {
-                                        Stroke::NONE
-                                    })
-                                    .rounding(ROUND_SM),
-                                )
-                                .on_hover_cursor(CursorIcon::PointingHand);
-                            if resp.clicked() {
-                                self.nav = filter;
-                                self.search_query.clear();
-                                self.search_submitted.clear();
-                                self.search_results.clear();
-                                self.show_detail_modal = false;
-                                self.view = View::Browse;
-                            }
-                            ui.add_space(4.0);
-                        }
-                    }
+        if resp.profile.as_ref().is_some_and(|r| r.clicked()) {
+            if active_profile.is_some() {
+                self.show_profile_menu = !self.show_profile_menu;
+            } else {
+                self.view = View::Login;
+            }
+        }
 
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let active_profile = self
-                            .profiles
-                            .iter()
-                            .find(|p| self.active_profile_id.as_deref() == Some(p.id.as_str()))
-                            .cloned();
+        if resp.settings {
+            self.show_detail_modal = false;
+            self.show_versions_modal = false;
+            self.show_settings_modal = true;
+        }
 
-                        if let Some(ref p) = active_profile {
-                            if let Some(tex) = self.profile_textures.get(&p.id) {
-                                let (rect, resp) = ui.allocate_exact_size(
-                                    Vec2::splat(34.0),
-                                    egui::Sense::click(),
-                                );
-                                let uv = cover_uv(tex.size_vec2(), rect.size(), 0.5);
-                                ui.painter().image(tex.id(), rect, uv, Color32::WHITE);
-                                if resp.hovered() {
-                                    ui.painter().rect_stroke(
-                                        rect,
-                                        ROUND_SM,
-                                        Stroke::new(2.0_f32, Color32::WHITE),
-                                    );
-                                }
-                                if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                    self.show_profile_menu = !self.show_profile_menu;
-                                }
-                            } else if ui
-                                .button(&p.name)
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                self.show_profile_menu = !self.show_profile_menu;
-                            }
-                        } else if self.view != View::Login
-                            && ui
-                                .button("Connetti")
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .clicked()
-                        {
-                            self.view = View::Login;
-                        }
-
-                        if self.view != View::Login {
-                            ui.add_space(10.0);
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new("Impostazioni")
-                                            .size(13.0)
-                                            .color(TEXT_MUTED),
-                                    )
-                                    .fill(Color32::TRANSPARENT)
-                                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                                    .rounding(ROUND_SM),
-                                )
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                self.show_detail_modal = false;
-                                self.show_versions_modal = false;
-                                self.show_settings_modal = true;
-                            }
-                        }
-
-                        if let Some(ref upd) = self.available_update {
-                            ui.add_space(10.0);
-                            if self.update_in_progress {
-                                ui.label(
-                                    RichText::new("Aggiornamento...")
-                                        .size(12.5)
-                                        .color(TEXT_MUTED),
-                                );
-                                ui.spinner();
-                            } else {
-                                let btn = egui::Button::new(
-                                    RichText::new(format!("Aggiorna v{}", upd.version))
-                                        .size(12.5)
-                                        .strong()
-                                        .color(Color32::WHITE),
-                                )
-                                .fill(ACCENT_RED)
-                                .stroke(Stroke::NONE)
-                                .rounding(ROUND_SM);
-                                if ui
-                                    .add(btn)
-                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                    .clicked()
-                                {
-                                    run_update = Some(upd.clone());
-                                }
-                            }
-                        }
-
-                        if self.manifest.is_some() && self.view != View::Profiles {
-                            ui.add_space(12.0);
-                            let resp = ui.add(
-                                egui::TextEdit::singleline(&mut self.search_query)
-                                    .desired_width(210.0)
-                                    .hint_text(
-                                        RichText::new("Cerca film o serie...")
-                                            .color(PLACEHOLDER_COLOR),
-                                    ),
-                            );
-                            if resp.changed() {
-                                self.search_last_change = Some(Instant::now());
-                                let q = self.search_query.trim().to_ascii_lowercase();
-                                if q.is_empty() {
-                                    self.search_submitted.clear();
-                                    self.search_results.clear();
-                                    self.search_error = None;
-                                    self.search_loading = false;
-                                } else {
-                                    // Instant 0ms local results while remote AIOStreams search loads
-                                    self.search_submitted = self.search_query.trim().to_string();
-                                    self.search_results = self
-                                        .items_by_id
-                                        .values()
-                                        .filter(|it| it.name.to_ascii_lowercase().contains(&q))
-                                        .cloned()
-                                        .collect();
-                                    self.show_detail_modal = false;
-                                    self.show_versions_modal = false;
-                                    if self.view != View::Browse {
-                                        self.view = View::Browse;
-                                    }
-                                }
-                            }
-                            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                                submit_search = true;
-                            }
-                        }
-
-                        if self.is_loading() || self.search_loading {
-                            ui.add_space(8.0);
-                            ui.spinner();
-                        }
-                    });
-                });
-            });
+        if resp.update {
+            if let Some(ref upd) = self.available_update {
+                run_update = Some(upd.clone());
+            }
+        }
 
         if let Some(msg) = self.update_status.clone() {
             let mut dismiss = false;
+            let pad = theme::page_padding(ctx.screen_rect().width());
             egui::TopBottomPanel::top("update_banner")
-                .exact_height(28.0)
+                .show_separator_line(false)
                 .frame(
                     egui::Frame::none()
-                        .fill(Color32::from_rgb(28, 34, 46))
-                        .inner_margin(Margin::symmetric(24.0, 4.0)),
+                        .fill(theme::BG)
+                        .inner_margin(Margin {
+                            left: pad,
+                            right: pad,
+                            top: 0.0,
+                            bottom: 8.0,
+                        }),
                 )
                 .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(msg).size(12.5).color(TEXT_PRIMARY));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .small_button("Chiudi")
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                dismiss = true;
-                            }
-                        });
-                    });
+                    let kind = if msg.starts_with("Errore") {
+                        NoticeKind::Error
+                    } else {
+                        NoticeKind::Info
+                    };
+                    let max_w = ui.available_width();
+                    if notice(ui, kind, &msg, max_w).closed {
+                        dismiss = true;
+                    }
                 });
             if dismiss {
                 self.update_status = None;
@@ -2701,7 +2595,13 @@ impl StreamFastApp {
                 .title_bar(false)
                 .collapsible(false)
                 .resizable(false)
-                .anchor(egui::Align2::RIGHT_TOP, Vec2::new(-24.0, 60.0))
+                .anchor(
+                    egui::Align2::RIGHT_TOP,
+                    Vec2::new(
+                        -theme::page_padding(ctx.screen_rect().width()),
+                        theme::TOP_BAR_HEIGHT,
+                    ),
+                )
                 .frame(
                     egui::Frame::none()
                         .fill(BG_SURFACE)
@@ -6384,14 +6284,15 @@ impl StreamFastApp {
         }
         // The failed-action notice wins over the neutral one.
         if let Some((text, until)) = &self.notice {
-            paint_notice(
-                ctx,
-                text,
-                *until,
-                Color32::from_rgb(255, 120, 120),
-            );
+            let closed = show_notice(ctx, NoticeKind::Error, text, *until);
+            if closed {
+                self.notice = None;
+            }
         } else if let Some((text, until)) = &self.info_notice {
-            paint_notice(ctx, text, *until, TEXT_MUTED);
+            let closed = show_notice(ctx, NoticeKind::Info, text, *until);
+            if closed {
+                self.info_notice = None;
+            }
         }
     }
 
@@ -6571,7 +6472,7 @@ impl StreamFastApp {
                 self.render_top_bar(ctx);
                 let current_view = self.view.clone();
                 egui::CentralPanel::default()
-                    .frame(egui::Frame::none().fill(BG_DARK))
+                    .frame(egui::Frame::none().fill(theme::BG))
                     .show(ctx, |ui| match current_view {
                         View::Login => self.render_login(ui, ctx),
                         View::Profiles => self.render_profiles(ui, ctx),
@@ -6703,33 +6604,35 @@ impl eframe::App for StreamFastApp {
     }
 }
 
-// A non-Area layer is painted after Areas of the same order, so Order::Debug
-// keeps the notice over the versions list too; a painter takes no clicks.
-fn paint_notice(ctx: &egui::Context, text: &str, until: Instant, border: Color32) {
-    let painter = ctx.layer_painter(egui::LayerId::new(
-        egui::Order::Debug,
-        egui::Id::new("action_notice"),
-    ));
-    let screen = ctx.screen_rect();
-    let wrap_width = (screen.width() - 80.0).clamp(160.0, 600.0);
-    let galley = painter.layout(
-        text.to_string(),
-        FontId::proportional(14.0),
-        TEXT_PRIMARY,
-        wrap_width,
-    );
-    let box_size = galley.size() + Vec2::splat(32.0);
-    let box_rect = Rect::from_min_size(
-        Pos2::new(
-            screen.center().x - box_size.x / 2.0,
-            screen.bottom() - 24.0 - box_size.y,
-        ),
-        box_size,
-    );
-    painter.rect_filled(box_rect, Rounding::ZERO, BG_SURFACE);
-    painter.rect_stroke(box_rect, Rounding::ZERO, Stroke::new(1.0_f32, border));
-    painter.galley(box_rect.min + Vec2::splat(16.0), galley, TEXT_PRIMARY);
+// The versions window and the notice are both Order::Debug areas, and a newer area takes
+// clicks, so the notice is moved to the top of that order before every frame to stay
+// painted and clickable above the versions window.
+fn show_notice(ctx: &egui::Context, kind: NoticeKind, text: &str, until: Instant) -> bool {
+    let id = egui::Id::new("action_notice");
+    let layer = egui::LayerId::new(egui::Order::Debug, id);
+    ctx.move_to_top(layer);
+    let max_w = (ctx.screen_rect().width() - 80.0).clamp(200.0, 680.0);
+    // An Area is invisible on the frame that sizes it; draw twice on that first frame so
+    // the notice is painted right away.
+    let frames = if ctx.memory(|m| m.areas().visible_last_frame(&layer)) {
+        1
+    } else {
+        2
+    };
+    let mut closed = false;
+    for _ in 0..frames {
+        closed = false;
+        egui::Area::new(id)
+            .order(egui::Order::Debug)
+            .anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -24.0))
+            .fade_in(false)
+            .show(ctx, |ui| {
+                ui.set_max_width(max_w);
+                closed = notice(ui, kind, text, max_w).closed;
+            });
+    }
     ctx.request_repaint_after(until.saturating_duration_since(Instant::now()));
+    closed
 }
 
 fn draw_load_error(ui: &mut egui::Ui, text: &str) {
@@ -7022,7 +6925,7 @@ fn draw_catalog_row(
                                     egui::Align2::LEFT_BOTTOM,
                                     &rank_str,
                                     FontId::proportional(rank_size),
-                                    BG_DARK,
+                                    theme::BG,
                                 );
                             }
                         }
@@ -14761,7 +14664,7 @@ mod tests {
                 matches!(
                     &cs.shape,
                     egui::epaint::Shape::Rect(r)
-                        if r.fill == BG_SURFACE && r.rect.width() < 700.0
+                        if r.fill == crate::theme::SURFACE_HOVER && r.rect.width() < 700.0
                 )
             })
             .expect("notice box shape");
@@ -14797,11 +14700,17 @@ mod tests {
             versions_last_i < first_notice_i,
             "versions={versions_last_i} notice={first_notice_i}"
         );
-        assert_eq!(
-            out.shapes.len() - first_notice_i,
-            3,
-            "notice layer must be painted after every other shape"
-        );
+        let notice_box_rect = match &out.shapes[notice_box_i].shape {
+            egui::epaint::Shape::Rect(r) => r.rect,
+            _ => unreachable!(),
+        };
+        for (i, cs) in out.shapes.iter().enumerate().skip(first_notice_i) {
+            let vb = cs.shape.visual_bounding_rect();
+            assert!(
+                notice_box_rect.expand(1.0).contains_rect(vb),
+                "shape {i} after the notice box: {vb:?} outside {notice_box_rect:?}"
+            );
+        }
 
         let (_, texts) = collect_output(&out);
         let notice = texts
@@ -20159,6 +20068,7 @@ mod tests {
     mod image_timing;
     mod image_queue;
     mod title_logo;
+    mod top_bar;
     mod wide_pictures;
     mod tmdb_key;
     mod tmdb_fallback;

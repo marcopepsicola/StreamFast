@@ -1,6 +1,6 @@
 //! Design tokens for the app's dark theme.
 
-use eframe::egui::{self, Color32, Rounding, Stroke, Vec2};
+use eframe::egui::{self, Color32, Rounding, Stroke};
 
 // Colors
 pub const BG: Color32 = Color32::from_rgb(12, 12, 14); // was Color32::from_rgb(0x0e, 0x10, 0x16)
@@ -16,6 +16,11 @@ pub const ACCENT: Color32 = Color32::from_rgb(229, 9, 20); // was Color32::from_
 pub const SCRIM_NAME: Color32 = Color32::from_rgba_premultiplied(10, 10, 12, 230); // was SCRIM_MID (4, 5, 9, 110)
 pub const BAR_TRACK: Color32 = Color32::from_rgba_premultiplied(70, 70, 72, 150); // was (9, 10, 15, 155)
 pub const SURFACE_HOVER: Color32 = Color32::from_rgb(32, 32, 36); // was Color32::from_rgb(27, 31, 42)
+/// Outline of standard egui controls on pages not redrawn yet.
+pub const BORDER: Color32 = Color32::from_rgb(56, 56, 63);
+pub const CONTROL: Color32 = Color32::from_rgb(40, 40, 45);
+pub const CONTROL_HOVER: Color32 = Color32::from_rgb(54, 54, 60);
+pub const CONTROL_ACTIVE: Color32 = Color32::from_rgb(68, 68, 76);
 pub const BUTTON_LIGHT: Color32 = TEXT_PRIMARY;
 pub const BUTTON_LIGHT_HOVER: Color32 = Color32::from_rgb(214, 214, 218);
 pub const BUTTON_LIGHT_TEXT: Color32 = Color32::from_rgb(12, 12, 14);
@@ -204,23 +209,44 @@ pub fn apply_theme(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
 
     visuals.panel_fill = BG;
-    visuals.window_fill = BG;
+    visuals.window_fill = SURFACE;
     visuals.extreme_bg_color = SURFACE;
+    visuals.faint_bg_color = SURFACE_HOVER;
     visuals.override_text_color = Some(TEXT_PRIMARY);
     visuals.selection.bg_fill = SELECTION;
     visuals.selection.stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+    visuals.window_rounding = Rounding::same(RADIUS_WINDOW);
+    visuals.menu_rounding = Rounding::same(RADIUS_BTN);
+    visuals.window_stroke = Stroke::new(1.0_f32, BORDER);
+    visuals.window_shadow = egui::epaint::Shadow::NONE;
+    visuals.popup_shadow = egui::epaint::Shadow::NONE;
 
     let rounding = Rounding::same(RADIUS_BTN);
     visuals.widgets.noninteractive.rounding = rounding;
+    visuals.widgets.noninteractive.bg_fill = SURFACE;
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     visuals.widgets.inactive.rounding = rounding;
+    visuals.widgets.inactive.bg_fill = CONTROL;
+    visuals.widgets.inactive.weak_bg_fill = CONTROL;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     visuals.widgets.hovered.rounding = rounding;
+    visuals.widgets.hovered.bg_fill = CONTROL_HOVER;
+    visuals.widgets.hovered.weak_bg_fill = CONTROL_HOVER;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, BORDER_HOVER);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     visuals.widgets.active.rounding = rounding;
+    visuals.widgets.active.bg_fill = CONTROL_ACTIVE;
+    visuals.widgets.active.weak_bg_fill = CONTROL_ACTIVE;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, TEXT_MUTED);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     visuals.widgets.open.rounding = rounding;
+    visuals.widgets.open.bg_fill = CONTROL;
+    visuals.widgets.open.weak_bg_fill = CONTROL;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, BORDER);
+    visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
 
     ctx.set_visuals(visuals);
-    ctx.style_mut(|style| {
-        style.spacing.item_spacing = Vec2::new(8.0, 8.0);
-    });
 }
 
 #[cfg(test)]
@@ -232,6 +258,10 @@ mod tests {
         assert_eq!(BG, Color32::from_rgb(12, 12, 14));
         assert_eq!(SURFACE, Color32::from_rgb(24, 24, 27));
         assert_eq!(SURFACE_HOVER, Color32::from_rgb(32, 32, 36));
+        assert_eq!(BORDER, Color32::from_rgb(56, 56, 63));
+        assert_eq!(CONTROL, Color32::from_rgb(40, 40, 45));
+        assert_eq!(CONTROL_HOVER, Color32::from_rgb(54, 54, 60));
+        assert_eq!(CONTROL_ACTIVE, Color32::from_rgb(68, 68, 76));
         assert_eq!(BORDER_HOVER, Color32::from_rgb(74, 74, 82));
         assert_eq!(TEXT_PRIMARY, Color32::from_rgb(242, 242, 244));
         assert_eq!(TEXT_BODY, Color32::from_rgb(205, 205, 210));
@@ -285,7 +315,7 @@ mod tests {
 
         let visuals = &ctx.style().visuals;
         assert_eq!(visuals.panel_fill, BG);
-        assert_eq!(visuals.window_fill, BG);
+        assert_eq!(visuals.window_fill, SURFACE);
         assert_eq!(visuals.extreme_bg_color, SURFACE);
         assert_eq!(visuals.override_text_color, Some(TEXT_PRIMARY));
         assert_eq!(visuals.selection.bg_fill, SELECTION);
