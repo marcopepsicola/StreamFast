@@ -20,6 +20,18 @@ pub const SCRIM_MID: Color32 = Color32::from_rgba_premultiplied(4, 5, 9, 110); /
 pub const SCRIM_CLEAR: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 0); // #0a0c12, alpha 0
 pub const DOT_INACTIVE: Color32 = Color32::from_rgba_premultiplied(160, 160, 160, 90); // #ffffff, alpha 90
 pub const BAR_TRACK: Color32 = Color32::from_rgba_premultiplied(9, 10, 15, 155); // #0e1016, alpha 155
+pub const SURFACE_HOVER: Color32 = Color32::from_rgb(27, 31, 42); // was lerp_color(SURFACE, BORDER_SUBTLE, 0.6)
+pub const BUTTON_HOVER: Color32 = Color32::from_rgb(35, 39, 51); // was lerp_color(SURFACE, BORDER_HOVER, 0.35)
+pub const ACCENT_HOVER: Color32 = Color32::from_rgb(234, 191, 124); // was lerp_color(ACCENT, Color32::WHITE, 0.10)
+// No tint: pictures keep their colours.
+pub const IMAGE_TINT: Color32 = Color32::WHITE;
+
+/// The 256 pixels of the transparent-to-white vertical ramp used by `paint_rounded_fade`.
+pub fn ramp_pixels() -> Vec<Color32> {
+    (0..=255u8)
+        .map(|i| Color32::from_rgba_premultiplied(i, i, i, i))
+        .collect()
+}
 
 // Radii
 pub const RADIUS_HERO: f32 = 12.0;
