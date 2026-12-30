@@ -10,8 +10,13 @@ Built by `tools/phaseend_index.py history` from the PhaseEnds and rebuilt at eac
 - 1.4 | 2026-12-29 | Prova reale: verificare l'app sull'istanza vera e preparare la versione 1.2.0 | Fase 1.4 (Prova reale), ultima della generazione 1, chiusa su conferma dello sviluppatore.
 - 2.1 | 2026-12-29 | Cataloghi completi: mostrare in Home, Film e Serie tutti i cataloghi attivi, senza Live TV | Fase 2.1 (Cataloghi completi) chiusa su conferma dello sviluppatore.
 - 2.2 | 2026-12-30 | Ripresa affidabile: far partire subito il video, salvare il punto e verificare gli aggiornamenti | Fase 2.2 (Ripresa affidabile) chiusa su richiesta dello sviluppatore prima della sua prova: "chiudi la 2.2 e inizia a fare altro, ti dico dopo io".
+- 2.3 | 2026-12-30 | Loghi e immagini: mostrare il logo del titolo e le immagini orizzontali giuste, presto | Fase 2.3 (Loghi e immagini) chiusa su conferma dello sviluppatore.
 
 ## This generation's recaps (2, newest first)
+
+### 2.3: Loghi e immagini: mostrare il logo del titolo e le immagini orizzontali giuste, presto (2026-12-30)
+
+Fase 2.3 (Loghi e immagini) chiusa su conferma dello sviluppatore. Banner e scheda mostrano il logo del titolo intero e in proporzione, altrimenti il nome; "Continua a guardare" mostra l'immagine dell'episodio o quella orizzontale del film, mai il poster; ciò che l'istanza non manda arriva da TMDB con la chiave di chi la usa, letta a ogni connessione e tenuta solo in memoria; le Informazioni dicono se la chiave c'è e citano TMDB; una sola coda per le immagini (massimo 6 insieme, cache 300 MB); il token non va più ad altri siti né su disco. Versione 1.3.0 preparata (exe in target/trial-2.3/), non etichettata né pubblicata. cargo test: 480 passati, 1 ignorato, solo con server finti. APERTO: lo sviluppatore non ha riferito l'esito dei singoli punti di T9, né dei sette rimasti da 2.1 e 2.2; prima del tag v1.3.0 servono quell'esito e un nuovo controllo dei segreti; dopo la pubblicazione verificare che GitHub riporti il digest dei file.
 
 ### 2.2: Ripresa affidabile: far partire subito il video, salvare il punto e verificare gli aggiornamenti (2026-12-30)
 

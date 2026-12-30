@@ -24,3 +24,7 @@
 2.2 | I21 | Bozze Home di Antigravity in StreamFast-antigravity\design: non entusiasmano lo sviluppatore, la migliore era variant-1; | 2026-12-30 | deferred:2.4 | phase-ends/current/phase-2.2/discussions/inbox-20261230-090724.md
 2.2 | I22 | SCELTA dello sviluppatore per la Home (2026-12-30, sostituisce le note precedenti sulle bozze): design\variant-1-refined | 2026-12-30 | deferred:2.4 | phase-ends/current/phase-2.2/discussions/inbox-20261230-090724.md
 2.2 | I23 | Disegno della Home: se lo sviluppatore manda schermate di app o siti che gli piacciono, usarle come riferimento (chieder | 2026-12-30 | deferred:2.4 | phase-ends/current/phase-2.2/discussions/inbox-20261230-090724.md
+2.3 | I24 | Antigravity ha portato lo stile in egui (copia StreamFast-antigravity, commit 9b939fa..3d04a9f: src/theme.rs, src/widget | 2026-12-30 | deferred:2.4 | phase-ends/current/phase-2.3/discussions/inbox-20261230-131132.md
+2.3 | I25 | Antigravity (copia StreamFast-antigravity): src/badge_prefs.rs (commit fb4b4ac, ce7d75f), da rivedere e collegare -> 2.6 | 2026-12-30 | deferred:2.6 | phase-ends/current/phase-2.3/discussions/inbox-20261230-131132.md
+2.3 | I26 | Antigravity: src/labels.rs e LABELS_NOTE.md (commit a71014f), da rivedere; la regola "Dal regista/Con" così metterebbe u | 2026-12-30 | deferred:2.7 | phase-ends/current/phase-2.3/discussions/inbox-20261230-131132.md
+2.3 | I27 | Antigravity: src/i18n.rs, solo il meccanismo (commit 70e594a), da rivedere -> 2.8 | 2026-12-30 | deferred:2.8 | phase-ends/current/phase-2.3/discussions/inbox-20261230-131132.md
