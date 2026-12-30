@@ -8,6 +8,7 @@ mod field;
 mod form;
 mod hero;
 mod icons;
+mod items;
 mod notice;
 mod paint;
 mod rows;
@@ -18,6 +19,8 @@ mod window;
 mod form_tests;
 #[cfg(test)]
 mod hero_tests;
+#[cfg(test)]
+mod items_tests;
 #[cfg(test)]
 mod test_kit;
 #[cfg(test)]
@@ -34,6 +37,9 @@ pub use field::search_field;
 pub use form::{check_box, field_label, select, slider, text_field, SelectResponse, TextField};
 pub use hero::{hero, hero_facts, hero_name, hero_overview, HeroPicture};
 pub use icons::{draw_icon, Icon};
+pub use items::{
+    list_row, loading_line, menu_item, menu_separator, sidebar_item, tag, ListRow,
+};
 pub use notice::{notice, NoticeKind, NoticeResponse};
 pub use paint::{cover_uv, paint_horizontal_gradient, paint_texture_cover, paint_vertical_gradient};
 pub use rows::{row_edges, row_header, RowEdges, RowHeader, RowStep, section_header};

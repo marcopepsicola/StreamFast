@@ -100,8 +100,20 @@ pub const CHECK_GAP: f32 = 10.0;
 pub const SLIDER_HEIGHT: f32 = 20.0;
 /// Height of a slider rail.
 pub const SLIDER_RAIL: f32 = 4.0;
+/// Height of a sidebar entry.
+pub const SIDEBAR_ITEM_H: f32 = 38.0;
 /// Inner padding of a select option row.
 pub const ITEM_PAD: f32 = 12.0;
+/// Space above and below the line of a menu separator.
+pub const MENU_SEPARATOR_GAP: f32 = 4.0;
+/// Side padding of a tag.
+pub const TAG_PAD_X: f32 = 8.0;
+/// Top and bottom padding of a tag.
+pub const TAG_PAD_Y: f32 = 3.0;
+/// Side of the loading spinner.
+pub const SPINNER: f32 = 16.0;
+/// Gap between the loading spinner and its text.
+pub const SPINNER_GAP: f32 = 10.0;
 /// Inner padding of an open select list frame.
 pub const POPUP_PAD: f32 = 6.0;
 /// Minimum gap between an open select list and the window edge.

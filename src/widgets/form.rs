@@ -374,12 +374,17 @@ pub struct SelectResponse {
     pub picked: Option<usize>,
 }
 
-/// One row of an open select list: full width, `MIN_HIT` high, `ITEM_PAD` text padding,
-/// radius `RADIUS_CONTROL`, `SELECTION` when selected and `CONTROL_HOVER` on hover.
-pub(super) fn option_row(ui: &mut egui::Ui, label: &str, selected: bool) -> Response {
+/// Paints an option row on `rect`: `ITEM_PAD` text in `FONT_BODY` `TEXT_PRIMARY` cut with an
+/// ellipsis, radius `RADIUS_CONTROL`, `CONTROL_HOVER` on hover and `SELECTION` when selected;
+/// focus ring inside with keyboard focus, hand cursor while enabled.
+pub(super) fn paint_option_row(
+    ui: &egui::Ui,
+    rect: Rect,
+    response: Response,
+    label: &str,
+    selected: bool,
+) -> Response {
     let enabled = ui.is_enabled();
-    let width = ui.available_width().max(0.0);
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, MIN_HIT), Sense::click());
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         let fill = if enabled && response.hovered() {
@@ -394,13 +399,15 @@ pub(super) fn option_row(ui: &mut egui::Ui, label: &str, selected: bool) -> Resp
         }
         let left = rect.left() + ITEM_PAD;
         let right = (rect.right() - ITEM_PAD).max(left);
-        let galley = one_line(
-            painter,
-            label,
-            font(FONT_BODY),
-            TEXT_PRIMARY,
-            right - left,
-        );
+        let row_font = font(FONT_BODY);
+        // Lay it out once at infinite width: subtracting the padding can lose a hair and elide
+        // a label that fits.
+        let natural = one_line(painter, label, row_font.clone(), TEXT_PRIMARY, f32::INFINITY);
+        let galley = if natural.size().x <= right - left {
+            natural
+        } else {
+            one_line(painter, label, row_font, TEXT_PRIMARY, right - left)
+        };
         let pos = Pos2::new(left, rect.center().y - galley.size().y * 0.5);
         painter.galley(pos, galley, TEXT_PRIMARY);
         if enabled && response.has_focus() {
@@ -412,6 +419,14 @@ pub(super) fn option_row(ui: &mut egui::Ui, label: &str, selected: bool) -> Resp
     } else {
         response
     }
+}
+
+/// One row of an open select list: full width, `MIN_HIT` high, `ITEM_PAD` text padding,
+/// radius `RADIUS_CONTROL`, `SELECTION` when selected and `CONTROL_HOVER` on hover.
+pub(super) fn option_row(ui: &mut egui::Ui, label: &str, selected: bool) -> Response {
+    let width = ui.available_width().max(0.0);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, MIN_HIT), Sense::click());
+    paint_option_row(ui, rect, response, label, selected)
 }
 
 /// Select wrapping `egui::ComboBox::from_id_salt`: closed control `FIELD_HEIGHT` high and
