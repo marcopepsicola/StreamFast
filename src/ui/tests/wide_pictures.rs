@@ -12,6 +12,15 @@ use crate::types::CatalogItem;
 
 use super::*;
 
+fn landscape_size() -> Vec2 {
+    let w = theme::LANDSCAPE_W;
+    Vec2::new(w, w * 9.0 / 16.0)
+}
+
+fn picture_rect(card: Rect) -> Rect {
+    Rect::from_min_size(card.min, landscape_size())
+}
+
 fn jellyfin_test_app(server: &MockJellyfinServer) -> StreamFastApp {
     let log = MockLog::default();
     let status = Arc::new(Mutex::new(PlayerStatus::default()));
@@ -187,7 +196,27 @@ fn card_rect_from_title(out: &egui::FullOutput, name: &str, card_w: f32, card_h:
 }
 
 fn landscape_card_rect(out: &egui::FullOutput, name: &str) -> Rect {
-    card_rect_from_title(out, name, LANDSCAPE_W, LANDSCAPE_H)
+    let (_, texts) = collect_output(out);
+    let title = texts
+        .iter()
+        .filter(|t| t.text == name)
+        .max_by(|a, b| a.rect.top().partial_cmp(&b.rect.top()).unwrap())
+        .unwrap_or_else(|| {
+            panic!(
+                "card title {name:?} not painted: {:?}",
+                texts.iter().map(|t| t.text.clone()).collect::<Vec<_>>()
+            )
+        });
+    let size = landscape_size();
+    let left = title.rect.left();
+    let top = title.rect.top() - theme::CARD_TEXT_GAP - size.y;
+    Rect::from_min_size(
+        Pos2::new(left, top),
+        Vec2::new(
+            size.x,
+            size.y + theme::CARD_TEXT_GAP + title.rect.height() + 20.0,
+        ),
+    )
 }
 
 fn poster_card_rect(out: &egui::FullOutput, name: &str) -> Rect {
@@ -410,7 +439,7 @@ fn check_card_chrome(
     picture: Option<(&str, [usize; 2])>,
 ) {
     let card = landscape_card_rect(out, name);
-    let p_rect = Rect::from_min_size(card.min, Vec2::new(LANDSCAPE_W, LANDSCAPE_H));
+    let p_rect = picture_rect(card);
     let pics = painted_pictures_inside(out, ctx, card);
     match picture {
         Some((expected, size)) => {
@@ -420,6 +449,9 @@ fn check_card_chrome(
                 "{name} pictures"
             );
             assert_eq!(texture_size(ctx, pics[0].id), size, "{name} picture size");
+            for pic in &pics {
+                assert!(rect_inside(pic.rect, card), "{name} picture outside card");
+            }
         }
         None => assert!(
             pics.is_empty(),
@@ -427,39 +459,42 @@ fn check_card_chrome(
             pics.iter().map(|m| &m.name).collect::<Vec<_>>()
         ),
     }
-    let (rects, texts) = collect_output(out);
+    let (_, texts) = collect_output(out);
     let title = texts
         .iter()
         .filter(|t| t.text == name)
         .max_by(|a, b| a.rect.top().partial_cmp(&b.rect.top()).unwrap())
         .unwrap_or_else(|| panic!("{name} title not painted"));
     assert!(
-        title.rect.top() >= p_rect.bottom() - 0.5 && title.rect.top() <= p_rect.bottom() + 10.0,
-        "{name} title not below the picture: {:?} vs {:?}",
+        (title.rect.top() - (p_rect.bottom() + theme::CARD_TEXT_GAP)).abs() < 0.5,
+        "{name} title not 9 px below the picture: {:?} vs {:?}",
         title.rect,
         p_rect
     );
-    let bars: Vec<Rect> = rects
-        .iter()
-        .filter(|r| {
-            r.fill == ACCENT_RED
-                && (r.rect.height() - 4.0).abs() < 0.01
-                && rect_inside(r.rect, p_rect)
+    let bars: Vec<(Rect, egui::epaint::RectShape)> = collect_clipped_rects(out)
+        .into_iter()
+        .filter(|(clip, r)| {
+            r.fill == theme::ACCENT
+                && (clip.height() - theme::PROGRESS_HEIGHT).abs() < 0.01
+                && rect_inside(*clip, p_rect)
         })
-        .map(|r| r.rect)
         .collect();
     assert_eq!(bars.len(), 1, "{name} progress bars: {bars:?}");
-    let bar = bars[0];
+    let (clip, shape) = &bars[0];
     assert!(
-        (bar.width() - LANDSCAPE_W * 0.4).abs() < 0.5,
+        (clip.width() - theme::LANDSCAPE_W * 0.4).abs() < 0.5,
         "{name} progress bar width {}",
-        bar.width()
+        clip.width()
     );
-    assert!((bar.left() - p_rect.left()).abs() < 0.5, "{name} bar left");
     assert!(
-        (bar.bottom() - p_rect.bottom()).abs() < 0.5,
+        (clip.left() - p_rect.left()).abs() < 0.5,
+        "{name} bar left"
+    );
+    assert!(
+        (clip.bottom() - p_rect.bottom()).abs() < 0.5,
         "{name} bar bottom"
     );
+    assert!(rect_near(shape.rect, p_rect), "{name} bar is not the picture rect");
 }
 
 #[test]
@@ -478,7 +513,7 @@ fn test_resume_row_paints_only_landscape_pictures() {
             MOVIE_NO_IMAGES.to_string(),
         ]
     );
-    let size = Vec2::new(1000.0, 760.0);
+    let size = Vec2::new(1700.0, 760.0);
     let out = settle_home(&mut app, &ctx, size, Duration::from_secs(20));
 
     let expected: [(&str, Option<[usize; 2]>); 5] = [
@@ -494,8 +529,9 @@ fn test_resume_row_paints_only_landscape_pictures() {
             .iter()
             .find(|i| i.id == id)
             .unwrap_or_else(|| panic!("resume item {id} missing"));
-        let card = landscape_card_rect(&out, &item.name);
-        let p_rect = Rect::from_min_size(card.min, Vec2::new(LANDSCAPE_W, LANDSCAPE_H));
+        let title = crate::home_view::continue_texts(item).0;
+        let card = landscape_card_rect(&out, &title);
+        let p_rect = picture_rect(card);
         let pics = painted_pictures_inside(&out, &ctx, card);
         let wanted = wanted_kinds_for(&app, id);
         assert!(
@@ -527,15 +563,22 @@ fn test_resume_row_paints_only_landscape_pictures() {
                 assert!(
                     rects
                         .iter()
-                        .any(|r| r.fill == BG_CARD && rect_near(r.rect, p_rect)),
-                    "{id} picture area is not on BG_CARD"
+                        .any(|r| r.fill == theme::SURFACE && rect_near(r.rect, p_rect)),
+                    "{id} picture area is not on SURFACE"
                 );
                 assert!(
-                    texts
-                        .iter()
-                        .any(|t| t.text == item.name && rect_inside(t.rect, p_rect)),
-                    "{id} name not painted inside the picture area"
+                    texts.iter().any(|t| {
+                        t.text == title
+                            && (t.rect.top() - (p_rect.bottom() + theme::CARD_TEXT_GAP)).abs() < 0.5
+                    }),
+                    "{id} title not painted under the picture"
                 );
+                if item.name != title {
+                    assert!(
+                        !texts.iter().any(|t| t.text == item.name),
+                        "{id} joined name painted on the card"
+                    );
+                }
             }
         }
     }
@@ -552,7 +595,7 @@ fn test_loaded_poster_and_backdrop_ignored_by_resume_cards() {
         assert!(app.images.get(ImageKind::Poster, id).is_some());
         assert!(app.images.get(ImageKind::Backdrop, id).is_some());
     }
-    let size = Vec2::new(1000.0, 760.0);
+    let size = Vec2::new(1700.0, 760.0);
     let out = settle_home(&mut app, &ctx, size, Duration::from_secs(20));
 
     let ep = app
@@ -561,7 +604,8 @@ fn test_loaded_poster_and_backdrop_ignored_by_resume_cards() {
         .find(|i| i.id == EPISODE_WITH_IMAGE)
         .cloned()
         .expect("episode resume item");
-    let ep_card = landscape_card_rect(&out, &ep.name);
+    let ep_title = crate::home_view::continue_texts(&ep).0;
+    let ep_card = landscape_card_rect(&out, &ep_title);
     let ep_pics = painted_pictures_inside(&out, &ctx, ep_card);
     let ep_name = format!("land_{EPISODE_WITH_IMAGE}");
     assert_eq!(
@@ -578,8 +622,9 @@ fn test_loaded_poster_and_backdrop_ignored_by_resume_cards() {
         .find(|i| i.id == MOVIE_NO_IMAGES)
         .cloned()
         .expect("no-image film resume item");
-    let no_card = landscape_card_rect(&out, &no.name);
-    let no_p_rect = Rect::from_min_size(no_card.min, Vec2::new(LANDSCAPE_W, LANDSCAPE_H));
+    let no_title = crate::home_view::continue_texts(&no).0;
+    let no_card = landscape_card_rect(&out, &no_title);
+    let no_p_rect = picture_rect(no_card);
     let no_pics = painted_pictures_inside(&out, &ctx, no_card);
     assert!(
         no_pics.is_empty(),
@@ -590,16 +635,17 @@ fn test_loaded_poster_and_backdrop_ignored_by_resume_cards() {
     assert!(!wanted_kinds_for(&app, MOVIE_NO_IMAGES).contains(&ImageKind::Backdrop));
     let (rects, texts) = collect_output(&out);
     assert!(
-        texts
-            .iter()
-            .any(|t| t.text == no.name && rect_inside(t.rect, no_p_rect)),
-        "no-image film name not painted inside the picture area"
+        texts.iter().any(|t| {
+            t.text == no_title
+                && (t.rect.top() - (no_p_rect.bottom() + theme::CARD_TEXT_GAP)).abs() < 0.5
+        }),
+        "no-image film title not painted under the picture"
     );
     assert!(
         rects
             .iter()
-            .any(|r| r.fill == BG_CARD && rect_near(r.rect, no_p_rect)),
-        "no-image film picture area is not on BG_CARD"
+            .any(|r| r.fill == theme::SURFACE && rect_near(r.rect, no_p_rect)),
+        "no-image film picture area is not on SURFACE"
     );
 }
 
@@ -655,7 +701,7 @@ fn test_landscape_tries_next_address_when_taller_than_wide() {
     assert!(app.images.get(ImageKind::Poster, "tall_two").is_none());
 
     let only_card = landscape_card_rect(&out, &only.name);
-    let only_p_rect = Rect::from_min_size(only_card.min, Vec2::new(LANDSCAPE_W, LANDSCAPE_H));
+    let only_p_rect = picture_rect(only_card);
     assert!(
         painted_pictures_inside(&out, &ctx, only_card).is_empty(),
         "tall_only painted a picture"
@@ -664,16 +710,17 @@ fn test_landscape_tries_next_address_when_taller_than_wide() {
     assert!(app.images.get(ImageKind::Landscape, "tall_only").is_none());
     let (rects, texts) = collect_output(&out);
     assert!(
-        texts
-            .iter()
-            .any(|t| t.text == only.name && rect_inside(t.rect, only_p_rect)),
-        "tall_only name not painted inside the picture area"
+        texts.iter().any(|t| {
+            t.text == only.name
+                && (t.rect.top() - (only_p_rect.bottom() + theme::CARD_TEXT_GAP)).abs() < 0.5
+        }),
+        "tall_only title not painted under the picture"
     );
     assert!(
         rects
             .iter()
-            .any(|r| r.fill == BG_CARD && rect_near(r.rect, only_p_rect)),
-        "tall_only picture area is not on BG_CARD"
+            .any(|r| r.fill == theme::SURFACE && rect_near(r.rect, only_p_rect)),
+        "tall_only picture area is not on SURFACE"
     );
 
     let reqs: Vec<String> = server
@@ -750,7 +797,7 @@ fn test_resume_cards_menu_and_click_work_with_and_without_picture() {
         let mut app = resume_two_app(&server);
         let out = settle_home(&mut app, &ctx, size, Duration::from_secs(20));
         let card = landscape_card_rect(&out, name);
-        let p_rect = Rect::from_min_size(card.min, Vec2::new(LANDSCAPE_W, LANDSCAPE_H));
+        let p_rect = picture_rect(card);
         let pos = p_rect.center();
         let _ = run_frame(
             &ctx,

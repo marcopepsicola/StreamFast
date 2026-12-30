@@ -677,7 +677,7 @@ fn draw_continue_card(
     key: &str,
     title: &str,
     subtitle: &str,
-    progress: f32,
+    progress: Option<f32>,
 ) {
     match art.continues.get(key) {
         Some(texture) => {
@@ -782,7 +782,7 @@ fn draw_home(
                 "3581920",
                 "The Last of Us",
                 "S1 E4   22 min rimasti",
-                0.68,
+                Some(0.68),
             );
             ui.add_space(theme::CW_GAP);
             draw_continue_card(
@@ -791,7 +791,7 @@ fn draw_home(
                 "0903747",
                 "Breaking Bad",
                 "S4 E7   19 min rimasti",
-                0.35,
+                Some(0.35),
             );
             ui.add_space(theme::CW_GAP);
             draw_continue_card(
@@ -800,7 +800,7 @@ fn draw_home(
                 "7366338",
                 "Chernobyl",
                 "S1 E2   31 min rimasti",
-                0.82,
+                Some(0.82),
             );
             ui.add_space(theme::CW_GAP);
             draw_continue_card(
@@ -809,7 +809,7 @@ fn draw_home(
                 "0816692",
                 "Interstellar",
                 "Film   48 min rimasti",
-                0.72,
+                Some(0.72),
             );
             ui.add_space(theme::CW_GAP);
             continue_card_missing(
@@ -817,7 +817,7 @@ fn draw_home(
                 theme::LANDSCAPE_W,
                 "Il cavaliere oscuro",
                 "Film   1 h 10 min rimasti",
-                0.54,
+                Some(0.54),
             );
         },
     );
@@ -982,7 +982,7 @@ fn draw_casi(
                         0.3,
                         CASI_LONG_TITLE,
                         CASI_LONG_TITLE_SUBTITLE,
-                        0.97,
+                        Some(0.97),
                     );
                 }
                 None => {
@@ -991,7 +991,7 @@ fn draw_casi(
                         theme::LANDSCAPE_W,
                         CASI_LONG_TITLE,
                         CASI_LONG_TITLE_SUBTITLE,
-                        0.97,
+                        Some(0.97),
                     );
                 }
             }
@@ -1001,7 +1001,7 @@ fn draw_casi(
                 theme::LANDSCAPE_W,
                 "Breaking Bad",
                 "S4 E7   19 min rimasti",
-                0.02,
+                Some(0.02),
             );
             ui.add_space(theme::CW_GAP);
             draw_continue_card(
@@ -1010,7 +1010,7 @@ fn draw_casi(
                 "7366338",
                 "Chernobyl",
                 "S1 E2   31 min rimasti",
-                0.82,
+                Some(0.82),
             );
         },
     );

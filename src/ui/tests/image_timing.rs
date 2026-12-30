@@ -574,10 +574,11 @@ fn test_jellyfin_demo_shows_home_resume_sheet_seasons_and_episodes() {
         "manca la riga Continua a guardare: {painted:?}"
     );
     for item in &app.resume_items {
+        let title = crate::home_view::continue_texts(item).0;
         assert!(
-            painted.iter().any(|t| *t == item.name),
+            painted.iter().any(|t| *t == title),
             "manca la scheda {:?} in Continua a guardare: {painted:?}",
-            item.name
+            title
         );
     }
 

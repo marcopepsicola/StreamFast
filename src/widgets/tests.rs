@@ -180,7 +180,7 @@ fn continue_card_renders_progress_title_and_subtitle() {
                 Color32::from_rgb(15, 15, 30),
                 "Episodio 1",
                 "S1 E1 · 42 min",
-                0.45,
+                Some(0.45),
             );
             let expected_img_h = 280.0 * 9.0 / 16.0;
             assert!(r.rect.height() > expected_img_h);
@@ -338,7 +338,7 @@ fn test_long_text_elides_with_ellipsis_in_cards_and_buttons() {
             Color32::from_rgb(15, 15, 30),
             long_title,
             long_sub,
-            0.45,
+            Some(0.45),
         )
         .rect
     });
@@ -359,7 +359,7 @@ fn test_long_text_elides_with_ellipsis_in_cards_and_buttons() {
             Color32::from_rgb(15, 15, 30),
             "Ep",
             "S1",
-            0.45,
+            Some(0.45),
         );
     });
     let short_shapes = clipped_shapes_of(&out_short);
@@ -436,7 +436,7 @@ fn test_components_paint_inside_their_rect_when_hovered_and_focused() {
                     Color32::from_rgb(15, 15, 30),
                     "Episodio",
                     "S1 E1",
-                    0.45,
+                    Some(0.45),
                 ),
                 CheckedComponent::ContinueTexture => continue_card_texture(
                     ui,
@@ -445,7 +445,7 @@ fn test_components_paint_inside_their_rect_when_hovered_and_focused() {
                     0.5,
                     "Episodio",
                     "S1 E1",
-                    0.45,
+                    Some(0.45),
                 ),
             }
         };
@@ -493,7 +493,7 @@ fn test_focus_ring_and_enter_click() {
                 Color32::from_rgb(15, 15, 30),
                 "Episodio",
                 "S1 E1",
-                0.45,
+                Some(0.45),
             )
         },
         "continue",
@@ -680,7 +680,7 @@ fn test_card_out_of_view_paints_nothing_and_reserves_height() {
                     Color32::from_rgb(15, 15, 30),
                     "Hidden title",
                     "Hidden subtitle",
-                    0.5,
+                    Some(0.5),
                 );
                 card_rect = r.rect;
                 let p = poster_card(
@@ -754,8 +754,8 @@ fn test_ramp_texture_created_once_per_context() {
     assert!(ids1.iter().all(|id| *id == created1[0]));
 
     let (_, out2) = run_ui(&ctx, vec![], |ui| {
-        continue_card(ui, 160.0, ACCENT, BG, "T", "S", 0.3);
-        continue_card(ui, 160.0, SURFACE, BG, "T2", "S2", 0.6);
+        continue_card(ui, 160.0, ACCENT, BG, "T", "S", Some(0.3));
+        continue_card(ui, 160.0, SURFACE, BG, "T2", "S2", Some(0.6));
     });
     assert!(ramp_sets(&out2).is_empty(), "second frame must not recreate ramp");
     let ids2 = textured_rect_ids(&out2);
@@ -778,7 +778,7 @@ fn test_font_weights_after_load_fonts() {
             Color32::from_rgb(15, 15, 30),
             "Titolo",
             "Sottotitolo",
-            0.5,
+            Some(0.5),
         );
         let _ = top_bar(
             ui,

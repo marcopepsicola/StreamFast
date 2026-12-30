@@ -80,19 +80,28 @@ pub(super) fn poster_card_impl(
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// Height of a continue card of `width`: picture plus title and subtitle lines.
+pub fn continue_card_height(ui: &egui::Ui, width: f32) -> f32 {
+    let img_h = width * 9.0 / 16.0;
+    let title_font = FontId::new(FONT_CARD_TITLE, semi_family(ui.ctx()));
+    let sub_font = FontId::proportional(FONT_META);
+    let (title_h, sub_h) = ui.fonts(|f| (f.row_height(&title_font), f.row_height(&sub_font)));
+    img_h + CARD_TEXT_GAP + title_h + CARD_LINE_GAP + sub_h
+}
+
 pub(super) fn continue_card_impl(
     ui: &mut egui::Ui,
     width: f32,
     art: Art<'_>,
     title: &str,
     subtitle: &str,
-    progress: f32,
+    progress: Option<f32>,
 ) -> Response {
     let img_h = width * 9.0 / 16.0;
     let title_font = FontId::new(FONT_CARD_TITLE, semi_family(ui.ctx()));
     let sub_font = FontId::proportional(FONT_META);
-    let (title_h, sub_h) = ui.fonts(|f| (f.row_height(&title_font), f.row_height(&sub_font)));
-    let total_h = img_h + CARD_TEXT_GAP + title_h + CARD_LINE_GAP + sub_h;
+    let title_h = ui.fonts(|f| f.row_height(&title_font));
+    let total_h = continue_card_height(ui, width);
 
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, total_h), Sense::click());
     if ui.is_rect_visible(rect) {
@@ -115,7 +124,9 @@ pub(super) fn continue_card_impl(
                 painter.rect_filled(img_rect, Rounding::same(rounding), bg);
             }
         }
-        paint_progress(painter, img_rect, rounding, progress);
+        if let Some(p) = progress {
+            paint_progress(painter, img_rect, rounding, p);
+        }
         if hovered || focused {
             let center = img_rect.center();
             painter.circle_filled(center, 24.0, PLAY_DISC);
@@ -163,7 +174,7 @@ pub fn continue_card(
     bottom: Color32,
     title: &str,
     subtitle: &str,
-    progress: f32,
+    progress: Option<f32>,
 ) -> Response {
     continue_card_impl(ui, width, Art::Gradient(top, bottom), title, subtitle, progress)
 }
@@ -174,7 +185,7 @@ pub fn continue_card_missing(
     width: f32,
     title: &str,
     subtitle: &str,
-    progress: f32,
+    progress: Option<f32>,
 ) -> Response {
     continue_card_impl(ui, width, Art::Missing, title, subtitle, progress)
 }
@@ -187,7 +198,7 @@ pub fn continue_card_texture(
     align_y: f32,
     title: &str,
     subtitle: &str,
-    progress: f32,
+    progress: Option<f32>,
 ) -> Response {
     continue_card_impl(
         ui,

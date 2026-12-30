@@ -25,7 +25,7 @@ use crate::image_fit::shrink_to_fit;
 use crate::posters::{ImageJob, ImageKey, ImageKind, ImageShelf, Priority};
 use crate::server_reports::{Report, ReportSchedule};
 use crate::start_screen::StartScreen;
-use crate::home_view::{draw_banner, BannerClick};
+use crate::home_view::{draw_banner, draw_continue_row, BannerClick};
 use crate::theme::{self, bold_family};
 use crate::widgets::{
     cover_uv, notice, paint_vertical_gradient, top_bar, NoticeKind, TopBar, TopBarProfile,
@@ -66,10 +66,8 @@ const POSTER_H: f32 = 312.0;
 const CATALOG_ROW_H: f32 = 28.0 + 12.0 + POSTER_H + 28.0;
 const MAX_OPEN_CATALOGS: usize = 4;
 const FIRST_CATALOGS: usize = 4;
-const LANDSCAPE_W: f32 = 304.0;
-const LANDSCAPE_H: f32 = 171.0;
 // One arrow step of a catalog row: how far left/right of the clip a poster is asked in advance.
-const NEAR_CARDS_W: f32 = 680.0;
+pub(crate) const NEAR_CARDS_W: f32 = 680.0;
 const ROUND_SM: Rounding = Rounding::same(6.0);
 const ROUND_LG: Rounding = Rounding::same(12.0);
 const SCRIM_COLOR: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 128);
@@ -3627,36 +3625,6 @@ impl StreamFastApp {
                     return;
                 }
 
-                if let Some(ref hero) = hero_item {
-                    let click = ui
-                        .scope(|ui| {
-                            ui.spacing_mut().item_spacing = Vec2::ZERO;
-                            let click = draw_banner(
-                                ui,
-                                hero,
-                                &mut self.images,
-                                &mut self.title_logos,
-                            );
-                            ui.add_space(theme::SECTION_GAP - 8.0);
-                            click
-                        })
-                        .inner;
-                    match click {
-                        Some(BannerClick::Play) => play_item = Some(hero.clone()),
-                        Some(BannerClick::Info) => open_detail_id = Some(hero.id.clone()),
-                        None => {}
-                    }
-                }
-
-                // Error for "Continua a guardare" (only on Home)
-                if self.nav == NavFilter::Home {
-                    if let Some(ref err) = self.resume_error {
-                        draw_load_error(ui, err);
-                        ui.add_space(16.0);
-                    }
-                }
-
-                // Continue Watching row (16:9 landscape cards, synced per profile; click starts the remembered version)
                 if self.nav == NavFilter::Home {
                     let pid = self.active_profile_id.clone();
                     let resume_copy: Vec<CatalogItem> = self
@@ -3665,21 +3633,51 @@ impl StreamFastApp {
                         .filter(|it| !self.resume_removing.contains(&(pid.clone(), it.id.clone())))
                         .cloned()
                         .collect();
-                    if !resume_copy.is_empty() {
-                        if let Some(id) = draw_landscape_row(
-                            ui,
-                            "resume_row",
-                            "Continua a guardare",
-                            &resume_copy,
-                            &mut self.images,
-                            &mut self.row_scroll_offsets,
-                        ) {
-                            if let Some(it) = self.items_by_id.get(&id).cloned() {
-                                play_item = Some(it);
-                                play_from_resume = true;
+                    let mut banner_click: Option<BannerClick> = None;
+                    let mut resume_click: Option<String> = None;
+                    ui.scope(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::ZERO;
+                        if let Some(ref hero) = hero_item {
+                            banner_click =
+                                draw_banner(ui, hero, &mut self.images, &mut self.title_logos);
+                            ui.add_space(theme::SECTION_GAP - 8.0);
+                        }
+                        if let Some(ref err) = self.resume_error {
+                            draw_load_error(
+                                ui,
+                                err,
+                                theme::page_padding(ui.available_width()),
+                            );
+                            ui.add_space(16.0);
+                        }
+                        if !resume_copy.is_empty() {
+                            resume_click = draw_continue_row(
+                                ui,
+                                &resume_copy,
+                                &mut self.images,
+                                &mut self.row_scroll_offsets,
+                            );
+                            ui.add_space(theme::SECTION_GAP - 8.0);
+                        }
+                    });
+                    match banner_click {
+                        Some(BannerClick::Play) => {
+                            if let Some(hero) = hero_item.as_ref() {
+                                play_item = Some(hero.clone());
                             }
                         }
-                        ui.add_space(30.0);
+                        Some(BannerClick::Info) => {
+                            if let Some(hero) = hero_item.as_ref() {
+                                open_detail_id = Some(hero.id.clone());
+                            }
+                        }
+                        None => {}
+                    }
+                    if let Some(id) = resume_click {
+                        if let Some(it) = self.items_by_id.get(&id).cloned() {
+                            play_item = Some(it);
+                            play_from_resume = true;
+                        }
                     }
                 }
 
@@ -3710,7 +3708,7 @@ impl StreamFastApp {
                         .map(|(_, text)| text)
                         .collect();
                     for text in &error_texts {
-                        draw_load_error(ui, text);
+                        draw_load_error(ui, text, 24.0);
                     }
                     if !error_texts.is_empty() {
                         ui.add_space(16.0);
@@ -3776,7 +3774,7 @@ impl StreamFastApp {
                         .common_catalog_error(&catalogs)
                         .filter(|text| error_texts.iter().any(|(_, t)| t == text));
                     if let Some(ref text) = common_error {
-                        draw_load_error(ui, text);
+                        draw_load_error(ui, text, 24.0);
                         ui.add_space(16.0);
                         for cat in catalogs
                             .iter()
@@ -3838,7 +3836,7 @@ impl StreamFastApp {
                             } else if let Some((_, text)) =
                                 error_texts.iter().find(|(id, _)| id == &cat.id)
                             {
-                                draw_load_error(ui, text);
+                                draw_load_error(ui, text, 24.0);
                                 ui.add_space(30.0);
                             } else {
                                 if !self.catalog_errors.contains_key(&cat.id) {
@@ -4781,7 +4779,6 @@ impl StreamFastApp {
                                                             ui,
                                                             sim,
                                                             &mut self.images,
-                                                            ImageKind::Poster,
                                                             Priority::Featured,
                                                             near,
                                                             sim_w,
@@ -6359,115 +6356,19 @@ fn show_notice(ctx: &egui::Context, kind: NoticeKind, text: &str, until: Instant
     closed
 }
 
-fn draw_load_error(ui: &mut egui::Ui, text: &str) {
+fn draw_load_error(ui: &mut egui::Ui, text: &str, pad: f32) {
     ui.horizontal(|ui| {
-        ui.add_space(24.0);
-        ui.set_max_width(ui.available_width() - 24.0);
+        ui.add_space(pad);
+        ui.set_max_width(ui.available_width() - pad);
         // Explicit wrap: labels in a horizontal layout do not wrap by default and
         // long errors would be cut at the window's edge.
-        ui.add(
-            egui::Label::new(RichText::new(text).color(Color32::from_rgb(255, 120, 120))).wrap(),
-        );
+        ui.add(egui::Label::new(RichText::new(text).color(theme::ERROR)).wrap());
     });
 }
 
 pub(crate) fn near_rect(ui: &egui::Ui) -> Rect {
     let clip = ui.clip_rect();
     clip.expand2(Vec2::new(NEAR_CARDS_W, clip.height() * 0.5))
-}
-
-fn draw_landscape_row(
-    ui: &mut egui::Ui,
-    row_id: &str,
-    title: &str,
-    items: &[CatalogItem],
-    images: &mut ImageShelf,
-    offsets: &mut HashMap<String, f32>,
-) -> Option<String> {
-    let mut clicked = None;
-    let mut delta = 0.0_f32;
-
-    ui.horizontal(|ui| {
-        ui.add_space(24.0);
-        ui.label(
-            RichText::new(title)
-                .size(21.0)
-                .strong()
-                .color(TEXT_PRIMARY),
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add_space(24.0);
-            if ui
-                .add(
-                    egui::Button::new(RichText::new(">").size(14.0).strong().color(Color32::WHITE))
-                        .fill(BG_CARD)
-                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                        .rounding(Rounding::ZERO)
-                        .min_size(Vec2::splat(28.0)),
-                )
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .clicked()
-            {
-                delta = 640.0;
-            }
-            ui.add_space(6.0);
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("<").size(14.0).strong().color(Color32::WHITE))
-                        .fill(BG_CARD)
-                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                        .rounding(Rounding::ZERO)
-                        .min_size(Vec2::splat(28.0)),
-                )
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .clicked()
-            {
-                delta = -640.0;
-            }
-        });
-    });
-    ui.add_space(12.0);
-
-    let step_offset = offsets.get(row_id).copied().unwrap_or(0.0);
-    let max_offset =
-        ((items.len() as f32 * (LANDSCAPE_W + 14.0)) - (ui.available_width() - 48.0)).max(0.0);
-    let new_offset = (step_offset + delta).clamp(0.0, max_offset);
-    if delta != 0.0 {
-        offsets.insert(row_id.to_string(), new_offset);
-    }
-
-    let near = near_rect(ui);
-    let mut sa = egui::ScrollArea::horizontal()
-        .id_salt(format!("row_{row_id}"))
-        .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden);
-    if delta != 0.0 {
-        sa = sa.horizontal_scroll_offset(new_offset);
-    }
-    let out = sa.show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.add_space(24.0);
-            for item in items {
-                if draw_poster_card(
-                    ui,
-                    item,
-                    images,
-                    ImageKind::Landscape,
-                    Priority::Visible,
-                    near,
-                    LANDSCAPE_W,
-                    LANDSCAPE_H,
-                ) {
-                    clicked = Some(item.id.clone());
-                }
-                ui.add_space(14.0);
-            }
-            ui.add_space(18.0);
-        });
-    });
-    if delta == 0.0 {
-        offsets.insert(row_id.to_string(), out.state.offset.x);
-    }
-    clicked
 }
 
 fn should_show_top10(
@@ -6663,7 +6564,6 @@ fn draw_catalog_row(
                                 ui,
                                 item,
                                 images,
-                                ImageKind::Poster,
                                 Priority::Visible,
                                 near,
                                 POSTER_W,
@@ -6699,7 +6599,6 @@ fn draw_catalog_row(
                         ui,
                         item,
                         images,
-                        ImageKind::Poster,
                         Priority::Visible,
                         near,
                         POSTER_W,
@@ -6755,7 +6654,6 @@ fn draw_poster_grid(
                     ui,
                     item,
                     images,
-                    ImageKind::Poster,
                     Priority::Visible,
                     near,
                     card_w,
@@ -6816,11 +6714,56 @@ fn want_wide_picture(images: &mut ImageShelf, item: &CatalogItem) -> Option<Text
     None
 }
 
+pub(crate) fn show_item_menu(resp: &egui::Response, item: &CatalogItem) {
+    let item_id_ctx = item.id.clone();
+    let has_progress = item.progress_percent.is_some();
+    resp.context_menu(|ui| {
+        let mut chosen: Option<ItemAction> = None;
+        if ui.button("Aggiungi ai preferiti").clicked() {
+            chosen = Some(ItemAction::Favorite(true));
+        }
+        if ui.button("Rimuovi dai preferiti").clicked() {
+            chosen = Some(ItemAction::Favorite(false));
+        }
+        ui.separator();
+        if ui.button("Mi piace").clicked() {
+            chosen = Some(ItemAction::Like(Some(true)));
+        }
+        if ui.button("Non mi piace").clicked() {
+            chosen = Some(ItemAction::Like(Some(false)));
+        }
+        if ui.button("Rimuovi voto").clicked() {
+            chosen = Some(ItemAction::Like(None));
+        }
+        ui.separator();
+        if ui.button("Segna come visto").clicked() {
+            chosen = Some(ItemAction::Played(true));
+        }
+        if ui.button("Segna come non visto").clicked() {
+            chosen = Some(ItemAction::Played(false));
+        }
+        if has_progress {
+            ui.separator();
+            if ui.button("Rimuovi da Continua a guardare").clicked() {
+                chosen = Some(ItemAction::RemoveResume);
+            }
+        }
+        if let Some(action) = chosen {
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(
+                    egui::Id::new("pending_item_action"),
+                    (item_id_ctx.clone(), action),
+                );
+            });
+            ui.close_menu();
+        }
+    });
+}
+
 fn draw_poster_card(
     ui: &mut egui::Ui,
     item: &CatalogItem,
     images: &mut ImageShelf,
-    kind: ImageKind,
     view_priority: Priority,
     near: Rect,
     card_w: f32,
@@ -6838,29 +6781,13 @@ fn draw_poster_card(
     } else {
         Priority::Near
     };
-    if kind == ImageKind::Landscape {
-        images.want(
-            ImageKind::Landscape,
-            &item.id,
-            item.landscape.as_slice(),
-            priority,
-        );
-        if priority != Priority::Near {
-            images.note_missing(ImageKind::Landscape, &item.id, item.landscape.as_slice());
-        }
-    } else {
-        images.want(
-            ImageKind::Poster,
-            &item.id,
-            item.poster.as_slice(),
-            priority,
-        );
-    }
-    let tex = if kind == ImageKind::Landscape {
-        images.get(ImageKind::Landscape, &item.id)
-    } else {
-        images.get(ImageKind::Poster, &item.id)
-    };
+    images.want(
+        ImageKind::Poster,
+        &item.id,
+        item.poster.as_slice(),
+        priority,
+    );
+    let tex = images.get(ImageKind::Poster, &item.id);
     let painter = ui.painter();
     let title_max_chars = (card_w / 7.5).floor().max(10.0) as usize;
     if let Some(tex) = tex {
@@ -6914,49 +6841,7 @@ fn draw_poster_card(
         FontId::proportional(13.5),
         if hovered { Color32::WHITE } else { TEXT_MUTED },
     );
-    let item_id_ctx = item.id.clone();
-    let has_progress = item.progress_percent.is_some();
-    resp.context_menu(|ui| {
-        let mut chosen: Option<ItemAction> = None;
-        if ui.button("Aggiungi ai preferiti").clicked() {
-            chosen = Some(ItemAction::Favorite(true));
-        }
-        if ui.button("Rimuovi dai preferiti").clicked() {
-            chosen = Some(ItemAction::Favorite(false));
-        }
-        ui.separator();
-        if ui.button("Mi piace").clicked() {
-            chosen = Some(ItemAction::Like(Some(true)));
-        }
-        if ui.button("Non mi piace").clicked() {
-            chosen = Some(ItemAction::Like(Some(false)));
-        }
-        if ui.button("Rimuovi voto").clicked() {
-            chosen = Some(ItemAction::Like(None));
-        }
-        ui.separator();
-        if ui.button("Segna come visto").clicked() {
-            chosen = Some(ItemAction::Played(true));
-        }
-        if ui.button("Segna come non visto").clicked() {
-            chosen = Some(ItemAction::Played(false));
-        }
-        if has_progress {
-            ui.separator();
-            if ui.button("Rimuovi da Continua a guardare").clicked() {
-                chosen = Some(ItemAction::RemoveResume);
-            }
-        }
-        if let Some(action) = chosen {
-            ui.ctx().data_mut(|d| {
-                d.insert_temp(
-                    egui::Id::new("pending_item_action"),
-                    (item_id_ctx.clone(), action),
-                );
-            });
-            ui.close_menu();
-        }
-    });
+    show_item_menu(&resp, item);
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
@@ -8060,6 +7945,29 @@ mod tests {
             collect_shape(&cs.shape, &mut rects, &mut texts);
         }
         (rects, texts)
+    }
+
+    fn collect_clipped_rects(output: &egui::FullOutput) -> Vec<(Rect, egui::epaint::RectShape)> {
+        fn walk(
+            shape: &egui::epaint::Shape,
+            clip: Rect,
+            out: &mut Vec<(Rect, egui::epaint::RectShape)>,
+        ) {
+            match shape {
+                egui::epaint::Shape::Rect(r) => out.push((clip, *r)),
+                egui::epaint::Shape::Vec(v) => {
+                    for inner in v {
+                        walk(inner, clip, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for cs in &output.shapes {
+            walk(&cs.shape, cs.clip_rect, &mut out);
+        }
+        out
     }
 
     fn run_frame(
@@ -11526,8 +11434,7 @@ mod tests {
         let long_title = "Titolo molto lungo per il test ".repeat(10);
         app.items_by_id.get_mut("m2").unwrap().name = long_title.clone();
         app.resume_items[0].name = long_title.clone();
-        let card_text = format!("{}...", long_title.chars().take(40).collect::<String>());
-        click_text(&ctx, click_size, &card_text, |ctx| app.draw_frame(ctx));
+        click_text(&ctx, click_size, &long_title, |ctx| app.draw_frame(ctx));
         assert!(is_opened_for(&app, "m2"));
 
         let out = run_settled_frame(&ctx, screen_size, |ctx| app.draw_frame(ctx));
@@ -14185,7 +14092,7 @@ mod tests {
 
         wait_action(&mut app, &ctx);
         let out = action_frame(&mut app, &ctx);
-        let (rects, texts) = collect_output(&out);
+        let (_, texts) = collect_output(&out);
         let mut ordered: Vec<(f32, String)> = texts
             .iter()
             .filter(|t| ["Film Uno", "Film Due", "Film Tre"].contains(&t.text.as_str()))
@@ -14200,10 +14107,13 @@ mod tests {
         }
         assert_eq!(names, vec!["Film Uno", "Film Due", "Film Tre"]);
 
-        let bars: Vec<Rect> = rects
-            .iter()
-            .filter(|r| r.fill == ACCENT_RED && (r.rect.height() - 4.0).abs() < 0.01)
-            .map(|r| r.rect)
+        let bars: Vec<Rect> = collect_clipped_rects(&out)
+            .into_iter()
+            .filter(|(clip, r)| {
+                r.fill == theme::ACCENT
+                    && (clip.height() - theme::PROGRESS_HEIGHT).abs() < 0.01
+            })
+            .map(|(clip, _)| clip)
             .collect();
         assert_eq!(bars.len(), 3, "progress bars: {bars:?}");
         let width = bars[0].width();
@@ -19802,4 +19712,5 @@ mod tests {
     mod wide_pictures;
     mod tmdb_key;
     mod tmdb_fallback;
+    mod continue_row;
 }

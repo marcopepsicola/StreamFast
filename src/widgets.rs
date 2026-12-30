@@ -24,8 +24,8 @@ mod top_bar_tests;
 
 pub use buttons::{plain_icon_button, primary_button, secondary_button};
 pub use cards::{
-    continue_card, continue_card_missing, continue_card_texture, loading_card, missing_image_card,
-    poster_card, poster_card_texture, rank_number, rank_width,
+    continue_card, continue_card_height, continue_card_missing, continue_card_texture,
+    loading_card, missing_image_card, poster_card, poster_card_texture, rank_number, rank_width,
 };
 pub use field::search_field;
 pub use hero::{hero, hero_facts, hero_name, hero_overview, HeroPicture};
