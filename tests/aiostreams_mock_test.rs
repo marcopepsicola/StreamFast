@@ -439,6 +439,52 @@ fn manifest_keeps_server_order_in_both_search_and_catalogs() {
 }
 
 #[test]
+fn catalog_meta_reads_logo_background_and_landscape_poster_tolerating_bad_shapes() {
+    let (client, handle) = serve_manifest_once(
+        r#"{"metas":[
+            {"id":"tt1","type":"movie","name":"Con immagini","poster":"/p1.jpg",
+             "logo":"/l1.png","background":"/b1.jpg","landscapePoster":"/ls1.jpg"},
+            {"id":"tt2","type":"movie","name":"Solo poster","poster":"/p2.jpg"},
+            {"id":"tt3","type":"movie","name":"Vuoti","poster":"/p3.jpg",
+             "logo":"","background":"","landscapePoster":""},
+            {"id":"tt4","type":"movie","name":"Sbagliati","poster":"/p4.jpg",
+             "logo":5,"background":[],"landscapePoster":false}
+        ]}"#,
+    );
+    let items = client
+        .fetch_catalog("movie", "top")
+        .expect("fetch catalog");
+    handle.join().expect("join catalog server");
+
+    assert_eq!(items.len(), 4);
+    let all = &items[0];
+    assert_eq!(all.id, "tt1");
+    assert_eq!(all.poster.as_deref(), Some("/p1.jpg"));
+    assert_eq!(all.logo.as_deref(), Some("/l1.png"));
+    assert_eq!(all.backdrop.as_deref(), Some("/b1.jpg"));
+    assert_eq!(all.landscape, vec!["/ls1.jpg", "/b1.jpg"]);
+    assert_eq!(all.imdb_id, None);
+    assert_eq!(all.tmdb_id, None);
+
+    let only_poster = &items[1];
+    assert_eq!(only_poster.logo, None);
+    assert_eq!(only_poster.backdrop, None);
+    assert!(only_poster.landscape.is_empty());
+
+    let empty = &items[2];
+    assert_eq!(empty.logo, None);
+    assert_eq!(empty.backdrop, None);
+    assert!(empty.landscape.is_empty());
+
+    let wrong = &items[3];
+    assert_eq!(wrong.id, "tt4");
+    assert_eq!(wrong.poster.as_deref(), Some("/p4.jpg"));
+    assert_eq!(wrong.logo, None);
+    assert_eq!(wrong.backdrop, None);
+    assert!(wrong.landscape.is_empty());
+}
+
+#[test]
 fn mock_client_keeps_36_catalogs_and_hides_tv_genre_and_search_only() {
     let server = MockAioStreamsServer::start().expect("start mock server");
     let client = AioStreamsClient::new(server.default_config());

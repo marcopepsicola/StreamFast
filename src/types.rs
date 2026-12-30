@@ -87,17 +87,25 @@ pub struct Episode {
     pub premiere_date: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct CatalogItem {
     pub id: String,
     pub media_type: String,
     pub name: String,
     pub poster: Option<String>,
     pub backdrop: Option<String>,
+    /// Address of the title logo.
+    pub logo: Option<String>,
+    /// Landscape picture addresses to try in order; never the film or series poster.
+    pub landscape: Vec<String>,
     pub poster_shape: Option<String>,
     pub description: Option<String>,
     pub release_info: Option<String>,
     pub imdb_rating: Option<String>,
+    /// IMDb identifier reported by the catalog.
+    pub imdb_id: Option<String>,
+    /// TMDB identifier reported by the catalog.
+    pub tmdb_id: Option<String>,
     pub progress_percent: Option<f32>,
     pub genres: Vec<String>,
     pub cast: Vec<String>,

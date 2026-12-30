@@ -3,7 +3,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer};
 use ureq::tls::{TlsConfig, TlsProvider};
 use ureq::Agent;
 
@@ -18,6 +19,17 @@ const MAX_OPEN_SEARCHES: usize = 4;
 const JF_MAX_REDIRECTS: usize = 5;
 const JF_REDIRECT_BODY_LIMIT: u64 = 64 * 1024;
 const PROFILE_ACCESS_ERROR: &str = "Impossibile accedere al profilo.";
+
+// Reads a JSON value and falls back to Default on an unexpected shape: one odd field
+// loses the field, never the list.
+fn lenient<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned + Default,
+{
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
 
 fn decode_image_rgba(bytes: &[u8]) -> Result<ImageRgba, String> {
     let img = image::load_from_memory(bytes).map_err(|_| "Immagine illeggibile.".to_string())?;
@@ -139,16 +151,22 @@ struct CatalogMetaDto {
     #[serde(rename = "type")]
     media_type: String,
     name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     poster: Option<String>,
-    #[serde(default, rename = "posterShape")]
+    #[serde(default, rename = "posterShape", deserialize_with = "lenient")]
     poster_shape: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient")]
     description: Option<String>,
-    #[serde(default, rename = "releaseInfo")]
+    #[serde(default, rename = "releaseInfo", deserialize_with = "lenient")]
     release_info: Option<String>,
-    #[serde(default, rename = "imdbRating")]
+    #[serde(default, rename = "imdbRating", deserialize_with = "lenient")]
     imdb_rating: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "lenient")]
+    logo: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    background: Option<String>,
+    #[serde(default, rename = "landscapePoster", deserialize_with = "lenient")]
+    landscape_poster: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -230,23 +248,40 @@ struct JfUser {
 
 #[derive(Debug, Deserialize)]
 struct JfItemsEnvelope {
-    #[serde(default, rename = "Items")]
+    #[serde(default, rename = "Items", deserialize_with = "deserialize_jf_items")]
     items: Vec<JfItem>,
+}
+
+// An item that does not parse (no usable Id) is skipped; the others stay.
+// An Items that is not an array is still an error.
+fn deserialize_jf_items<'de, D>(d: D) -> Result<Vec<JfItem>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(d)?;
+    let serde_json::Value::Array(items) = value else {
+        return Err(serde::de::Error::custom("Items must be an array"));
+    };
+    Ok(items
+        .into_iter()
+        .filter_map(|v| serde_json::from_value::<JfItem>(v).ok())
+        .filter(|it| !it.id.is_empty())
+        .collect())
 }
 
 #[derive(Debug, Deserialize)]
 struct JfUserData {
-    #[serde(default, rename = "PlayedPercentage")]
+    #[serde(default, rename = "PlayedPercentage", deserialize_with = "lenient")]
     played_percentage: Option<f32>,
-    #[serde(default, rename = "PlaybackPositionTicks")]
+    #[serde(default, rename = "PlaybackPositionTicks", deserialize_with = "lenient")]
     playback_position_ticks: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
 struct JfPerson {
-    #[serde(default, rename = "Name")]
+    #[serde(default, rename = "Name", deserialize_with = "lenient")]
     name: String,
-    #[serde(default, rename = "Type")]
+    #[serde(default, rename = "Type", deserialize_with = "lenient")]
     role_type: Option<String>,
 }
 
@@ -254,40 +289,54 @@ struct JfPerson {
 struct JfItem {
     #[serde(rename = "Id")]
     id: String,
-    #[serde(rename = "Name")]
+    #[serde(default, rename = "Name", deserialize_with = "lenient")]
     name: String,
-    #[serde(default, rename = "Type")]
+    #[serde(default, rename = "Type", deserialize_with = "lenient")]
     item_type: Option<String>,
-    #[serde(default, rename = "CollectionType")]
+    #[serde(default, rename = "CollectionType", deserialize_with = "lenient")]
     collection_type: Option<String>,
-    #[serde(default, rename = "Overview")]
+    #[serde(default, rename = "Overview", deserialize_with = "lenient")]
     overview: Option<String>,
-    #[serde(default, rename = "ProductionYear")]
+    #[serde(default, rename = "ProductionYear", deserialize_with = "lenient")]
     production_year: Option<u32>,
-    #[serde(default, rename = "CommunityRating")]
+    #[serde(default, rename = "CommunityRating", deserialize_with = "lenient")]
     community_rating: Option<f32>,
     #[serde(default, rename = "ImageTags")]
     image_tags: Option<serde_json::Value>,
-    #[serde(default, rename = "BackdropImageTags")]
+    #[serde(default, rename = "BackdropImageTags", deserialize_with = "lenient")]
     backdrop_image_tags: Vec<String>,
-    #[serde(default, rename = "UserData")]
+    #[serde(default, rename = "UserData", deserialize_with = "lenient")]
     user_data: Option<JfUserData>,
-    #[serde(default, rename = "Genres")]
+    #[serde(default, rename = "Genres", deserialize_with = "lenient")]
     genres: Vec<String>,
-    #[serde(default, rename = "People")]
+    #[serde(default, rename = "People", deserialize_with = "lenient")]
     people: Vec<JfPerson>,
-    #[serde(default, rename = "IndexNumber")]
+    #[serde(default, rename = "IndexNumber", deserialize_with = "lenient")]
     index_number: Option<u32>,
-    #[serde(default, rename = "ParentIndexNumber")]
+    #[serde(default, rename = "ParentIndexNumber", deserialize_with = "lenient")]
     parent_index_number: Option<u32>,
-    #[serde(default, rename = "SeriesId")]
+    #[serde(default, rename = "SeriesId", deserialize_with = "lenient")]
     series_id: Option<String>,
-    #[serde(default, rename = "SeriesName")]
+    #[serde(default, rename = "SeriesName", deserialize_with = "lenient")]
     series_name: Option<String>,
-    #[serde(default, rename = "RunTimeTicks")]
+    #[serde(default, rename = "RunTimeTicks", deserialize_with = "lenient")]
     run_time_ticks: Option<u64>,
-    #[serde(default, rename = "PremiereDate")]
+    #[serde(default, rename = "PremiereDate", deserialize_with = "lenient")]
     premiere_date: Option<String>,
+    #[serde(default, rename = "ParentLogoItemId", deserialize_with = "lenient")]
+    parent_logo_item_id: Option<String>,
+    #[serde(default, rename = "ParentLogoImageTag", deserialize_with = "lenient")]
+    parent_logo_image_tag: Option<String>,
+    #[serde(default, rename = "ParentThumbItemId", deserialize_with = "lenient")]
+    parent_thumb_item_id: Option<String>,
+    #[serde(default, rename = "ParentThumbImageTag", deserialize_with = "lenient")]
+    parent_thumb_image_tag: Option<String>,
+    #[serde(default, rename = "ParentBackdropItemId", deserialize_with = "lenient")]
+    parent_backdrop_item_id: Option<String>,
+    #[serde(default, rename = "ParentBackdropImageTags", deserialize_with = "lenient")]
+    parent_backdrop_image_tags: Vec<String>,
+    #[serde(default, rename = "ProviderIds")]
+    provider_ids: Option<serde_json::Value>,
     // A Value on purpose: JfItem is used for every item, and an unexpected shape must not break the list.
     #[serde(default)]
     aiostreams: Option<serde_json::Value>,
@@ -734,7 +783,7 @@ impl AioStreamsClient {
             .filter(|s| !s.is_empty())
             .unwrap_or(&sess.user_id);
         let url = format!(
-            "{}/Users/{}/Items/Resume?Recursive=true&IncludeItemTypes=Movie,Episode,Series&Fields=Overview,CommunityRating,ProductionYear,ImageTags,BackdropImageTags,Genres,People&Limit=20",
+            "{}/Users/{}/Items/Resume?Recursive=true&IncludeItemTypes=Movie,Episode,Series&Fields=Overview,CommunityRating,ProductionYear,ImageTags,BackdropImageTags,Genres,People,ProviderIds&Limit=20",
             self.config.base_url,
             percent_encode(uid),
         );
@@ -779,13 +828,9 @@ impl AioStreamsClient {
             } else {
                 None
             };
-            let mut item = self.jf_map_item(it, "movie");
+            let mut item = self.jf_map_item(it, "movie", 560, 85);
             if let Some(lbl) = ep_label {
                 item.name = lbl;
-            }
-            // Higher-quality landscape image for Continue Watching cards
-            if let Some(ref mut p) = item.poster {
-                *p = p.replace("maxWidth=300&quality=78", "maxWidth=560&quality=85");
             }
             items.push(item);
         }
@@ -875,26 +920,7 @@ impl AioStreamsClient {
         Ok(dto
             .metas
             .into_iter()
-            .map(|m| CatalogItem {
-                id: m.id,
-                media_type: m.media_type,
-                name: m.name,
-                poster: m.poster,
-                backdrop: None,
-                poster_shape: m.poster_shape,
-                description: m.description,
-                release_info: m.release_info,
-                imdb_rating: m.imdb_rating.and_then(|v| match v {
-                    serde_json::Value::String(s) => Some(s),
-                    serde_json::Value::Number(n) => Some(n.to_string()),
-                    _ => None,
-                }),
-                progress_percent: None,
-                genres: Vec::new(),
-                cast: Vec::new(),
-                poster_rgba: None,
-                resume_position_secs: None,
-            })
+            .map(catalog_item_from_meta)
             .collect())
     }
 
@@ -918,26 +944,7 @@ impl AioStreamsClient {
         Ok(dto
             .metas
             .into_iter()
-            .map(|m| CatalogItem {
-                id: m.id,
-                media_type: m.media_type,
-                name: m.name,
-                poster: m.poster,
-                backdrop: None,
-                poster_shape: m.poster_shape,
-                description: m.description,
-                release_info: m.release_info,
-                imdb_rating: m.imdb_rating.and_then(|v| match v {
-                    serde_json::Value::String(s) => Some(s),
-                    serde_json::Value::Number(n) => Some(n.to_string()),
-                    _ => None,
-                }),
-                progress_percent: None,
-                genres: Vec::new(),
-                cast: Vec::new(),
-                poster_rgba: None,
-                resume_position_secs: None,
-            })
+            .map(catalog_item_from_meta)
             .collect())
     }
 
@@ -1139,11 +1146,8 @@ impl AioStreamsClient {
                     .filter(|&t| t > 0)
                     .map(|t| (t / 600_000_000) as u32)
                     .filter(|&m| m > 0);
-                let image_url = Some(format!(
-                    "{}/Items/{}/Images/Primary?maxWidth=360&quality=75",
-                    self.config.base_url,
-                    percent_encode(&it.id),
-                ));
+                let own_primary = jf_image_tag(it.image_tags.as_ref(), "Primary");
+                let image_url = Some(self.jf_image_address(&it.id, "Primary", own_primary, 360, 75));
                 let premiere_date = it.premiere_date.as_deref().and_then(format_iso_date_it);
                 Episode {
                     id: it.id,
@@ -1468,7 +1472,7 @@ impl AioStreamsClient {
     fn jf_search(&self, query: &str) -> Result<Vec<CatalogItem>, String> {
         let sess = self.jf_ensure_session()?;
         let url = format!(
-            "{}/Users/{}/Items?SearchTerm={}&Recursive=true&IncludeItemTypes=Movie,Series&Fields=Overview,CommunityRating,ProductionYear,ImageTags,BackdropImageTags,Genres,People&Limit=40",
+            "{}/Users/{}/Items?SearchTerm={}&Recursive=true&IncludeItemTypes=Movie,Series&Fields=Overview,CommunityRating,ProductionYear,ImageTags,BackdropImageTags,Genres,People,ProviderIds&Limit=40",
             self.config.base_url,
             percent_encode(&sess.user_id),
             percent_encode(query),
@@ -1480,37 +1484,108 @@ impl AioStreamsClient {
         Ok(env
             .items
             .into_iter()
-            .map(|it| self.jf_map_item(it, "movie"))
+            .map(|it| self.jf_map_item(it, "movie", 300, 78))
             .collect())
     }
 
-    fn jf_map_item(&self, it: JfItem, fallback_type: &str) -> CatalogItem {
-        let primary_tag = it
-            .image_tags
-            .as_ref()
-            .and_then(|v| v.get("Primary"))
-            .and_then(|v| v.as_str());
-        let poster = Some(match primary_tag {
-            Some(tag) if !tag.is_empty() => format!(
-                "{}/Items/{}/Images/Primary?tag={}&maxWidth=300&quality=78",
-                self.config.base_url,
-                percent_encode(&it.id),
-                percent_encode(tag),
-            ),
-            _ => format!(
-                "{}/Items/{}/Images/Primary?maxWidth=300&quality=78",
-                self.config.base_url,
-                percent_encode(&it.id),
-            ),
-        });
-        let backdrop = it.backdrop_image_tags.first().map(|tag| {
-            format!(
-                "{}/Items/{}/Images/Backdrop/0?tag={}&maxWidth=960&quality=78",
-                self.config.base_url,
-                percent_encode(&it.id),
-                percent_encode(tag),
-            )
-        });
+    // `{base}/Items/{id}/Images/{kind}?tag={tag}&maxWidth={w}&quality={q}`, tag left out when absent.
+    fn jf_image_address(
+        &self,
+        id: &str,
+        kind: &str,
+        tag: Option<&str>,
+        width: u32,
+        quality: u32,
+    ) -> String {
+        let mut url = format!(
+            "{}/Items/{}/Images/{}?",
+            self.config.base_url,
+            percent_encode(id),
+            kind,
+        );
+        if let Some(tag) = tag.filter(|t| !t.is_empty()) {
+            url.push_str(&format!("tag={}&", percent_encode(tag)));
+        }
+        url.push_str(&format!("maxWidth={width}&quality={quality}"));
+        url
+    }
+
+    fn jf_map_item(
+        &self,
+        it: JfItem,
+        fallback_type: &str,
+        poster_width: u32,
+        poster_quality: u32,
+    ) -> CatalogItem {
+        let image_tags = it.image_tags.as_ref();
+        let own_primary = jf_image_tag(image_tags, "Primary");
+        let own_logo = jf_image_tag(image_tags, "Logo");
+        let own_thumb = jf_image_tag(image_tags, "Thumb");
+        let is_episode = it.item_type.as_deref() == Some("Episode");
+        let series_id = it.series_id.as_deref();
+        let poster = Some(self.jf_image_address(
+            &it.id,
+            "Primary",
+            own_primary,
+            poster_width,
+            poster_quality,
+        ));
+        let own_backdrop = it
+            .backdrop_image_tags
+            .iter()
+            .find(|t| !t.is_empty())
+            .map(|tag| self.jf_image_address(&it.id, "Backdrop/0", Some(tag), 1280, 78));
+        let parent_backdrop = it
+            .parent_backdrop_image_tags
+            .iter()
+            .find(|t| !t.is_empty())
+            .and_then(|tag| {
+                let (id, tag) =
+                    jf_parent_target(it.parent_backdrop_item_id.as_deref(), series_id, tag)?;
+                Some(self.jf_image_address(id, "Backdrop/0", Some(tag), 1280, 78))
+            });
+        let backdrop = if is_episode {
+            parent_backdrop.or(own_backdrop)
+        } else {
+            own_backdrop
+        };
+        let own_logo_address =
+            own_logo.map(|tag| self.jf_image_address(&it.id, "Logo", Some(tag), 500, 90));
+        let parent_logo = it
+            .parent_logo_image_tag
+            .as_deref()
+            .filter(|t| !t.is_empty())
+            .and_then(|tag| {
+                let (id, tag) = jf_parent_target(it.parent_logo_item_id.as_deref(), series_id, tag)?;
+                Some(self.jf_image_address(id, "Logo", Some(tag), 500, 90))
+            });
+        let logo = if is_episode {
+            parent_logo.or(own_logo_address)
+        } else {
+            own_logo_address
+        };
+        let mut landscape = Vec::new();
+        if is_episode {
+            landscape.push(self.jf_image_address(&it.id, "Primary", own_primary, 560, 85));
+            if let Some(tag) = it
+                .parent_thumb_image_tag
+                .as_deref()
+                .filter(|t| !t.is_empty())
+            {
+                if let Some((id, tag)) =
+                    jf_parent_target(it.parent_thumb_item_id.as_deref(), series_id, tag)
+                {
+                    landscape.push(self.jf_image_address(id, "Thumb", Some(tag), 560, 85));
+                }
+            }
+        } else if let Some(tag) = own_thumb {
+            landscape.push(self.jf_image_address(&it.id, "Thumb", Some(tag), 560, 85));
+        }
+        if let Some(url) = &backdrop {
+            landscape.push(url.clone());
+        }
+        let imdb_id = jf_provider_id(it.provider_ids.as_ref(), "Imdb");
+        let tmdb_id = jf_provider_id(it.provider_ids.as_ref(), "Tmdb");
         let item_media_type = match it.item_type.as_deref() {
             Some("Series") => "series".to_string(),
             Some("Movie") => "movie".to_string(),
@@ -1543,10 +1618,14 @@ impl AioStreamsClient {
             name: it.name,
             poster,
             backdrop,
+            logo,
+            landscape,
             poster_shape: Some("poster".to_string()),
             description: it.overview,
             release_info: it.production_year.map(|y| y.to_string()),
             imdb_rating: it.community_rating.map(|r| format!("{r:.1}")),
+            imdb_id,
+            tmdb_id,
             progress_percent,
             genres: it.genres.into_iter().take(4).collect(),
             cast,
@@ -1558,7 +1637,7 @@ impl AioStreamsClient {
     fn jf_fetch_catalog(&self, media_type: &str, catalog_id: &str) -> Result<Vec<CatalogItem>, String> {
         let sess = self.jf_ensure_session()?;
         let url = format!(
-            "{}/Users/{}/Items?ParentId={}&Recursive=true&IncludeItemTypes=Movie,Series&Fields=Overview,CommunityRating,ProductionYear,ImageTags,BackdropImageTags,Genres,People&Limit=60",
+            "{}/Users/{}/Items?ParentId={}&Recursive=true&IncludeItemTypes=Movie,Series&Fields=Overview,CommunityRating,ProductionYear,ImageTags,BackdropImageTags,Genres,People,ProviderIds&Limit=60",
             self.config.base_url,
             percent_encode(&sess.user_id),
             percent_encode(catalog_id),
@@ -1575,7 +1654,7 @@ impl AioStreamsClient {
         Ok(env
             .items
             .into_iter()
-            .map(|it| self.jf_map_item(it, fallback_type))
+            .map(|it| self.jf_map_item(it, fallback_type, 300, 78))
             .collect())
     }
 
@@ -2063,6 +2142,70 @@ fn ensure_not_redirect(resp: &ureq::http::Response<ureq::Body>) -> Result<(), Ht
 
 fn parse_json<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, String> {
     serde_json::from_slice(body).map_err(|_| HttpError::Unreadable.into_string())
+}
+
+fn jf_image_tag<'a>(image_tags: Option<&'a serde_json::Value>, kind: &str) -> Option<&'a str> {
+    image_tags
+        .and_then(|v| v.get(kind))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+}
+
+// A parent tag belongs to the parent id, or to SeriesId when the Parent*ItemId is missing;
+// with neither there is no address, and the item's own id is never paired with a parent tag.
+fn jf_parent_target<'a>(
+    parent_id: Option<&'a str>,
+    series_id: Option<&'a str>,
+    tag: &'a str,
+) -> Option<(&'a str, &'a str)> {
+    let id = parent_id
+        .filter(|s| !s.is_empty())
+        .or_else(|| series_id.filter(|s| !s.is_empty()))?;
+    Some((id, tag))
+}
+
+fn jf_provider_id(provider_ids: Option<&serde_json::Value>, key: &str) -> Option<String> {
+    match provider_ids?.get(key)? {
+        serde_json::Value::String(s) if !s.is_empty() => Some(s.clone()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn catalog_item_from_meta(m: CatalogMetaDto) -> CatalogItem {
+    let logo = m.logo.filter(|s| !s.is_empty());
+    let background = m.background.filter(|s| !s.is_empty());
+    let mut landscape = Vec::new();
+    if let Some(url) = m.landscape_poster.filter(|s| !s.is_empty()) {
+        landscape.push(url);
+    }
+    if let Some(url) = &background {
+        landscape.push(url.clone());
+    }
+    CatalogItem {
+        id: m.id,
+        media_type: m.media_type,
+        name: m.name,
+        poster: m.poster,
+        backdrop: background,
+        logo,
+        landscape,
+        poster_shape: m.poster_shape,
+        description: m.description,
+        release_info: m.release_info,
+        imdb_rating: m.imdb_rating.and_then(|v| match v {
+            serde_json::Value::String(s) => Some(s),
+            serde_json::Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        }),
+        imdb_id: None,
+        tmdb_id: None,
+        progress_percent: None,
+        genres: Vec::new(),
+        cast: Vec::new(),
+        poster_rgba: None,
+        resume_position_secs: None,
+    }
 }
 
 fn normalize_config_url(config: &mut AioConfig) -> (String, bool) {

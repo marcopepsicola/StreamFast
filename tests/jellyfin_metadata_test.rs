@@ -313,6 +313,10 @@ fn handle_scripted_jf_conn(stream: &mut TcpStream, views_json: &str, items_json:
         send_json(stream, "200 OK", items_json);
         return;
     }
+    if method == "GET" && path == "/jellyfin/Users/u1/Items/Resume" {
+        send_json(stream, "200 OK", items_json);
+        return;
+    }
     send_json(stream, "404 Not Found", r#"{"error":"not found"}"#);
 }
 
@@ -1772,4 +1776,352 @@ fn test_jellyfin_get_follows_raw_utf8_location() {
 
     stop.store(true, Ordering::Relaxed);
     handle.join().unwrap();
+}
+
+fn jf_addr(base: &str, id: &str, kind: &str, tag: Option<&str>, width: u32, quality: u32) -> String {
+    match tag {
+        Some(tag) => format!("{base}/Items/{id}/Images/{kind}?tag={tag}&maxWidth={width}&quality={quality}"),
+        None => format!("{base}/Items/{id}/Images/{kind}?maxWidth={width}&quality={quality}"),
+    }
+}
+
+const NO_VIEWS: &str = r#"{"Items":[]}"#;
+
+#[test]
+fn film_with_all_pictures_maps_poster_logo_backdrop_and_landscape_in_order() {
+    let srv = ScriptedJellyfinServer::start(
+        NO_VIEWS,
+        r#"{"Items":[{
+            "Id":"m1","Name":"Film","Type":"Movie",
+            "ImageTags":{"Primary":"p","Logo":"l","Thumb":"t"},
+            "BackdropImageTags":["b"],
+            "ProviderIds":{"Imdb":"tt1","Tmdb":"11"}
+        }]}"#,
+    );
+    let items = srv
+        .client()
+        .fetch_catalog("movie", "v_movies")
+        .expect("fetch_catalog");
+    assert_eq!(items.len(), 1);
+    let item = &items[0];
+    let base = &srv.base_url;
+    assert_eq!(item.poster.as_deref(), Some(jf_addr(base, "m1", "Primary", Some("p"), 300, 78).as_str()));
+    assert_eq!(item.logo.as_deref(), Some(jf_addr(base, "m1", "Logo", Some("l"), 500, 90).as_str()));
+    assert_eq!(item.backdrop.as_deref(), Some(jf_addr(base, "m1", "Backdrop/0", Some("b"), 1280, 78).as_str()));
+    assert_eq!(
+        item.landscape,
+        vec![
+            jf_addr(base, "m1", "Thumb", Some("t"), 560, 85),
+            jf_addr(base, "m1", "Backdrop/0", Some("b"), 1280, 78),
+        ]
+    );
+    assert_eq!(item.imdb_id.as_deref(), Some("tt1"));
+    assert_eq!(item.tmdb_id.as_deref(), Some("11"));
+}
+
+#[test]
+fn film_with_only_primary_has_no_logo_backdrop_or_landscape() {
+    let srv = ScriptedJellyfinServer::start(
+        NO_VIEWS,
+        r#"{"Items":[{"Id":"m1","Name":"Film","Type":"Movie","ImageTags":{"Primary":"p"}}]}"#,
+    );
+    let items = srv
+        .client()
+        .fetch_catalog("movie", "v_movies")
+        .expect("fetch_catalog");
+    let item = &items[0];
+    let base = &srv.base_url;
+    assert_eq!(item.poster.as_deref(), Some(jf_addr(base, "m1", "Primary", Some("p"), 300, 78).as_str()));
+    assert_eq!(item.logo, None);
+    assert_eq!(item.backdrop, None);
+    assert!(item.landscape.is_empty());
+}
+
+#[test]
+fn film_with_only_backdrop_uses_it_for_landscape_and_untagged_poster() {
+    let srv = ScriptedJellyfinServer::start(
+        NO_VIEWS,
+        r#"{"Items":[{"Id":"m1","Name":"Film","Type":"Movie","BackdropImageTags":["b"]}]}"#,
+    );
+    let items = srv
+        .client()
+        .fetch_catalog("movie", "v_movies")
+        .expect("fetch_catalog");
+    let item = &items[0];
+    let base = &srv.base_url;
+    assert_eq!(item.poster.as_deref(), Some(jf_addr(base, "m1", "Primary", None, 300, 78).as_str()));
+    assert_eq!(item.logo, None);
+    let backdrop = jf_addr(base, "m1", "Backdrop/0", Some("b"), 1280, 78);
+    assert_eq!(item.backdrop.as_deref(), Some(backdrop.as_str()));
+    assert_eq!(item.landscape, vec![backdrop]);
+}
+
+#[test]
+fn series_maps_pictures_like_a_film() {
+    let srv = ScriptedJellyfinServer::start(
+        NO_VIEWS,
+        r#"{"Items":[{
+            "Id":"s1","Name":"Serie","Type":"Series",
+            "ImageTags":{"Primary":"p","Logo":"l","Thumb":"t"},
+            "BackdropImageTags":["b"]
+        }]}"#,
+    );
+    let items = srv
+        .client()
+        .fetch_catalog("series", "v_series")
+        .expect("fetch_catalog");
+    let item = &items[0];
+    let base = &srv.base_url;
+    assert_eq!(item.media_type, "series");
+    assert_eq!(item.poster.as_deref(), Some(jf_addr(base, "s1", "Primary", Some("p"), 300, 78).as_str()));
+    assert_eq!(item.logo.as_deref(), Some(jf_addr(base, "s1", "Logo", Some("l"), 500, 90).as_str()));
+    assert_eq!(item.backdrop.as_deref(), Some(jf_addr(base, "s1", "Backdrop/0", Some("b"), 1280, 78).as_str()));
+    assert_eq!(
+        item.landscape,
+        vec![
+            jf_addr(base, "s1", "Thumb", Some("t"), 560, 85),
+            jf_addr(base, "s1", "Backdrop/0", Some("b"), 1280, 78),
+        ]
+    );
+}
+
+#[test]
+fn resume_episode_with_all_pictures_uses_parent_ids_and_own_primary() {
+    let srv = ScriptedJellyfinServer::start(
+        NO_VIEWS,
+        r#"{"Items":[{
+            "Id":"e3","Name":"Ep","Type":"Episode","SeriesId":"s1","SeriesName":"Serie",
+            "ImageTags":{"Primary":"p3"},"BackdropImageTags":[],
+            "ParentLogoItemId":"s1","ParentLogoImageTag":"sl",
+            "ParentThumbItemId":"s1","ParentThumbImageTag":"st",
+            "ParentBackdropItemId":"s1","ParentBackdropImageTags":["sb"],
+            "SeriesPrimaryImageTag":"sp",
+            "ProviderIds":{"Imdb":"tt9","Tmdb":42}
+        }]}"#,
+    );
+    let list = srv
+        .client()
+        .fetch_resume_list(None)
+        .expect("fetch_resume_list");
+    assert_eq!(list.items.len(), 1);
+    let item = &list.items[0];
+    let base = &srv.base_url;
+    assert_eq!(item.poster.as_deref(), Some(jf_addr(base, "e3", "Primary", Some("p3"), 560, 85).as_str()));
+    assert_eq!(item.logo.as_deref(), Some(jf_addr(base, "s1", "Logo", Some("sl"), 500, 90).as_str()));
+    assert_eq!(item.backdrop.as_deref(), Some(jf_addr(base, "s1", "Backdrop/0", Some("sb"), 1280, 78).as_str()));
+    assert_eq!(
+        item.landscape,
+        vec![
+            jf_addr(base, "e3", "Primary", Some("p3"), 560, 85),
+            jf_addr(base, "s1", "Thumb", Some("st"), 560, 85),
+            jf_addr(base, "s1", "Backdrop/0", Some("sb"), 1280, 78),
+        ]
+    );
+    assert_eq!(item.imdb_id.as_deref(), Some("tt9"));
+    assert_eq!(item.tmdb_id.as_deref(), Some("42"));
+    assert!(!item
+        .landscape
+        .contains(&jf_addr(base, "s1", "Primary", Some("sp"), 560, 85)));
+    assert!(!item.landscape.contains(&jf_addr(base, "e3", "Primary", Some("sp"), 560, 85)));
+}
+
+#[test]
+fn resume_episode_without_own_picture_starts_with_untagged_primary_then_series_pictures() {
+    let srv = ScriptedJellyfinServer::start(
+        NO_VIEWS,
+        r#"{"Items":[{
+            "Id":"e4","Name":"Ep","Type":"Episode","SeriesId":"s1","SeriesName":"Serie",
+            "ImageTags":{},"BackdropImageTags":[],
+            "ParentLogoItemId":"s1","ParentLogoImageTag":"sl",
+            "ParentThumbItemId":"s1","ParentThumbImageTag":"st",
+            "ParentBackdropItemId":"s1","ParentBackdropImageTags":["sb"]
+        }]}"#,
+    );
+    let list = srv
+        .client()
+        .fetch_resume_list(None)
+        .expect("fetch_resume_list");
+    let item = &list.items[0];
+    let base = &srv.base_url;
+    let still = jf_addr(base, "e4", "Primary", None, 560, 85);
+    assert_eq!(item.poster.as_deref(), Some(still.as_str()));
+    assert_eq!(item.logo.as_deref(), Some(jf_addr(base, "s1", "Logo", Some("sl"), 500, 90).as_str()));
+    assert_eq!(item.backdrop.as_deref(), Some(jf_addr(base, "s1", "Backdrop/0", Some("sb"), 1280, 78).as_str()));
+    assert_eq!(
+        item.landscape,
+        vec![
+            still,
+            jf_addr(base, "s1", "Thumb", Some("st"), 560, 85),
+            jf_addr(base, "s1", "Backdrop/0", Some("sb"), 1280, 78),
+        ]
+    );
+}
+
+#[test]
+fn episode_parent_tags_without_parent_item_ids_use_series_id() {
+    let srv = ScriptedJellyfinServer::start(
+        NO_VIEWS,
+        r#"{"Items":[{
+            "Id":"e5","Name":"Ep","Type":"Episode","SeriesId":"s1","SeriesName":"Serie",
+            "ImageTags":{"Primary":"p5"},"BackdropImageTags":[],
+            "ParentLogoImageTag":"sl","ParentThumbImageTag":"st",
+            "ParentBackdropImageTags":["sb"]
+        }]}"#,
+    );
+    let list = srv
+        .client()
+        .fetch_resume_list(None)
+        .expect("fetch_resume_list");
+    let item = &list.items[0];
+    let base = &srv.base_url;
+    assert_eq!(item.poster.as_deref(), Some(jf_addr(base, "e5", "Primary", Some("p5"), 560, 85).as_str()));
+    assert_eq!(item.logo.as_deref(), Some(jf_addr(base, "s1", "Logo", Some("sl"), 500, 90).as_str()));
+    assert_eq!(item.backdrop.as_deref(), Some(jf_addr(base, "s1", "Backdrop/0", Some("sb"), 1280, 78).as_str()));
+    assert_eq!(
+        item.landscape,
+        vec![
+            jf_addr(base, "e5", "Primary", Some("p5"), 560, 85),
+            jf_addr(base, "s1", "Thumb", Some("st"), 560, 85),
+            jf_addr(base, "s1", "Backdrop/0", Some("sb"), 1280, 78),
+        ]
+    );
+}
+
+#[test]
+fn episode_without_any_parent_field_falls_back_to_own_pictures() {
+    let srv = ScriptedJellyfinServer::start(
+        NO_VIEWS,
+        r#"{"Items":[{
+            "Id":"e6","Name":"Ep","Type":"Episode","SeriesId":"s1","SeriesName":"Serie",
+            "ImageTags":{"Primary":"p6","Logo":"el"},"BackdropImageTags":["eb"]
+        }]}"#,
+    );
+    let list = srv
+        .client()
+        .fetch_resume_list(None)
+        .expect("fetch_resume_list");
+    let item = &list.items[0];
+    let base = &srv.base_url;
+    assert_eq!(item.poster.as_deref(), Some(jf_addr(base, "e6", "Primary", Some("p6"), 560, 85).as_str()));
+    assert_eq!(item.logo.as_deref(), Some(jf_addr(base, "e6", "Logo", Some("el"), 500, 90).as_str()));
+    assert_eq!(item.backdrop.as_deref(), Some(jf_addr(base, "e6", "Backdrop/0", Some("eb"), 1280, 78).as_str()));
+    assert_eq!(
+        item.landscape,
+        vec![
+            jf_addr(base, "e6", "Primary", Some("p6"), 560, 85),
+            jf_addr(base, "e6", "Backdrop/0", Some("eb"), 1280, 78),
+        ]
+    );
+}
+
+#[test]
+fn resume_uses_560_poster_and_catalog_and_search_use_300() {
+    let srv = ScriptedJellyfinServer::start(
+        NO_VIEWS,
+        r#"{"Items":[{"Id":"m1","Name":"Film","Type":"Movie","ImageTags":{"Primary":"p"}}]}"#,
+    );
+    let client = srv.client();
+    let base = &srv.base_url;
+    let catalog = client.fetch_catalog("movie", "v_movies").expect("catalog");
+    assert_eq!(
+        catalog[0].poster.as_deref(),
+        Some(jf_addr(base, "m1", "Primary", Some("p"), 300, 78).as_str())
+    );
+    let search = client.search("Film", &[]).expect("search");
+    assert_eq!(
+        search[0].poster.as_deref(),
+        Some(jf_addr(base, "m1", "Primary", Some("p"), 300, 78).as_str())
+    );
+    let resume = client.fetch_resume_list(None).expect("resume");
+    assert_eq!(
+        resume.items[0].poster.as_deref(),
+        Some(jf_addr(base, "m1", "Primary", Some("p"), 560, 85).as_str())
+    );
+}
+
+#[test]
+fn unexpected_shapes_lose_only_the_field_not_the_item() {
+    let srv = ScriptedJellyfinServer::start(
+        NO_VIEWS,
+        r#"{"Items":[
+            {"Id":"a1","Name":"Primo","Type":"Movie","ImageTags":{"Primary":"pa"},"ProviderIds":{"Imdb":"tt1"}},
+            {"Id":"a2","Name":"Cattivo","Type":"Movie",
+             "ImageTags":[],"BackdropImageTags":null,"ParentLogoImageTag":5,
+             "ParentBackdropImageTags":"x","ProviderIds":"x","People":null,
+             "Genres":3,"UserData":[],"CommunityRating":"x","ProductionYear":"x"},
+            {"Id":"a3","Name":"Terzo","Type":"Movie","ImageTags":{"Primary":"pc"}}
+        ]}"#,
+    );
+    let items = srv
+        .client()
+        .fetch_catalog("movie", "v_movies")
+        .expect("fetch_catalog");
+    assert_eq!(items.len(), 3);
+    let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids, vec!["a1", "a2", "a3"]);
+    let base = &srv.base_url;
+    assert_eq!(items[0].poster.as_deref(), Some(jf_addr(base, "a1", "Primary", Some("pa"), 300, 78).as_str()));
+    assert_eq!(items[0].imdb_id.as_deref(), Some("tt1"));
+    let bad = &items[1];
+    assert_eq!(bad.name, "Cattivo");
+    assert_eq!(bad.media_type, "movie");
+    assert_eq!(bad.poster.as_deref(), Some(jf_addr(base, "a2", "Primary", None, 300, 78).as_str()));
+    assert_eq!(bad.logo, None);
+    assert_eq!(bad.backdrop, None);
+    assert!(bad.landscape.is_empty());
+    assert_eq!(bad.imdb_rating, None);
+    assert_eq!(bad.release_info, None);
+    assert!(bad.genres.is_empty());
+    assert!(bad.cast.is_empty());
+    assert_eq!(bad.imdb_id, None);
+    assert_eq!(bad.tmdb_id, None);
+    assert_eq!(items[2].poster.as_deref(), Some(jf_addr(base, "a3", "Primary", Some("pc"), 300, 78).as_str()));
+}
+
+#[test]
+fn item_without_usable_id_is_skipped_and_others_stay() {
+    let srv = ScriptedJellyfinServer::start(
+        NO_VIEWS,
+        r#"{"Items":[
+            {"Id":"a1","Name":"Primo","Type":"Movie"},
+            {"Name":"Senza id","Type":"Movie"},
+            {"Id":7,"Name":"Id numerico","Type":"Movie"},
+            {"Id":"a3","Name":"Terzo","Type":"Movie"}
+        ]}"#,
+    );
+    let items = srv
+        .client()
+        .fetch_catalog("movie", "v_movies")
+        .expect("fetch_catalog");
+    let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids, vec!["a1", "a3"]);
+}
+
+#[test]
+fn provider_ids_number_is_read_as_text_and_other_shapes_are_none() {
+    let srv = ScriptedJellyfinServer::start(
+        NO_VIEWS,
+        r#"{"Items":[
+            {"Id":"p1","Name":"Numero","Type":"Movie","ProviderIds":{"Imdb":"tt1","Tmdb":42}},
+            {"Id":"p2","Name":"Forme","Type":"Movie","ProviderIds":{"Imdb":true,"Tmdb":null}},
+            {"Id":"p3","Name":"Vuoti","Type":"Movie","ProviderIds":{"Imdb":"","Tmdb":""}}
+        ]}"#,
+    );
+    let items = srv
+        .client()
+        .fetch_catalog("movie", "v_movies")
+        .expect("fetch_catalog");
+    assert_eq!(items[0].imdb_id.as_deref(), Some("tt1"));
+    assert_eq!(items[0].tmdb_id.as_deref(), Some("42"));
+    assert_eq!(items[1].imdb_id, None);
+    assert_eq!(items[1].tmdb_id, None);
+    assert_eq!(items[2].imdb_id, None);
+    assert_eq!(items[2].tmdb_id, None);
+}
+
+#[test]
+fn items_that_is_not_an_array_stays_an_error() {
+    let srv = ScriptedJellyfinServer::start(NO_VIEWS, r#"{"Items":{}}"#);
+    let res = srv.client().fetch_catalog("movie", "v_movies");
+    assert!(res.is_err());
 }

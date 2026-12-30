@@ -2532,6 +2532,148 @@ mod tests {
     }
 
     #[test]
+    fn catalog_search_and_resume_each_make_one_non_image_request_after_login() {
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        let client = AioStreamsClient::new(server.default_config());
+        let manifest = client.fetch_manifest().expect("manifest");
+        assert_eq!(manifest.catalogs.len(), 36);
+
+        server.clear_requests();
+        client
+            .fetch_catalog(&manifest.catalogs[0].media_type, &manifest.catalogs[0].id)
+            .expect("catalog");
+        let reqs = server.requests();
+        assert_eq!(
+            reqs.len(),
+            1,
+            "catalog requests: {:?}",
+            reqs.iter().map(|r| &r.target).collect::<Vec<_>>()
+        );
+        assert_eq!(reqs[0].host, MockHost::Instance);
+        assert!(!reqs[0].target.contains("/Images/"), "catalog fetched an image: {}", reqs[0].target);
+
+        server.clear_requests();
+        client.search("a", &manifest.catalogs).expect("search");
+        let reqs = server.requests();
+        assert_eq!(
+            reqs.len(),
+            1,
+            "search requests: {:?}",
+            reqs.iter().map(|r| &r.target).collect::<Vec<_>>()
+        );
+        assert_eq!(reqs[0].host, MockHost::Instance);
+        assert!(!reqs[0].target.contains("/Images/"), "search fetched an image: {}", reqs[0].target);
+
+        server.clear_requests();
+        client.fetch_resume_list(None).expect("resume");
+        let reqs = server.requests();
+        assert_eq!(
+            reqs.len(),
+            1,
+            "resume requests: {:?}",
+            reqs.iter().map(|r| &r.target).collect::<Vec<_>>()
+        );
+        assert_eq!(reqs[0].host, MockHost::Instance);
+        assert!(!reqs[0].target.contains("/Images/"), "resume fetched an image: {}", reqs[0].target);
+    }
+
+    #[test]
+    fn resume_item_landscapes_follow_episode_and_movie_rules() {
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        let client = AioStreamsClient::new(server.default_config());
+        let resume = client.fetch_resume_list(None).expect("resume");
+        let base = server.base_url();
+        let addr = |id: &str, kind: &str, tag: Option<&str>, w: u32, q: u32| match tag {
+            Some(tag) => format!("{base}/Items/{id}/Images/{kind}?tag={tag}&maxWidth={w}&quality={q}"),
+            None => format!("{base}/Items/{id}/Images/{kind}?maxWidth={w}&quality={q}"),
+        };
+        let ids: Vec<&str> = resume.items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                EPISODE_WITH_IMAGE,
+                MOVIE_WITH_THUMB,
+                EPISODE_WITHOUT_IMAGE,
+                MOVIE_ONLY_BACKDROP,
+                MOVIE_NO_IMAGES
+            ]
+        );
+        let by_id = |id: &str| {
+            resume
+                .items
+                .iter()
+                .find(|i| i.id == id)
+                .expect("resume item")
+        };
+
+        let ep_with = by_id(EPISODE_WITH_IMAGE);
+        assert_eq!(
+            ep_with.landscape,
+            vec![
+                addr(EPISODE_WITH_IMAGE, "Primary", Some(&primary_tag(EPISODE_WITH_IMAGE)), 560, 85),
+                addr(SERIES_WITH_LOGO, "Thumb", Some(&thumb_tag(SERIES_WITH_LOGO)), 560, 85),
+                addr(SERIES_WITH_LOGO, "Backdrop/0", Some(&backdrop_tag(SERIES_WITH_LOGO)), 1280, 78),
+            ]
+        );
+        assert_eq!(
+            ep_with.poster.as_deref(),
+            Some(addr(EPISODE_WITH_IMAGE, "Primary", Some(&primary_tag(EPISODE_WITH_IMAGE)), 560, 85).as_str())
+        );
+        assert_eq!(
+            ep_with.logo.as_deref(),
+            Some(addr(SERIES_WITH_LOGO, "Logo", Some(&logo_tag(SERIES_WITH_LOGO)), 500, 90).as_str())
+        );
+
+        let movie_thumb = by_id(MOVIE_WITH_THUMB);
+        assert_eq!(
+            movie_thumb.landscape,
+            vec![
+                addr(MOVIE_WITH_THUMB, "Thumb", Some(&thumb_tag(MOVIE_WITH_THUMB)), 560, 85),
+                addr(MOVIE_WITH_THUMB, "Backdrop/0", Some(&backdrop_tag(MOVIE_WITH_THUMB)), 1280, 78),
+            ]
+        );
+        assert_eq!(
+            movie_thumb.logo.as_deref(),
+            Some(addr(MOVIE_WITH_THUMB, "Logo", Some(&logo_tag(MOVIE_WITH_THUMB)), 500, 90).as_str())
+        );
+
+        let ep_without = by_id(EPISODE_WITHOUT_IMAGE);
+        assert_eq!(
+            ep_without.landscape,
+            vec![
+                addr(EPISODE_WITHOUT_IMAGE, "Primary", None, 560, 85),
+                addr(SERIES_NO_LOGO, "Backdrop/0", Some(&backdrop_tag(SERIES_NO_LOGO)), 1280, 78),
+            ]
+        );
+        assert_eq!(ep_without.logo, None);
+        assert_eq!(
+            ep_without.backdrop.as_deref(),
+            Some(addr(SERIES_NO_LOGO, "Backdrop/0", Some(&backdrop_tag(SERIES_NO_LOGO)), 1280, 78).as_str())
+        );
+
+        let only_backdrop = by_id(MOVIE_ONLY_BACKDROP);
+        assert_eq!(
+            only_backdrop.landscape,
+            vec![addr(MOVIE_ONLY_BACKDROP, "Backdrop/0", Some(&backdrop_tag(MOVIE_ONLY_BACKDROP)), 1280, 78)]
+        );
+        assert_eq!(only_backdrop.logo, None);
+
+        let no_images = by_id(MOVIE_NO_IMAGES);
+        assert!(no_images.landscape.is_empty());
+        assert_eq!(no_images.logo, None);
+        assert_eq!(no_images.backdrop, None);
+        assert_eq!(
+            no_images.poster.as_deref(),
+            Some(addr(MOVIE_NO_IMAGES, "Primary", None, 560, 85).as_str())
+        );
+
+        let img = client
+            .fetch_image(&movie_thumb.landscape[0])
+            .expect("first landscape address downloads");
+        assert!(img.width > 0 && img.height > 0);
+    }
+
+    #[test]
     fn client_image_addresses_carry_no_api_key() {
         let server = MockJellyfinServer::start().expect("start mock jellyfin");
         let client = AioStreamsClient::new(server.default_config());
@@ -2563,6 +2705,12 @@ mod tests {
             }
             if let Some(url) = &item.backdrop {
                 assert!(!url.contains("api_key"), "backdrop url carries api_key: {url}");
+            }
+            if let Some(url) = &item.logo {
+                assert!(!url.contains("api_key"), "logo url carries api_key: {url}");
+            }
+            for url in &item.landscape {
+                assert!(!url.contains("api_key"), "landscape url carries api_key: {url}");
             }
         }
         for item in &resume.items {

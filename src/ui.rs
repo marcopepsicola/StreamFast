@@ -8058,6 +8058,7 @@ mod tests {
                 cast: vec!["Actor A".into()],
                 poster_rgba: None,
                 resume_position_secs: None,
+                ..Default::default()
             },
         );
         app.selected_item_id = Some("s1".into());
@@ -8180,6 +8181,7 @@ mod tests {
             cast: vec!["Actor One".into(), "Actor Two".into(), "Actor Three".into(), "Actor Four".into(), "Actor Five".into(), "Actor Six".into()],
             poster_rgba: None,
             resume_position_secs: None,
+            ..Default::default()
         };
         let cur = mk_movie("m0", "Titolo Corrente Lunghissimo Che Non Deve Debordare Dalla Banner Area", vec!["Sci-Fi", "Action"]);
         app.items_by_id.insert("m0".into(), cur.clone());
@@ -8265,6 +8267,7 @@ mod tests {
             ],
             poster_rgba: None,
             resume_position_secs: None,
+            ..Default::default()
         };
         let cur = mk_movie(
             "m0",
@@ -8577,6 +8580,7 @@ mod tests {
                 cast: Vec::new(),
                 poster_rgba: None,
                 resume_position_secs: None,
+                ..Default::default()
             })
             .collect();
         let mut posters = PosterShelf::new();
@@ -9334,6 +9338,7 @@ mod tests {
                 cast: Vec::new(),
                 poster_rgba: None,
                 resume_position_secs: None,
+                ..Default::default()
             },
         );
         app.catalog_rows.insert(
@@ -10498,6 +10503,7 @@ mod tests {
             cast: Vec::new(),
             poster_rgba: None,
             resume_position_secs: None,
+            ..Default::default()
         }
     }
 
@@ -16438,6 +16444,7 @@ mod tests {
             cast: Vec::new(),
             poster_rgba: None,
             resume_position_secs: None,
+            ..Default::default()
         }
     }
 

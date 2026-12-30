@@ -64,6 +64,7 @@ mod tests {
             cast: Vec::new(),
             poster_rgba: None,
             resume_position_secs: None,
+            ..Default::default()
         }
     }
 
