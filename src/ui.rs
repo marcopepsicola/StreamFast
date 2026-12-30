@@ -32,7 +32,10 @@ use crate::types::{
     AioConfig, AudioCodec, CatalogItem, DynamicRange, Episode, ImageRgba, LastVersion, Manifest,
     PlaybackState, PlayerStatus, Profile, Season, StreamVersion, VideoCodec,
 };
-use crate::tmdb::TmdbKeyState;
+use crate::tmdb::{
+    state_text, TmdbKeyState, ATTRIBUTION, ATTRIBUTION_IT, KEY_MEMORY, KEY_PURPOSE, KEY_WHERE,
+    MISSING_NOTICE,
+};
 use crate::updater::{self, UpdateInfo};
 use crate::resume_recovery::load_resume;
 use crate::watch_positions::{
@@ -273,6 +276,8 @@ pub struct StreamFastApp {
     client: Option<Arc<AioStreamsClient>>,
     tmdb_key: TmdbKeyState,
     tmdb_read: u64,
+    tmdb_notice_shown: bool,
+    tmdb_logo: Option<TextureHandle>,
     mock_server: Option<DemoServer>,
     profiles: Vec<Profile>,
     profile_textures: HashMap<String, TextureHandle>,
@@ -282,6 +287,7 @@ pub struct StreamFastApp {
     resume_positions: HashMap<String, f64>, // item id -> resume position in seconds
     resume_removing: HashSet<(Option<String>, String)>, // (profile id, item id) of cards hidden while removal is asked
     notice: Option<(String, Instant)>, // failed-action message and when it goes away
+    info_notice: Option<(String, Instant)>, // neutral information message and when it goes away
     catalog_rows: HashMap<String, Vec<CatalogItem>>,
     page_titles: PageTitles,
     page_errors_h: HashMap<NavFilter, f32>,
@@ -554,6 +560,8 @@ impl StreamFastApp {
             client: None,
             tmdb_key: TmdbKeyState::NotRead,
             tmdb_read: 0,
+            tmdb_notice_shown: false,
+            tmdb_logo: None,
             mock_server,
             profiles: if auto_login_pending {
                 cache::load_profiles()
@@ -567,6 +575,7 @@ impl StreamFastApp {
             resume_positions: HashMap::new(),
             resume_removing: HashSet::new(),
             notice: None,
+            info_notice: None,
             catalog_rows: cached_rows,
             page_titles,
             page_errors_h: HashMap::new(),
@@ -934,6 +943,24 @@ impl StreamFastApp {
     fn forget_tmdb_key(&mut self) {
         self.tmdb_read += 1;
         self.tmdb_key = TmdbKeyState::NotRead;
+        self.info_notice = None;
+    }
+
+    /// Decodes the TMDB logo on the first draw of the Informazioni tab and keeps its texture.
+    fn tmdb_logo_texture(&mut self, ctx: &egui::Context) -> Option<TextureHandle> {
+        if self.tmdb_logo.is_none() {
+            if let Ok(img) = image::load_from_memory(include_bytes!("../assets/tmdb.png")) {
+                let rgba = img.to_rgba8();
+                let (w, h) = rgba.dimensions();
+                let color = ColorImage::from_rgba_unmultiplied(
+                    [w as usize, h as usize],
+                    rgba.as_raw(),
+                );
+                self.tmdb_logo =
+                    Some(ctx.load_texture("tmdb_logo", color, TextureOptions::LINEAR));
+            }
+        }
+        self.tmdb_logo.clone()
     }
 
     fn start_catalogs(&mut self, ctx: &egui::Context) {
@@ -3004,6 +3031,35 @@ impl StreamFastApp {
                         self.install_update_async(upd, ctx);
                     }
                 }
+
+                ui.add_space(10.0);
+                ui.add(
+                    egui::Label::new(RichText::new(state_text(&self.tmdb_key)).color(TEXT_PRIMARY))
+                        .wrap(),
+                );
+                ui.add(egui::Label::new(RichText::new(KEY_PURPOSE)).wrap());
+                ui.add(egui::Label::new(RichText::new(KEY_WHERE)).wrap());
+                ui.add(egui::Label::new(RichText::new(KEY_MEMORY)).wrap());
+                ui.add_space(10.0);
+                if let Some(tex) = self.tmdb_logo_texture(ctx) {
+                    let ts = tex.size_vec2();
+                    let draw_w = 108.0_f32;
+                    let draw_h = if ts.x > 0.0 { draw_w * ts.y / ts.x } else { 0.0 };
+                    let (rect, _) = ui.allocate_exact_size(
+                        Vec2::new(draw_w, draw_h),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().image(
+                        tex.id(),
+                        rect,
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+                ui.add(egui::Label::new(RichText::new(ATTRIBUTION)).wrap());
+                ui.add(
+                    egui::Label::new(RichText::new(ATTRIBUTION_IT).color(TEXT_MUTED)).wrap(),
+                );
             }
         }
     }
@@ -3520,6 +3576,19 @@ impl StreamFastApp {
                                     hero.poster.as_slice(),
                                     priority,
                                 );
+                            }
+                            if priority != Priority::Near
+                                && (self.images.cannot_come(
+                                    ImageKind::Backdrop,
+                                    &hero.id,
+                                    hero.backdrop.as_slice(),
+                                ) || self.images.cannot_come(
+                                    ImageKind::Logo,
+                                    &hero.id,
+                                    hero.logo.as_slice(),
+                                ))
+                            {
+                                self.images.note_gap();
                             }
                         }
 
@@ -4145,6 +4214,21 @@ impl StreamFastApp {
             item.logo.as_slice(),
             Priority::Featured,
         );
+        if (self.images.cannot_come(
+            ImageKind::Backdrop,
+            &item.id,
+            item.backdrop.as_slice(),
+        ) && self.images.cannot_come(
+            ImageKind::Landscape,
+            &item.id,
+            item.landscape.as_slice(),
+        )) || self.images.cannot_come(
+            ImageKind::Logo,
+            &item.id,
+            item.logo.as_slice(),
+        ) {
+            self.images.note_gap();
+        }
 
         let logo_tex = self.images.get(ImageKind::Logo, &item.id).cloned();
         let logo_failed = self.images.has_failed(ImageKind::Logo, &item.id);
@@ -4540,6 +4624,15 @@ impl StreamFastApp {
                                                                     ep.image_url.as_slice(),
                                                                     priority,
                                                                 );
+                                                                if priority != Priority::Near
+                                                                    && self.images.cannot_come(
+                                                                        ImageKind::Episode,
+                                                                        &ep.id,
+                                                                        ep.image_url.as_slice(),
+                                                                    )
+                                                                {
+                                                                    self.images.note_gap();
+                                                                }
                                                                 let episode_tex = self
                                                                     .images
                                                                     .get(ImageKind::Episode, &ep.id);
@@ -6101,44 +6194,24 @@ impl StreamFastApp {
     }
 
     fn render_notice(&mut self, ctx: &egui::Context) {
-        let Some((ref text, until)) = self.notice else {
-            return;
-        };
         let now = Instant::now();
-        if now >= until {
+        if matches!(self.notice, Some((_, until)) if now >= until) {
             self.notice = None;
-            return;
         }
-        // A non-Area layer is painted after Areas of the same order, so Order::Debug
-        // keeps the notice over the versions list too; a painter takes no clicks.
-        let painter = ctx.layer_painter(egui::LayerId::new(
-            egui::Order::Debug,
-            egui::Id::new("action_notice"),
-        ));
-        let screen = ctx.screen_rect();
-        let wrap_width = (screen.width() - 80.0).clamp(160.0, 600.0);
-        let galley = painter.layout(
-            text.clone(),
-            FontId::proportional(14.0),
-            TEXT_PRIMARY,
-            wrap_width,
-        );
-        let box_size = galley.size() + Vec2::splat(32.0);
-        let box_rect = Rect::from_min_size(
-            Pos2::new(
-                screen.center().x - box_size.x / 2.0,
-                screen.bottom() - 24.0 - box_size.y,
-            ),
-            box_size,
-        );
-        painter.rect_filled(box_rect, Rounding::ZERO, BG_SURFACE);
-        painter.rect_stroke(
-            box_rect,
-            Rounding::ZERO,
-            Stroke::new(1.0_f32, Color32::from_rgb(255, 120, 120)),
-        );
-        painter.galley(box_rect.min + Vec2::splat(16.0), galley, TEXT_PRIMARY);
-        ctx.request_repaint_after(until.saturating_duration_since(Instant::now()));
+        if matches!(self.info_notice, Some((_, until)) if now >= until) {
+            self.info_notice = None;
+        }
+        // The failed-action notice wins over the neutral one.
+        if let Some((text, until)) = &self.notice {
+            paint_notice(
+                ctx,
+                text,
+                *until,
+                Color32::from_rgb(255, 120, 120),
+            );
+        } else if let Some((text, until)) = &self.info_notice {
+            paint_notice(ctx, text, *until, TEXT_MUTED);
+        }
     }
 
     fn run_pending_item_action(&mut self, ctx: &egui::Context) {
@@ -6360,6 +6433,20 @@ impl StreamFastApp {
         self.render_notice(ctx);
         self.run_pending_item_action(ctx);
         self.load_wanted_images(ctx);
+        if self.images.had_gap()
+            && self.tmdb_key == TmdbKeyState::Missing
+            && !self.tmdb_notice_shown
+            && self.notice.is_none()
+            && self.info_notice.is_none()
+            && self.start_screen.is_none()
+            && self.view != View::Player
+            && !self.show_settings_modal
+        {
+            self.info_notice =
+                Some((MISSING_NOTICE.to_string(), Instant::now() + Duration::from_secs(10)));
+            self.tmdb_notice_shown = true;
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -6432,6 +6519,35 @@ impl eframe::App for StreamFastApp {
             store.flush(Duration::from_secs(1));
         }
     }
+}
+
+// A non-Area layer is painted after Areas of the same order, so Order::Debug
+// keeps the notice over the versions list too; a painter takes no clicks.
+fn paint_notice(ctx: &egui::Context, text: &str, until: Instant, border: Color32) {
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Debug,
+        egui::Id::new("action_notice"),
+    ));
+    let screen = ctx.screen_rect();
+    let wrap_width = (screen.width() - 80.0).clamp(160.0, 600.0);
+    let galley = painter.layout(
+        text.to_string(),
+        FontId::proportional(14.0),
+        TEXT_PRIMARY,
+        wrap_width,
+    );
+    let box_size = galley.size() + Vec2::splat(32.0);
+    let box_rect = Rect::from_min_size(
+        Pos2::new(
+            screen.center().x - box_size.x / 2.0,
+            screen.bottom() - 24.0 - box_size.y,
+        ),
+        box_size,
+    );
+    painter.rect_filled(box_rect, Rounding::ZERO, BG_SURFACE);
+    painter.rect_stroke(box_rect, Rounding::ZERO, Stroke::new(1.0_f32, border));
+    painter.galley(box_rect.min + Vec2::splat(16.0), galley, TEXT_PRIMARY);
+    ctx.request_repaint_after(until.saturating_duration_since(Instant::now()));
 }
 
 fn draw_load_error(ui: &mut egui::Ui, text: &str) {
@@ -6849,10 +6965,6 @@ fn draw_poster_grid(
 /// picture, then the poster only when neither can come.
 fn want_wide_picture(images: &mut ImageShelf, item: &CatalogItem) -> Option<TextureHandle> {
     let id = item.id.as_str();
-    let cannot_come = |images: &ImageShelf, kind: ImageKind, urls: &[String]| {
-        images.get(kind, id).is_none()
-            && (urls.is_empty() || images.has_failed(kind, id))
-    };
     images.want(
         ImageKind::Backdrop,
         id,
@@ -6863,7 +6975,7 @@ fn want_wide_picture(images: &mut ImageShelf, item: &CatalogItem) -> Option<Text
         return Some(tex.clone());
     }
     let backdrop_cannot_come =
-        cannot_come(images, ImageKind::Backdrop, item.backdrop.as_slice());
+        images.cannot_come(ImageKind::Backdrop, id, item.backdrop.as_slice());
     let landscape_loaded = images.get(ImageKind::Landscape, id).is_some();
     if landscape_loaded || backdrop_cannot_come {
         images.want(
@@ -6877,7 +6989,7 @@ fn want_wide_picture(images: &mut ImageShelf, item: &CatalogItem) -> Option<Text
         return Some(tex.clone());
     }
     let landscape_cannot_come =
-        cannot_come(images, ImageKind::Landscape, item.landscape.as_slice());
+        images.cannot_come(ImageKind::Landscape, id, item.landscape.as_slice());
     if backdrop_cannot_come && landscape_cannot_come {
         images.want(
             ImageKind::Poster,
@@ -6919,6 +7031,11 @@ fn draw_poster_card(
             item.landscape.as_slice(),
             priority,
         );
+        if priority != Priority::Near
+            && images.cannot_come(ImageKind::Landscape, &item.id, item.landscape.as_slice())
+        {
+            images.note_gap();
+        }
     } else {
         images.want(
             ImageKind::Poster,
@@ -8020,6 +8137,8 @@ mod tests {
             client: None,
             tmdb_key: TmdbKeyState::NotRead,
             tmdb_read: 0,
+            tmdb_notice_shown: false,
+            tmdb_logo: None,
             mock_server: None,
             profiles: Vec::new(),
             profile_textures: HashMap::new(),
@@ -8029,6 +8148,7 @@ mod tests {
             resume_positions: HashMap::new(),
             resume_removing: HashSet::new(),
             notice: None,
+            info_notice: None,
             catalog_rows: HashMap::new(),
             page_titles: PageTitles::default(),
             page_errors_h: HashMap::new(),

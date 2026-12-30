@@ -112,6 +112,10 @@ pub struct ImageShelf {
     wanted: Vec<ImageJob>,
     last_used: HashMap<ImageKey, u64>,
     frame: u64,
+    /// A picture in view of this frame is missing and TMDB could have given it.
+    gap_now: bool,
+    /// `gap_now` of the last finished frame.
+    gap_finished: bool,
 }
 
 impl ImageShelf {
@@ -134,6 +138,8 @@ impl ImageShelf {
             wanted: Vec::new(),
             last_used: HashMap::new(),
             frame: 0,
+            gap_now: false,
+            gap_finished: false,
         }
     }
 
@@ -193,6 +199,8 @@ impl ImageShelf {
     /// call order while the sum of the sizes taken stays within `max_bytes`.
     pub fn end_frame(&mut self, can_load: bool) -> Vec<ImageJob> {
         self.frame += 1;
+        self.gap_finished = self.gap_now;
+        self.gap_now = false;
         let frame = self.frame;
         let mut pending = std::mem::take(&mut self.pending);
         self.pending_index.clear();
@@ -283,6 +291,22 @@ impl ImageShelf {
         self.known_bytes.get(&key) == Some(&0) && !self.textures.contains_key(&key)
     }
 
+    /// True when this picture is not in memory and cannot be loaded: no addresses, or the
+    /// download already failed.
+    pub fn cannot_come(&self, kind: ImageKind, id: &str, urls: &[String]) -> bool {
+        self.get(kind, id).is_none() && (urls.is_empty() || self.has_failed(kind, id))
+    }
+
+    /// Records a picture in view of this frame that is missing and TMDB could have given.
+    pub fn note_gap(&mut self) {
+        self.gap_now = true;
+    }
+
+    /// True when the last finished frame recorded a gap.
+    pub fn had_gap(&self) -> bool {
+        self.gap_finished
+    }
+
     /// One download of the old connection ended: frees a slot without touching the queue.
     pub fn ended_for_old_connection(&mut self) {
         self.in_flight = self.in_flight.saturating_sub(1);
@@ -303,6 +327,8 @@ impl ImageShelf {
         self.pending.clear();
         self.pending_index.clear();
         self.last_used.clear();
+        self.gap_now = false;
+        self.gap_finished = false;
     }
 
     fn size_of(&self, key: &ImageKey) -> usize {
@@ -381,6 +407,40 @@ mod tests {
 
     fn job_ids(jobs: &[ImageJob]) -> Vec<String> {
         jobs.iter().map(|job| job.key.id.clone()).collect()
+    }
+
+    #[test]
+    fn g_cannot_come_note_gap_and_had_gap() {
+        let mut s = ImageShelf::new();
+        let urls = url_list("u");
+        assert!(s.cannot_come(ImageKind::Landscape, "a", &[]));
+        assert!(!s.cannot_come(ImageKind::Landscape, "a", &urls));
+        s.want(ImageKind::Landscape, "a", &urls, Priority::Visible);
+        assert_eq!(s.end_frame(true).len(), 1);
+        assert!(!s.cannot_come(ImageKind::Landscape, "a", &urls));
+        s.failed(&ImageKey::new(ImageKind::Landscape, "a"));
+        assert!(s.cannot_come(ImageKind::Landscape, "a", &urls));
+        assert!(s.cannot_come(ImageKind::Landscape, "a", &[]));
+        s.arrived(ImageKey::new(ImageKind::Landscape, "b"), tex());
+        assert!(!s.cannot_come(ImageKind::Landscape, "b", &[]));
+
+        let mut s = ImageShelf::new();
+        assert!(!s.had_gap());
+        s.note_gap();
+        assert!(!s.had_gap());
+        let _ = s.end_frame(false);
+        assert!(s.had_gap());
+        let _ = s.end_frame(false);
+        assert!(!s.had_gap());
+        s.note_gap();
+        let _ = s.end_frame(false);
+        assert!(s.had_gap());
+        s.clear();
+        assert!(!s.had_gap());
+        s.note_gap();
+        s.clear();
+        let _ = s.end_frame(false);
+        assert!(!s.had_gap());
     }
 
     #[test]

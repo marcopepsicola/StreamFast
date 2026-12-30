@@ -30,6 +30,29 @@ pub enum TmdbKeyState {
     Unreadable,
 }
 
+pub fn state_text(state: &TmdbKeyState) -> &'static str {
+    match state {
+        TmdbKeyState::NotRead => "Chiave TMDB: non ancora letta dalla tua istanza.",
+        TmdbKeyState::Present(_) => "Chiave TMDB: trovata nella tua istanza.",
+        TmdbKeyState::Missing => "Chiave TMDB: manca nella tua istanza.",
+        TmdbKeyState::Unreadable => {
+            "Chiave TMDB: non si è potuta leggere dalla tua istanza, quindi non si sa se c'è. StreamFast riprova al prossimo collegamento."
+        }
+    }
+}
+
+pub const KEY_PURPOSE: &str =
+    "Serve a trovare loghi, sfondi e immagini degli episodi quando la tua istanza non li ha.";
+pub const KEY_WHERE: &str = "Si mette nella configurazione della tua istanza AIOStreams: menu Services, scheda TMDB, campo \"TMDB API Key\" oppure \"TMDB Read Access Token\". Salva e riapri StreamFast. La chiave si crea dal proprio account su themoviedb.org, nelle impostazioni, alla voce API.";
+pub const KEY_MEMORY: &str =
+    "StreamFast la tiene solo in memoria e non la salva sul computer.";
+pub const ATTRIBUTION: &str =
+    "This application uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.";
+pub const ATTRIBUTION_IT: &str =
+    "Questa applicazione usa TMDB e le API di TMDB, ma non è sostenuta, certificata o in altro modo approvata da TMDB.";
+pub const MISSING_NOTICE: &str =
+    "Alcune immagini mancano: per trovarle serve la chiave TMDB, che nella tua istanza non c'è. Vedi Impostazioni, Informazioni.";
+
 pub fn from_user_answer(body: &[u8]) -> TmdbKeyState {
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else {
         return TmdbKeyState::Unreadable;
@@ -161,6 +184,53 @@ mod tests {
         ] {
             assert_eq!(parse(body), TmdbKeyState::Unreadable, "body: {body}");
         }
+    }
+
+    #[test]
+    fn state_text_and_constants_match_the_required_wording() {
+        assert_eq!(
+            state_text(&TmdbKeyState::NotRead),
+            "Chiave TMDB: non ancora letta dalla tua istanza."
+        );
+        assert_eq!(
+            state_text(&TmdbKeyState::Present(TmdbKey {
+                api_key: None,
+                access_token: None,
+            })),
+            "Chiave TMDB: trovata nella tua istanza."
+        );
+        assert_eq!(
+            state_text(&TmdbKeyState::Missing),
+            "Chiave TMDB: manca nella tua istanza."
+        );
+        assert_eq!(
+            state_text(&TmdbKeyState::Unreadable),
+            "Chiave TMDB: non si è potuta leggere dalla tua istanza, quindi non si sa se c'è. StreamFast riprova al prossimo collegamento."
+        );
+        assert_eq!(
+            KEY_PURPOSE,
+            "Serve a trovare loghi, sfondi e immagini degli episodi quando la tua istanza non li ha."
+        );
+        assert_eq!(
+            KEY_WHERE,
+            "Si mette nella configurazione della tua istanza AIOStreams: menu Services, scheda TMDB, campo \"TMDB API Key\" oppure \"TMDB Read Access Token\". Salva e riapri StreamFast. La chiave si crea dal proprio account su themoviedb.org, nelle impostazioni, alla voce API."
+        );
+        assert_eq!(
+            KEY_MEMORY,
+            "StreamFast la tiene solo in memoria e non la salva sul computer."
+        );
+        assert_eq!(
+            ATTRIBUTION,
+            "This application uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB."
+        );
+        assert_eq!(
+            ATTRIBUTION_IT,
+            "Questa applicazione usa TMDB e le API di TMDB, ma non è sostenuta, certificata o in altro modo approvata da TMDB."
+        );
+        assert_eq!(
+            MISSING_NOTICE,
+            "Alcune immagini mancano: per trovarle serve la chiave TMDB, che nella tua istanza non c'è. Vedi Impostazioni, Informazioni."
+        );
     }
 
     #[test]
