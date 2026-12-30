@@ -51,7 +51,21 @@ fn has_ffmpeg() -> bool {
         .unwrap_or(false)
 }
 
+// mpv still decodes and times the audio, but no sound reaches the speakers.
+static SILENCE_AUDIO: std::sync::Once = std::sync::Once::new();
+
+fn silence_audio_output() {
+    SILENCE_AUDIO.call_once(|| {
+        let opts = match std::env::var("STREAMFAST_MPV_TEST_OPTS") {
+            Ok(v) if !v.is_empty() => format!("{v},ao=null"),
+            _ => "ao=null".to_string(),
+        };
+        std::env::set_var("STREAMFAST_MPV_TEST_OPTS", opts);
+    });
+}
+
 fn require_libmpv() -> MpvPlayer {
+    silence_audio_output();
     MpvPlayer::try_new().unwrap_or_else(|| {
         panic!(
             "libmpv non trovata: questo test non può girare. \
