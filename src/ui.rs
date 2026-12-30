@@ -175,11 +175,6 @@ enum WorkerMsg {
         gen: u64,
         key: ImageKey,
     },
-    BackdropLoaded {
-        gen: u64,
-        item_id: String,
-        image: ImageRgba,
-    },
     SeasonsLoaded {
         gen: u64,
         series_id: String,
@@ -190,11 +185,6 @@ enum WorkerMsg {
         series_id: String,
         season_id: String,
         res: Result<Vec<Episode>, String>,
-    },
-    EpisodeThumbLoaded {
-        gen: u64,
-        episode_id: String,
-        image: ImageRgba,
     },
     StreamsLoaded {
         gen: u64,
@@ -297,8 +287,6 @@ pub struct StreamFastApp {
     row_scroll_offsets: HashMap<String, f32>,
     items_by_id: HashMap<String, CatalogItem>,
     images: ImageShelf,
-    backdrop_textures: HashMap<String, TextureHandle>,
-    backdrops_requested: HashSet<String>,
 
     // Series seasons & episodes state (cached in memory for instant reopening)
     seasons: Vec<Season>,
@@ -312,8 +300,6 @@ pub struct StreamFastApp {
     // Why the seasons or the selected season's episodes are missing.
     episodes_error: Option<String>,
     expanded_seasons: HashSet<String>,
-    episode_textures: HashMap<String, TextureHandle>,
-    episode_thumbs_requested: HashSet<String>,
     selected_episode_id: Option<String>,
     selected_episode_label: Option<String>,
 
@@ -586,8 +572,6 @@ impl StreamFastApp {
             row_scroll_offsets: HashMap::new(),
             items_by_id: initial_items,
             images: ImageShelf::new(),
-            backdrop_textures: HashMap::new(),
-            backdrops_requested: HashSet::new(),
             seasons: Vec::new(),
             seasons_cache: HashMap::new(),
             episodes_cache: HashMap::new(),
@@ -598,8 +582,6 @@ impl StreamFastApp {
             episodes_loading: false,
             episodes_error: None,
             expanded_seasons: HashSet::new(),
-            episode_textures: HashMap::new(),
-            episode_thumbs_requested: HashSet::new(),
             selected_episode_id: None,
             selected_episode_label: None,
             selected_item_id: None,
@@ -847,8 +829,6 @@ impl StreamFastApp {
         self.catalog_errors.clear();
         self.items_by_id.clear();
         self.images.clear();
-        self.backdrop_textures.clear();
-        self.backdrops_requested.clear();
         self.search_results.clear();
         self.search_submitted.clear();
         self.search_error = None;
@@ -1081,8 +1061,6 @@ impl StreamFastApp {
         self.episodes.clear();
         self.episodes_loading = false;
         self.episodes_error = None;
-        self.episode_textures.clear();
-        self.episode_thumbs_requested.clear();
         self.selected_episode_id = None;
         self.selected_episode_label = None;
     }
@@ -1099,7 +1077,6 @@ impl StreamFastApp {
         self.clear_series_state();
 
         if let Some(item) = self.items_by_id.get(&item_id).cloned() {
-            self.load_backdrop(&item, ctx);
             if is_series(&item.media_type) {
                 self.load_seasons(&item.id, ctx);
             } else {
@@ -1171,7 +1148,6 @@ impl StreamFastApp {
         self.selected_season_id = Some(season.id.clone());
         let cache_key = format!("{series_id}:{}", season.id);
         if let Some(cached) = self.episodes_cache.get(&cache_key).cloned() {
-            self.load_episode_thumbs(&cached, ctx);
             self.episodes = cached;
             self.episodes_loading = false;
             self.selected_episode_id = None;
@@ -1207,24 +1183,6 @@ impl StreamFastApp {
             });
             ctx.request_repaint();
         });
-    }
-
-    fn load_episode_thumbs(&mut self, episodes: &[Episode], ctx: &egui::Context) {
-        let Some(ref client) = self.client else {
-            return;
-        };
-        let jobs: Vec<(String, String)> = episodes
-            .iter()
-            .filter_map(|ep| {
-                let url = ep.image_url.as_ref()?.clone();
-                if self.episode_thumbs_requested.insert(ep.id.clone()) {
-                    Some((ep.id.clone(), url))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        spawn_parallel_image_jobs(jobs, Arc::clone(client), self.tx.clone(), ctx.clone(), self.generation);
     }
 
     fn reload_for_profile(&mut self, profile: Profile, ctx: &egui::Context) {
@@ -1289,33 +1247,6 @@ impl StreamFastApp {
                 ctx.request_repaint();
             });
         }
-    }
-
-    fn load_backdrop(&mut self, item: &CatalogItem, ctx: &egui::Context) {
-        let Some(ref client) = self.client else {
-            return;
-        };
-        let Some(url) = item.backdrop.as_ref().cloned() else {
-            return;
-        };
-        if !self.backdrops_requested.insert(item.id.clone()) {
-            return;
-        }
-        let gen = self.generation;
-        let client = Arc::clone(client);
-        let item_id = item.id.clone();
-        let tx = self.tx.clone();
-        let ctx = ctx.clone();
-        thread::spawn(move || {
-            if let Ok(image) = client.fetch_image(&url) {
-                let _ = tx.send(WorkerMsg::BackdropLoaded {
-                    gen,
-                    item_id,
-                    image,
-                });
-                ctx.request_repaint();
-            }
-        });
     }
 
     fn prefetch_streams(&mut self, media_type: &str, item_id: &str, ctx: &egui::Context) {
@@ -1739,9 +1670,6 @@ impl StreamFastApp {
                                 self.items_by_id.insert(it.id.clone(), it.clone());
                             }
                             self.catalog_rows.insert(catalog_id, items);
-                            if let Some(hero) = self.hero_item() {
-                                self.load_backdrop(&hero, ctx);
-                            }
                             self.catalogs_dirty = true;
                         }
                         Err(e) => {
@@ -1796,14 +1724,6 @@ impl StreamFastApp {
                         self.images.ended_for_old_connection();
                     }
                 }
-                WorkerMsg::BackdropLoaded {
-                    gen,
-                    item_id,
-                    image,
-                } if gen == self.generation => {
-                    let tex = texture_from_rgba(ctx, &format!("bd_{item_id}"), &image);
-                    self.backdrop_textures.insert(item_id, tex);
-                }
                 WorkerMsg::SeasonsLoaded {
                     gen,
                     series_id,
@@ -1820,7 +1740,6 @@ impl StreamFastApp {
                                 self.selected_season_id = Some(first.id.clone());
                                 let cache_key = format!("{series_id}:{}", first.id);
                                 if let Some(cached) = self.episodes_cache.get(&cache_key).cloned() {
-                                    self.load_episode_thumbs(&cached, ctx);
                                     self.episodes = cached;
                                     self.episodes_loading = false;
                                 } else {
@@ -1857,7 +1776,6 @@ impl StreamFastApp {
                             self.episodes_cache.insert(cache_key, eps.clone());
                             if is_current_season {
                                 self.episodes_error = None;
-                                self.load_episode_thumbs(&eps, ctx);
                                 self.episodes = eps;
                             }
                         }
@@ -1871,14 +1789,6 @@ impl StreamFastApp {
                             }
                         }
                     }
-                }
-                WorkerMsg::EpisodeThumbLoaded {
-                    gen,
-                    episode_id,
-                    image,
-                } if gen == self.generation => {
-                    let tex = texture_from_rgba(ctx, &format!("ep_{episode_id}"), &image);
-                    self.episode_textures.insert(episode_id, tex);
                 }
                 WorkerMsg::StreamsLoaded { gen, item_id, res } if gen == self.generation => {
                     if self.streams_fetching_id.as_deref() == Some(&item_id) {
@@ -3544,7 +3454,36 @@ impl StreamFastApp {
                         let p = ui.painter();
                         p.rect_filled(rect, Rounding::ZERO, BG_HERO);
 
-                        if let Some(tex) = self.backdrop_textures.get(&hero.id) {
+                        let priority = if rect.intersects(ui.clip_rect()) {
+                            Some(Priority::Featured)
+                        } else if rect.intersects(near_rect(ui)) {
+                            Some(Priority::Near)
+                        } else {
+                            None
+                        };
+                        if let Some(priority) = priority {
+                            self.images.want(
+                                ImageKind::Backdrop,
+                                &hero.id,
+                                hero.backdrop.as_slice(),
+                                priority,
+                            );
+                            if self.images.get(ImageKind::Backdrop, &hero.id).is_none() {
+                                self.images.want(
+                                    ImageKind::Poster,
+                                    &hero.id,
+                                    hero.poster.as_slice(),
+                                    priority,
+                                );
+                            }
+                        }
+
+                        let loaded_backdrop = if priority.is_some() {
+                            self.images.get(ImageKind::Backdrop, &hero.id)
+                        } else {
+                            None
+                        };
+                        if let Some(tex) = loaded_backdrop {
                             let art_w = (w * 0.72).max(400.0);
                             let art_rect = Rect::from_min_max(
                                 Pos2::new(rect.right() - art_w, rect.top()),
@@ -3570,15 +3509,7 @@ impl StreamFastApp {
                                 Color32::from_rgba_unmultiplied(BG_HERO.r(), BG_HERO.g(), BG_HERO.b(), 0),
                                 BG_HERO,
                             );
-                        } else {
-                            if rect.intersects(ui.clip_rect()) {
-                                self.images.want(
-                                    ImageKind::Poster,
-                                    &hero.id,
-                                    hero.poster.as_slice(),
-                                    Priority::Featured,
-                                );
-                            }
+                        } else if priority.is_some() {
                             if let Some(tex) = self.images.get(ImageKind::Poster, &hero.id) {
                                 // Fit full poster without cropping faces until backdrop arrives
                                 let ts = tex.size_vec2();
@@ -3736,7 +3667,6 @@ impl StreamFastApp {
                             "Continua a guardare",
                             &resume_copy,
                             &mut self.images,
-                            &self.backdrop_textures,
                             &mut self.row_scroll_offsets,
                         ) {
                             if let Some(it) = self.items_by_id.get(&id).cloned() {
@@ -4098,6 +4028,21 @@ impl StreamFastApp {
             return;
         };
 
+        self.images.want(
+            ImageKind::Backdrop,
+            &item.id,
+            item.backdrop.as_slice(),
+            Priority::Featured,
+        );
+        if self.images.get(ImageKind::Backdrop, &item.id).is_none() {
+            self.images.want(
+                ImageKind::Poster,
+                &item.id,
+                item.poster.as_slice(),
+                Priority::Featured,
+            );
+        }
+
         let series_mode = is_series(&item.media_type);
         let mut close = !self.show_versions_modal && ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut fetch_movie_versions = false;
@@ -4158,17 +4103,9 @@ impl StreamFastApp {
                                 let p = ui.painter();
                                 p.rect_filled(top_rect, Rounding::ZERO, BG_HERO);
 
-                                if !self.backdrop_textures.contains_key(&item.id) {
-                                    self.images.want(
-                                        ImageKind::Poster,
-                                        &item.id,
-                                        item.poster.as_slice(),
-                                        Priority::Featured,
-                                    );
-                                }
                                 if let Some(tex) = self
-                                    .backdrop_textures
-                                    .get(&item.id)
+                                    .images
+                                    .get(ImageKind::Backdrop, &item.id)
                                     .or_else(|| self.images.get(ImageKind::Poster, &item.id))
                                 {
                                     // Bias vertical crop upward (0.20) so actors' faces are never clipped.
@@ -4463,41 +4400,55 @@ impl StreamFastApp {
                                                                     Vec2::new(134.0, 76.0),
                                                                     egui::Sense::hover(),
                                                                 );
-                                                            if let Some(tex) = self
-                                                                .episode_textures
-                                                                .get(&ep.id)
-                                                                .or_else(|| {
-                                                                    self.backdrop_textures
-                                                                        .get(&item.id)
-                                                                })
-                                                                .or_else(|| {
-                                                                    self.images
-                                                                        .get(ImageKind::Poster, &item.id)
-                                                                })
-                                                            {
-                                                                let tint = if self
-                                                                    .episode_textures
-                                                                    .contains_key(&ep.id)
-                                                                {
-                                                                    Color32::WHITE
+                                                            let episode_priority =
+                                                                if thumb_rect.intersects(ui.clip_rect()) {
+                                                                    Some(Priority::Featured)
+                                                                } else if thumb_rect.intersects(near_rect(ui)) {
+                                                                    Some(Priority::Near)
                                                                 } else {
-                                                                    Color32::from_gray(165)
+                                                                    None
                                                                 };
-                                                                ui.painter().image(
-                                                                    tex.id(),
-                                                                    thumb_rect,
-                                                                    cover_uv(
-                                                                        tex.size_vec2(),
-                                                                        thumb_rect.size(),
-                                                                    ),
-                                                                    tint,
+                                                            if let Some(priority) = episode_priority {
+                                                                self.images.want(
+                                                                    ImageKind::Episode,
+                                                                    &ep.id,
+                                                                    ep.image_url.as_slice(),
+                                                                    priority,
                                                                 );
-                                                            } else {
-                                                                ui.painter().rect_filled(
-                                                                    thumb_rect,
-                                                                    ROUND_SM,
-                                                                    Color32::from_gray(30),
-                                                                );
+                                                                let episode_tex = self
+                                                                    .images
+                                                                    .get(ImageKind::Episode, &ep.id);
+                                                                let stand_in = self
+                                                                    .images
+                                                                    .get(ImageKind::Backdrop, &item.id)
+                                                                    .or_else(|| {
+                                                                        self.images.get(
+                                                                            ImageKind::Poster,
+                                                                            &item.id,
+                                                                        )
+                                                                    });
+                                                                if let Some(tex) = episode_tex.or(stand_in) {
+                                                                    let tint = if episode_tex.is_some() {
+                                                                        Color32::WHITE
+                                                                    } else {
+                                                                        Color32::from_gray(165)
+                                                                    };
+                                                                    ui.painter().image(
+                                                                        tex.id(),
+                                                                        thumb_rect,
+                                                                        cover_uv(
+                                                                            tex.size_vec2(),
+                                                                            thumb_rect.size(),
+                                                                        ),
+                                                                        tint,
+                                                                    );
+                                                                } else {
+                                                                    ui.painter().rect_filled(
+                                                                        thumb_rect,
+                                                                        ROUND_SM,
+                                                                        Color32::from_gray(30),
+                                                                    );
+                                                                }
                                                             }
                                                             let row_hovered = ui
                                                                 .ctx()
@@ -4798,7 +4749,8 @@ impl StreamFastApp {
                                                             ui,
                                                             sim,
                                                             &mut self.images,
-                                                            None,
+                                                            false,
+                                                            Priority::Featured,
                                                             near,
                                                             sim_w,
                                                             sim_h,
@@ -6163,19 +6115,25 @@ impl StreamFastApp {
     }
 
     fn start_screen_picture(&mut self, item_id: &str) -> Option<TextureHandle> {
-        if let Some(item) = self.items_by_id.get(item_id) {
-            let poster = item.poster.clone();
+        let Some(item) = self.items_by_id.get(item_id).cloned() else {
+            return None;
+        };
+        if self.images.get(ImageKind::Backdrop, item_id).is_some() {
             self.images.want(
-                ImageKind::Poster,
+                ImageKind::Backdrop,
                 item_id,
-                poster.as_slice(),
+                item.backdrop.as_slice(),
                 Priority::Featured,
             );
+            return self.images.get(ImageKind::Backdrop, item_id).cloned();
         }
-        self.backdrop_textures
-            .get(item_id)
-            .or_else(|| self.images.get(ImageKind::Poster, item_id))
-            .cloned()
+        self.images.want(
+            ImageKind::Poster,
+            item_id,
+            item.poster.as_slice(),
+            Priority::Featured,
+        );
+        self.images.get(ImageKind::Poster, item_id).cloned()
     }
 
     fn draw_frame(&mut self, ctx: &egui::Context) {
@@ -6368,40 +6326,6 @@ impl eframe::App for StreamFastApp {
     }
 }
 
-fn spawn_parallel_image_jobs(
-    jobs: Vec<(String, String)>,
-    client: Arc<AioStreamsClient>,
-    tx: Sender<WorkerMsg>,
-    ctx: egui::Context,
-    gen: u64,
-) {
-    if jobs.is_empty() {
-        return;
-    }
-    let queue = Arc::new(Mutex::new(jobs));
-    let workers = 6.min(queue.lock().unwrap().len());
-    for _ in 0..workers {
-        let q = Arc::clone(&queue);
-        let c = Arc::clone(&client);
-        let tx = tx.clone();
-        let ctx = ctx.clone();
-        thread::spawn(move || loop {
-            let job = q.lock().unwrap().pop();
-            let Some((id, url)) = job else {
-                break;
-            };
-            if let Ok(image) = c.fetch_image(&url) {
-                let _ = tx.send(WorkerMsg::EpisodeThumbLoaded {
-                    gen,
-                    episode_id: id,
-                    image,
-                });
-                ctx.request_repaint();
-            }
-        });
-    }
-}
-
 fn draw_load_error(ui: &mut egui::Ui, text: &str) {
     ui.horizontal(|ui| {
         ui.add_space(24.0);
@@ -6425,7 +6349,6 @@ fn draw_landscape_row(
     title: &str,
     items: &[CatalogItem],
     images: &mut ImageShelf,
-    backdrop_textures: &HashMap<String, TextureHandle>,
     offsets: &mut HashMap<String, f32>,
 ) -> Option<String> {
     let mut clicked = None;
@@ -6491,8 +6414,16 @@ fn draw_landscape_row(
         ui.horizontal(|ui| {
             ui.add_space(24.0);
             for item in items {
-                let backdrop = backdrop_textures.get(&item.id);
-                if draw_poster_card(ui, item, images, backdrop, near, LANDSCAPE_W, LANDSCAPE_H) {
+                if draw_poster_card(
+                    ui,
+                    item,
+                    images,
+                    true,
+                    Priority::Visible,
+                    near,
+                    LANDSCAPE_W,
+                    LANDSCAPE_H,
+                ) {
                     clicked = Some(item.id.clone());
                 }
                 ui.add_space(14.0);
@@ -6699,7 +6630,8 @@ fn draw_catalog_row(
                                 ui,
                                 item,
                                 images,
-                                None,
+                                false,
+                                Priority::Visible,
                                 near,
                                 POSTER_W,
                                 POSTER_H,
@@ -6734,7 +6666,8 @@ fn draw_catalog_row(
                         ui,
                         item,
                         images,
-                        None,
+                        false,
+                        Priority::Visible,
                         near,
                         POSTER_W,
                         POSTER_H,
@@ -6785,7 +6718,16 @@ fn draw_poster_grid(
                 if i > 0 {
                     ui.add_space(gap);
                 }
-                if draw_poster_card(ui, item, images, None, near, card_w, poster_h) {
+                if draw_poster_card(
+                    ui,
+                    item,
+                    images,
+                    false,
+                    Priority::Visible,
+                    near,
+                    card_w,
+                    poster_h,
+                ) {
                     clicked = Some(item.id.clone());
                 }
             }
@@ -6799,7 +6741,8 @@ fn draw_poster_card(
     ui: &mut egui::Ui,
     item: &CatalogItem,
     images: &mut ImageShelf,
-    backdrop: Option<&TextureHandle>,
+    prefer_backdrop: bool,
+    view_priority: Priority,
     near: Rect,
     card_w: f32,
     poster_h: f32,
@@ -6811,22 +6754,31 @@ fn draw_poster_card(
     let resp = ui.interact(card_rect, id, egui::Sense::click());
     let p_rect = Rect::from_min_size(card_rect.min, Vec2::new(card_w, poster_h));
     let hovered = resp.hovered();
-    let tex = match backdrop {
-        Some(tex) => Some(tex),
-        None => {
-            let priority = if card_rect.intersects(ui.clip_rect()) {
-                Priority::Visible
-            } else {
-                Priority::Near
-            };
-            images.want(
-                ImageKind::Poster,
-                &item.id,
-                item.poster.as_slice(),
-                priority,
-            );
-            images.get(ImageKind::Poster, &item.id)
-        }
+    let priority = if card_rect.intersects(ui.clip_rect()) {
+        view_priority
+    } else {
+        Priority::Near
+    };
+    let use_backdrop = prefer_backdrop && images.get(ImageKind::Backdrop, &item.id).is_some();
+    if use_backdrop {
+        images.want(
+            ImageKind::Backdrop,
+            &item.id,
+            item.backdrop.as_slice(),
+            priority,
+        );
+    } else {
+        images.want(
+            ImageKind::Poster,
+            &item.id,
+            item.poster.as_slice(),
+            priority,
+        );
+    }
+    let tex = if use_backdrop {
+        images.get(ImageKind::Backdrop, &item.id)
+    } else {
+        images.get(ImageKind::Poster, &item.id)
     };
     let painter = ui.painter();
     let title_max_chars = (card_w / 7.5).floor().max(10.0) as usize;
@@ -7925,8 +7877,6 @@ mod tests {
             row_scroll_offsets: HashMap::new(),
             items_by_id: HashMap::new(),
             images: ImageShelf::new(),
-            backdrop_textures: HashMap::new(),
-            backdrops_requested: HashSet::new(),
             seasons: Vec::new(),
             seasons_cache: HashMap::new(),
             episodes_cache: HashMap::new(),
@@ -7937,8 +7887,6 @@ mod tests {
             episodes_loading: false,
             episodes_error: None,
             expanded_seasons: HashSet::new(),
-            episode_textures: HashMap::new(),
-            episode_thumbs_requested: HashSet::new(),
             selected_episode_id: None,
             selected_episode_label: None,
             selected_item_id: None,
@@ -11440,7 +11388,15 @@ mod tests {
                 start_screen_app_cached(false, Some(remembered_v2()));
             let bd = ctx.load_texture("bd_m2", img(), TextureOptions::LINEAR);
             let poster = ctx.load_texture("poster_m2", img(), TextureOptions::LINEAR);
-            app.backdrop_textures.insert("m2".into(), bd.clone());
+            app.images.want(
+                ImageKind::Backdrop,
+                "m2",
+                &["/bd/m2.png".to_string()],
+                Priority::Featured,
+            );
+            let _ = app.images.end_frame(false);
+            app.images
+                .arrived(ImageKey::new(ImageKind::Backdrop, "m2"), bd.clone());
             app.images
                 .arrived(ImageKey::new(ImageKind::Poster, "m2"), poster.clone());
             click_text(&ctx, size, "Film Ripresa", |ctx| app.draw_frame(ctx));
@@ -13824,11 +13780,21 @@ mod tests {
     fn test_backdrop_is_asked_only_for_the_banner_title() {
         let mut app = make_catalogs_app();
         let ctx = egui::Context::default();
-        app.client = Some(Arc::new(AioStreamsClient::new(closed_port_config())));
         let with_backdrop = |id: &str, media_type: &str, name: &str| {
             let mut item = make_resume_card_item(id, media_type, name);
             item.backdrop = Some(format!("http://127.0.0.1:9/{id}.png"));
             item
+        };
+        let draw = |app: &mut StreamFastApp| {
+            let _ = browse_frame_ends(app, &ctx, Vec2::new(1000.0, 700.0), vec![]);
+            let keys: Vec<String> = app
+                .images
+                .wanted()
+                .iter()
+                .filter(|job| job.key.kind == ImageKind::Backdrop)
+                .map(|job| job.key.id.clone())
+                .collect();
+            assert_eq!(keys, vec!["m1".to_string()]);
         };
         send_catalog(
             &mut app,
@@ -13836,24 +13802,21 @@ mod tests {
             "movies",
             Ok(vec![with_backdrop("m1", "movie", "Film Uno")]),
         );
-        assert_eq!(app.backdrops_requested.len(), 1);
-        assert!(app.backdrops_requested.contains("m1"));
+        draw(&mut app);
         send_catalog(
             &mut app,
             &ctx,
             "new",
             Ok(vec![with_backdrop("m2", "movie", "Film Due")]),
         );
-        assert_eq!(app.backdrops_requested.len(), 1);
-        assert!(app.backdrops_requested.contains("m1"));
+        draw(&mut app);
         send_catalog(
             &mut app,
             &ctx,
             "series",
             Ok(vec![with_backdrop("s1", "series", "Serie Uno")]),
         );
-        assert_eq!(app.backdrops_requested.len(), 1);
-        assert!(app.backdrops_requested.contains("m1"));
+        draw(&mut app);
     }
 
     #[test]
@@ -16898,7 +16861,15 @@ mod tests {
                 ColorImage::new([1, 1], Color32::WHITE),
                 TextureOptions::LINEAR,
             );
-            app.backdrop_textures.insert("res00".into(), bd_tex);
+            app.images.want(
+                ImageKind::Backdrop,
+                "res00",
+                &["/bd/res00.png".to_string()],
+                Priority::Visible,
+            );
+            let _ = app.images.end_frame(false);
+            app.images
+                .arrived(ImageKey::new(ImageKind::Backdrop, "res00"), bd_tex);
             app.resume_items = resume;
             let _ = browse_frame_ends(
                 &mut app,
@@ -19722,4 +19693,5 @@ mod tests {
     }
 
     mod image_timing;
+    mod image_queue;
 }
