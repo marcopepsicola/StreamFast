@@ -22,3 +22,5 @@ C0019 | Send background reports one at a time and in order, and prove it | test,
 C0020 | Recover a watch point after a crash when the server's list lags behind | test,resume,crash,jellyfin,profiles | 2026-12-30 | 2.2/T4 | -
 C0021 | Test the updater without replacing the running exe | test,updater,sha256,http | 2026-12-30 | 2.2/T5 | -
 C0022 | Check whether update() runs while the window is minimized | test,eframe,minimized,window,playback | 2026-12-30 | 2.2/T6 | -
+C0023 | Measure when pictures reach the screen, with a fake Jellyfin server | test,images,timing,jellyfin,egui | 2026-12-30 | 2.3/T1 | -
+C0024 | See what the app really draws when screen captures are white | ui,screenshot,egui,windows,verify | 2026-12-30 | 2.3/T1 | -

@@ -83,7 +83,7 @@ struct HomeImageTiming {
     max_open_image_requests: usize,
 }
 
-/// Splits `/jellyfin/Items/<id>/Images/<type>?...` into `(id, type)`.
+/// Splits `/jellyfin/Items/<id>/Images/<type>[/<index>]?...` into `(id, type)`.
 fn item_image_parts(target: &str) -> Option<(&str, &str)> {
     let path = target.split('?').next().unwrap_or(target);
     let (_, rest) = path.split_once("/Items/")?;
@@ -93,7 +93,7 @@ fn item_image_parts(target: &str) -> Option<(&str, &str)> {
         return None;
     }
     let kind = segs.next()?;
-    if item_id.is_empty() || kind.is_empty() || segs.next().is_some() {
+    if item_id.is_empty() || kind.is_empty() {
         return None;
     }
     Some((item_id, kind))
@@ -514,6 +514,19 @@ fn test_jellyfin_demo_shows_home_resume_sheet_seasons_and_episodes() {
 }
 
 #[test]
+fn test_item_image_parts_counts_backdrops_with_an_index() {
+    assert_eq!(
+        item_image_parts("/jellyfin/Items/a1/Images/Backdrop/0?tag=t"),
+        Some(("a1", "Backdrop"))
+    );
+    assert_eq!(
+        item_image_parts("/jellyfin/Items/a1/Images/Primary"),
+        Some(("a1", "Primary"))
+    );
+    assert_eq!(item_image_parts("/jellyfin/Items/a1/PlaybackInfo"), None);
+}
+
+#[test]
 #[ignore = "timing: run by hand, see HOW_WE_WORK.md"]
 fn image_timing_home() {
     println!(
@@ -555,6 +568,7 @@ fn image_timing_home() {
             timing.file_requests,
             timing.max_open_image_requests,
         );
+        println!("  in vista: {}", timing.in_view_names.join(", "));
         runs.push(timing);
     }
 

@@ -55,9 +55,10 @@ PY = C:/Users/97pap/AppData/Local/Programs/Python/Python315/python.exe
 ## Build / run / test <!-- roles: claude expert coder planner review auditor curator -->
 - `cargo` below = `"$HOME/.cargo/bin/cargo.exe"` in Git Bash: it is not on PATH. Commands tried here on 2026-12-29 unless marked
 - Build: `cargo build`
-- Run: `cargo run -- --mock-demo` (window with a fake local server); `cargo run` (real server and account: only the developer; not tried here)
-- Test / the gate: `cargo test` — green means exit 0 on Windows with 312 tests passed, the 10 player tests included (they fail if libmpv or ffmpeg is missing). It does not cover the real server, the updater's exe replacement, or the look of the UI
-- Modes: `cargo test --lib` = the 244 unit tests, all that CI runs on Linux and macOS; `cargo run -- --smoke-test` opens a real window, plays a mock stream, exits 0 or 1 within seconds (CI: macOS only). Windows CI has no ffmpeg: `STREAMFAST_ALLOW_MISSING_FFMPEG=1` there lets 8 player tests skip; never set it here
+- Run: `cargo run -- --mock-demo` (window with a fake local server); `cargo run -- --mock-demo-jellyfin` (fake Jellyfin side, item images 150 ms late per hop, opens on the profile choice); `cargo run` (real server and account: only the developer; not tried here)
+- Test / the gate: `cargo test` — green means exit 0 on Windows with 323 tests passed, the 10 player tests included (they fail if libmpv or ffmpeg is missing). It does not cover the real server, the updater's exe replacement, or the look of the UI
+- Modes: `cargo test --lib` = the 255 unit tests, all that CI runs on Linux and macOS; `cargo run -- --smoke-test` opens a real window, plays a mock stream, exits 0 or 1 within seconds (CI: macOS only). Windows CI has no ffmpeg: `STREAMFAST_ALLOW_MISSING_FFMPEG=1` there lets 8 player tests skip; never set it here
+- Image timing of the Home (ignored in `cargo test`): `cargo test --release --lib image_timing_home -- --ignored --nocapture`
 - Every app start, `--mock-demo` and `--smoke-test` included, deletes from `%LOCALAPPDATA%\StreamFast` the versioned libmpv DLLs of other versions and `streamfast-prev.old`. Agents start it with `LOCALAPPDATA` and `APPDATA` set to a scratch folder and the real `StreamFast` folder added to PATH (for libmpv)
 Long gates go through `tools/run.sh` with a raised timeout, never a poll loop.
 
