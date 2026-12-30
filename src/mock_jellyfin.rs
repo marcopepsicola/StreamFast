@@ -182,6 +182,47 @@ struct Dataset {
     by_tmdb: HashMap<String, String>,
 }
 
+const MADE_COPY_MARK: &str = "-copy";
+
+/// Id of the `copy`-th additional entry made from a catalog base item (1-based).
+fn made_item_id(base_id: &str, copy: usize) -> String {
+    format!("{base_id}{MADE_COPY_MARK}{copy}")
+}
+
+/// Splits a made id back into its base id and copy number.
+fn made_item_origin(id: &str) -> Option<(&str, usize)> {
+    let (base_id, suffix) = id.rsplit_once(MADE_COPY_MARK)?;
+    if base_id.is_empty() || suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let copy: usize = suffix.parse().ok()?;
+    if copy == 0 {
+        return None;
+    }
+    Some((base_id, copy))
+}
+
+fn made_item_name(base: &ItemInfo, copy: usize) -> String {
+    format!("{} {}", base.name, copy)
+}
+
+impl Dataset {
+    /// Resolves a real or made item id to its base item, with the copy number for made ids.
+    fn resolve_item_with_copy(&self, id: &str) -> Option<(&ItemInfo, Option<usize>)> {
+        if let Some(item) = self.items.get(id) {
+            return Some((item, None));
+        }
+        let (base_id, copy) = made_item_origin(id)?;
+        self.items
+            .get(base_id)
+            .map(|item| (item, Some(copy)))
+    }
+
+    fn resolve_item(&self, id: &str) -> Option<&ItemInfo> {
+        self.resolve_item_with_copy(id).map(|(item, _)| item)
+    }
+}
+
 struct ImageAsset {
     width: u32,
     height: u32,
@@ -839,6 +880,14 @@ struct ServerState {
     rotate_tokens: AtomicBool,
     login_seq: AtomicU64,
     issued_tokens: Mutex<HashSet<String>>,
+    catalog_size: AtomicUsize,
+    catalog_delay_nanos: AtomicU64,
+    ignores_start_index: AtomicBool,
+    max_page: AtomicUsize,
+    fail_catalog_requests: AtomicUsize,
+    poster_segment: Mutex<Option<String>>,
+    image_bandwidth: AtomicU64,
+    image_link: Mutex<()>,
 }
 
 impl ServerState {
@@ -858,6 +907,47 @@ impl ServerState {
 
     fn image_delay(&self) -> Duration {
         Duration::from_nanos(self.image_delay_nanos.load(Ordering::Acquire))
+    }
+
+    fn catalog_delay(&self) -> Duration {
+        Duration::from_nanos(self.catalog_delay_nanos.load(Ordering::Acquire))
+    }
+
+    fn catalog_size(&self) -> usize {
+        self.catalog_size.load(Ordering::Acquire)
+    }
+
+    fn max_page(&self) -> usize {
+        self.max_page.load(Ordering::Acquire)
+    }
+
+    fn ignores_start_index(&self) -> bool {
+        self.ignores_start_index.load(Ordering::Acquire)
+    }
+
+    fn poster_segment(&self) -> Option<String> {
+        self.poster_segment.lock().unwrap().clone()
+    }
+
+    fn image_bandwidth(&self) -> u64 {
+        self.image_bandwidth.load(Ordering::Acquire)
+    }
+
+    /// True when a catalog request must answer 500; counts down the configured failures.
+    fn take_catalog_failure(&self) -> bool {
+        loop {
+            let current = self.fail_catalog_requests.load(Ordering::Acquire);
+            if current == 0 {
+                return false;
+            }
+            if self
+                .fail_catalog_requests
+                .compare_exchange(current, current - 1, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return true;
+            }
+        }
     }
 }
 
@@ -903,6 +993,14 @@ impl MockJellyfinServer {
             rotate_tokens: AtomicBool::new(false),
             login_seq: AtomicU64::new(0),
             issued_tokens: Mutex::new(HashSet::new()),
+            catalog_size: AtomicUsize::new(0),
+            catalog_delay_nanos: AtomicU64::new(0),
+            ignores_start_index: AtomicBool::new(false),
+            max_page: AtomicUsize::new(0),
+            fail_catalog_requests: AtomicUsize::new(0),
+            poster_segment: Mutex::new(None),
+            image_bandwidth: AtomicU64::new(0),
+            image_link: Mutex::new(()),
         });
         let instance_stop = Arc::clone(&stop);
         let instance_state = Arc::clone(&state);
@@ -1003,6 +1101,40 @@ impl MockJellyfinServer {
 
     pub fn set_rotate_tokens(&self, rotate: bool) {
         self.state.rotate_tokens.store(rotate, Ordering::Release);
+    }
+
+    /// A `ParentId` query sees a catalog of `n` titles (0 = the dataset's own catalog).
+    pub fn set_catalog_size(&self, n: usize) {
+        self.state.catalog_size.store(n, Ordering::Release);
+    }
+
+    pub fn set_ignores_start_index(&self, on: bool) {
+        self.state.ignores_start_index.store(on, Ordering::Release);
+    }
+
+    /// At most `n` items per answer even when `Limit` is larger (0 = no cap).
+    pub fn set_max_page(&self, n: usize) {
+        self.state.max_page.store(n, Ordering::Release);
+    }
+
+    pub fn set_catalog_delay(&self, delay: Duration) {
+        let nanos = delay.as_nanos().min(u64::MAX as u128) as u64;
+        self.state.catalog_delay_nanos.store(nanos, Ordering::Release);
+    }
+
+    /// The next `n` `ParentId` queries answer 500.
+    pub fn fail_next_catalog_requests(&self, n: usize) {
+        self.state.fail_catalog_requests.store(n, Ordering::Release);
+    }
+
+    /// Size segment used in the 302 `Location` of a Primary image of a movie or series.
+    pub fn set_poster_segment(&self, segment: &str) {
+        *self.state.poster_segment.lock().unwrap() = Some(segment.to_string());
+    }
+
+    /// Shared image-host link in bytes per second (0 = off).
+    pub fn set_image_bandwidth(&self, bytes_per_sec: u64) {
+        self.state.image_bandwidth.store(bytes_per_sec, Ordering::Release);
     }
 }
 
@@ -1345,6 +1477,10 @@ fn views_json(dataset: &Dataset) -> Value {
 }
 
 fn movie_series_json(item: &ItemInfo) -> Value {
+    movie_series_json_as(item, &item.id, &item.name)
+}
+
+fn movie_series_json_as(item: &ItemInfo, id: &str, name: &str) -> Value {
     let mut tags = serde_json::Map::new();
     if item.has.primary {
         tags.insert("Primary".to_string(), json!(primary_tag(&item.id)));
@@ -1370,8 +1506,8 @@ fn movie_series_json(item: &ItemInfo) -> Value {
         .map(|n| json!({"Name": n, "Type": "Actor"}))
         .collect();
     json!({
-        "Id": item.id,
-        "Name": item.name,
+        "Id": id,
+        "Name": name,
         "Type": item_type,
         "Overview": item.overview,
         "ProductionYear": item.year,
@@ -1382,6 +1518,14 @@ fn movie_series_json(item: &ItemInfo) -> Value {
         "ImageTags": Value::Object(tags),
         "BackdropImageTags": backdrop_tags,
     })
+}
+
+fn item_json_for_id(dataset: &Dataset, id: &str) -> Option<Value> {
+    let (base, copy) = dataset.resolve_item_with_copy(id)?;
+    match copy {
+        None => Some(movie_series_json(base)),
+        Some(copy) => Some(movie_series_json_as(base, id, &made_item_name(base, copy))),
+    }
 }
 
 fn episode_json(dataset: &Dataset, ep: &EpisodeInfo) -> Value {
@@ -1485,7 +1629,7 @@ fn playback_info_json() -> Value {
 
 fn item_image_file(dataset: &Dataset, item_id: &str, img_type: &str) -> Option<(String, &'static str)> {
     let lower = img_type.to_ascii_lowercase();
-    if let Some(item) = dataset.items.get(item_id) {
+    if let Some(item) = dataset.resolve_item(item_id) {
         if item.always_404 {
             return None;
         }
@@ -1833,6 +1977,14 @@ fn dispatch_instance(
                 if !delay.is_zero() {
                     thread::sleep(delay);
                 }
+                let poster_segment = if img_type.eq_ignore_ascii_case("primary")
+                    && state.assets.dataset.resolve_item(&item_id).is_some()
+                {
+                    state.poster_segment()
+                } else {
+                    None
+                };
+                let size = poster_segment.unwrap_or_else(|| size.to_string());
                 let location = format!("{}/t/p/{}/{}", state.images_origin, size, file);
                 return Action::Response(
                     HttpResponse::empty("302 Found", "text/plain")
@@ -1923,8 +2075,8 @@ fn dispatch_instance(
                 return Action::Response(HttpResponse::empty("404 Not Found", "text/plain"));
             }
             let dataset = &state.assets.dataset;
-            if let Some(item) = dataset.items.get(&segs[3]) {
-                return Action::Response(HttpResponse::json("200 OK", movie_series_json(item)));
+            if let Some(item) = item_json_for_id(dataset, &segs[3]) {
+                return Action::Response(HttpResponse::json("200 OK", item));
             }
             if let Some(ep) = dataset.episodes.get(&segs[3]) {
                 return Action::Response(HttpResponse::json(
@@ -1949,8 +2101,7 @@ fn dispatch_instance(
             }
             let dataset = &state.assets.dataset;
             if let Some(series) = dataset
-                .items
-                .get(&segs[1])
+                .resolve_item(&segs[1])
                 .filter(|it| it.kind == ItemKind::Series)
             {
                 let items = [1u32, 2u32]
@@ -1977,8 +2128,7 @@ fn dispatch_instance(
             }
             let dataset = &state.assets.dataset;
             let Some(series) = dataset
-                .items
-                .get(&segs[1])
+                .resolve_item(&segs[1])
                 .filter(|it| it.kind == ItemKind::Series)
             else {
                 return Action::Response(HttpResponse::empty("404 Not Found", "text/plain"));
@@ -2009,7 +2159,7 @@ fn dispatch_instance(
             return Action::Response(unauthorized());
         }
         let dataset = &state.assets.dataset;
-        if dataset.items.contains_key(&segs[1]) || dataset.episodes.contains_key(&segs[1]) {
+        if dataset.resolve_item(&segs[1]).is_some() || dataset.episodes.contains_key(&segs[1]) {
             return Action::Response(HttpResponse::json("200 OK", playback_info_json()));
         }
         return Action::Response(HttpResponse::empty("404 Not Found", "text/plain"));
@@ -2047,6 +2197,19 @@ fn dispatch_instance(
 fn handle_items_query(state: &ServerState, target: &str) -> Action {
     let dataset = &state.assets.dataset;
     let limit = query_param(target, "Limit").and_then(|v| v.parse::<usize>().ok());
+    let parent = query_param(target, "ParentId");
+    if parent.is_some() {
+        let delay = state.catalog_delay();
+        if !delay.is_zero() {
+            thread::sleep(delay);
+        }
+        if state.take_catalog_failure() {
+            return Action::Response(HttpResponse::json(
+                "500 Internal Server Error",
+                json!({"error": "mock catalog failure"}),
+            ));
+        }
+    }
     let mut ids: Vec<String> = if let Some(term) = query_param(target, "SearchTerm") {
         let needle = term.to_lowercase();
         dataset
@@ -2061,25 +2224,67 @@ fn handle_items_query(state: &ServerState, target: &str) -> Action {
             })
             .cloned()
             .collect()
-    } else if let Some(parent) = query_param(target, "ParentId") {
-        dataset
-            .catalogs
-            .iter()
-            .find(|c| c.id == parent)
-            .map(|c| c.item_ids.clone())
-            .unwrap_or_default()
+    } else if let Some(parent) = parent {
+        match dataset.catalogs.iter().find(|c| c.id == parent) {
+            Some(catalog) => {
+                let base = &catalog.item_ids;
+                let size = state.catalog_size();
+                let count = if size == 0 { base.len() } else { size };
+                let mut all = Vec::with_capacity(count);
+                for i in 0..count {
+                    let base_id = &base[i % base.len()];
+                    if i < base.len() {
+                        all.push(base_id.clone());
+                    } else {
+                        all.push(made_item_id(base_id, i / base.len()));
+                    }
+                }
+                let start = if state.ignores_start_index() {
+                    0
+                } else {
+                    query_param(target, "StartIndex")
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(0)
+                };
+                all.into_iter().skip(start).collect()
+            }
+            None => Vec::new(),
+        }
     } else {
         dataset.all_title_ids.clone()
+    };
+    let max_page = state.max_page();
+    let limit = match (limit, max_page) {
+        (Some(limit), 0) => Some(limit),
+        (Some(limit), max_page) => Some(limit.min(max_page)),
+        (None, 0) => None,
+        (None, max_page) => Some(max_page),
     };
     if let Some(limit) = limit {
         ids.truncate(limit);
     }
     let items: Vec<Value> = ids
         .iter()
-        .filter_map(|id| dataset.items.get(id))
-        .map(movie_series_json)
+        .filter_map(|id| item_json_for_id(dataset, id))
         .collect();
     Action::Response(HttpResponse::json("200 OK", json!({"Items": items})))
+}
+
+/// Nominal bytes a `/t/p/<segment>/<file>` download occupies on the shared image link.
+/// 237, 189 and 73 KB come from pictures of a real cache; the others are estimates.
+fn nominal_image_bytes(segment: &str) -> u64 {
+    const KB: u64 = 1024;
+    if segment.starts_with("w1000_and_h1500_") || segment == "original" {
+        237 * KB
+    } else {
+        match segment {
+            "w780" => 140 * KB,
+            "w500" => 73 * KB,
+            "w342" => 35 * KB,
+            "w1280" => 189 * KB,
+            _ => 40 * KB,
+        }
+    }
 }
 
 fn dispatch_images(
@@ -2092,12 +2297,20 @@ fn dispatch_images(
     let is_get = method == "GET" || method == "HEAD";
     if is_get {
         if let Some(rest) = path.strip_prefix("/t/p/") {
-            if let Some((_size, file)) = rest.split_once('/') {
+            if let Some((segment, file)) = rest.split_once('/') {
                 if !file.contains('/') {
                     if let Some(asset) = state.assets.images.get(file) {
                         let delay = state.image_delay();
                         if !delay.is_zero() {
                             thread::sleep(delay);
+                        }
+                        let bandwidth = state.image_bandwidth();
+                        if bandwidth > 0 {
+                            let _link = state.image_link.lock().unwrap();
+                            let seconds = nominal_image_bytes(segment) as f64 / bandwidth as f64;
+                            if seconds > 0.0 {
+                                thread::sleep(Duration::from_secs_f64(seconds));
+                            }
                         }
                         return Action::Response(HttpResponse::static_bytes(
                             "200 OK",
@@ -3647,5 +3860,211 @@ mod tests {
         stop.store(true, Ordering::Relaxed);
         handle.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn catalog_query(server: &MockJellyfinServer, query: &str) -> (u16, Value) {
+        let target = format!("/jellyfin/Users/{}/Items?{query}", USERS[0].id);
+        let (status, _headers, body) = raw_http(
+            authority(server.origin()),
+            "GET",
+            &target,
+            &[("X-Emby-Token", USERS[0].auth_token)],
+            b"",
+        );
+        let value = if body.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&body).unwrap_or(Value::Null)
+        };
+        (status, value)
+    }
+
+    fn item_ids(value: &Value) -> Vec<String> {
+        value["Items"]
+            .as_array()
+            .expect("Items array")
+            .iter()
+            .map(|v| v["Id"].as_str().expect("item id").to_string())
+            .collect()
+    }
+
+    #[test]
+    fn catalog_paging_uses_start_index_before_limit_and_ends_empty() {
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        server.set_catalog_size(200);
+        let catalog_id = "catalogo-film-01";
+        let base_ids = assets()
+            .dataset
+            .catalogs
+            .iter()
+            .find(|c| c.id == catalog_id)
+            .expect("catalog")
+            .item_ids
+            .clone();
+
+        let (status, first) =
+            catalog_query(&server, &format!("ParentId={catalog_id}&Limit=60"));
+        assert_eq!(status, 200);
+        let first_ids = item_ids(&first);
+        assert_eq!(first_ids.len(), 60);
+        assert_eq!(first_ids[..base_ids.len()], base_ids[..]);
+
+        let (_, sliced) =
+            catalog_query(&server, &format!("ParentId={catalog_id}&StartIndex=10&Limit=5"));
+        assert_eq!(item_ids(&sliced), first_ids[10..15].to_vec());
+
+        let mut all = Vec::new();
+        for start in [0usize, 60, 120, 180] {
+            let (status, page) = catalog_query(
+                &server,
+                &format!("ParentId={catalog_id}&StartIndex={start}&Limit=60"),
+            );
+            assert_eq!(status, 200);
+            all.extend(item_ids(&page));
+        }
+        assert_eq!(all.len(), 200);
+        let unique_ids: HashSet<&String> = all.iter().collect();
+        assert_eq!(unique_ids.len(), 200, "made ids must be unique across pages");
+
+        let mut names = HashSet::new();
+        let types: Vec<String> = first["Items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| {
+                names.insert(v["Name"].as_str().unwrap().to_string());
+                v["Type"].as_str().unwrap().to_string()
+            })
+            .collect();
+        assert!(names.len() == 60, "made names must be unique");
+        assert!(types.iter().all(|t| t == "Movie"));
+        let base_names: HashSet<String> = assets()
+            .dataset
+            .items
+            .values()
+            .filter(|it| base_ids.contains(&it.id))
+            .map(|it| it.name.clone())
+            .collect();
+        assert!(base_names.iter().all(|n| names.contains(n)));
+
+        let (status, past) =
+            catalog_query(&server, &format!("ParentId={catalog_id}&StartIndex=200&Limit=60"));
+        assert_eq!(status, 200);
+        assert!(item_ids(&past).is_empty(), "past the end is an empty list");
+        let (status, way_past) =
+            catalog_query(&server, &format!("ParentId={catalog_id}&StartIndex=9999&Limit=60"));
+        assert_eq!(status, 200);
+        assert!(item_ids(&way_past).is_empty());
+    }
+
+    #[test]
+    fn catalog_ignored_start_index_returns_the_first_page() {
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        server.set_catalog_size(200);
+        let catalog_id = "catalogo-film-01";
+        let (_, first) =
+            catalog_query(&server, &format!("ParentId={catalog_id}&StartIndex=0&Limit=10"));
+        server.set_ignores_start_index(true);
+        let (status, ignored) =
+            catalog_query(&server, &format!("ParentId={catalog_id}&StartIndex=60&Limit=10"));
+        assert_eq!(status, 200);
+        assert_eq!(item_ids(&ignored), item_ids(&first));
+    }
+
+    #[test]
+    fn catalog_page_cap_limits_every_answer() {
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        server.set_catalog_size(200);
+        server.set_max_page(10);
+        let catalog_id = "catalogo-film-01";
+        let (_, capped) =
+            catalog_query(&server, &format!("ParentId={catalog_id}&Limit=60"));
+        assert_eq!(item_ids(&capped).len(), 10);
+        let (_, smaller) =
+            catalog_query(&server, &format!("ParentId={catalog_id}&Limit=4"));
+        assert_eq!(item_ids(&smaller).len(), 4);
+        let (_, no_limit) = catalog_query(&server, &format!("ParentId={catalog_id}"));
+        assert_eq!(item_ids(&no_limit).len(), 10);
+        server.set_max_page(0);
+        let (_, uncapped) =
+            catalog_query(&server, &format!("ParentId={catalog_id}&Limit=60"));
+        assert_eq!(item_ids(&uncapped).len(), 60);
+    }
+
+    #[test]
+    fn catalog_failures_answer_500_only_for_the_configured_count() {
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        server.set_catalog_size(200);
+        server.fail_next_catalog_requests(2);
+        let catalog_id = "catalogo-film-01";
+        let query = format!("ParentId={catalog_id}&Limit=5");
+        let (status, _) = catalog_query(&server, &query);
+        assert_eq!(status, 500);
+        let (status, _) = catalog_query(&server, &query);
+        assert_eq!(status, 500);
+        let (status, ok) = catalog_query(&server, &query);
+        assert_eq!(status, 200);
+        assert_eq!(item_ids(&ok).len(), 5);
+        let (status, _ok) = catalog_query(&server, &query);
+        assert_eq!(status, 200);
+    }
+
+    #[test]
+    fn made_catalog_ids_resolve_to_the_base_item_image_and_detail() {
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        server.set_catalog_size(200);
+        server.set_poster_segment("w1000_and_h1500_face");
+        let catalog_id = "catalogo-film-01";
+        let (_, page) = catalog_query(&server, &format!("ParentId={catalog_id}&Limit=60"));
+        let items = page["Items"].as_array().expect("Items");
+        let made = &items[24];
+        let made_id = made["Id"].as_str().unwrap();
+        assert_eq!(made_id, format!("{MOVIE_LOGO_WIDE}-copy1"));
+        let base = item_for(MOVIE_LOGO_WIDE);
+        assert_eq!(
+            made["Name"].as_str().unwrap(),
+            format!("{} 1", base.name)
+        );
+        assert_eq!(made["Type"].as_str(), Some("Movie"));
+
+        let expected_file = poster_file(base.seed);
+        let (status, _detail_headers, _) = raw_http(
+            authority(server.origin()),
+            "GET",
+            &format!("/jellyfin/Users/{}/Items/{made_id}", USERS[0].id),
+            &[("X-Emby-Token", USERS[0].auth_token)],
+            b"",
+        );
+        assert_eq!(status, 200);
+
+        let (status, headers, _) = raw_http(
+            authority(server.origin()),
+            "GET",
+            &format!("/jellyfin/Items/{made_id}/Images/Primary?maxWidth=300&quality=78"),
+            &[],
+            b"",
+        );
+        assert_eq!(status, 302);
+        let expected = format!(
+            "{}/t/p/w1000_and_h1500_face/{expected_file}",
+            server.images_origin()
+        );
+        assert_eq!(headers.get("location").map(String::as_str), Some(expected.as_str()));
+
+        let client = AioStreamsClient::new(server.default_config());
+        let made_image = client
+            .fetch_image(&format!(
+                "{}/Items/{made_id}/Images/Primary?maxWidth=300&quality=78",
+                server.base_url()
+            ))
+            .expect("made item image");
+        let base_image = client
+            .fetch_image(&format!(
+                "{}/Items/{}/Images/Primary?maxWidth=300&quality=78",
+                server.base_url(),
+                MOVIE_LOGO_WIDE
+            ))
+            .expect("base item image");
+        assert_eq!(made_image.pixels, base_image.pixels);
     }
 }

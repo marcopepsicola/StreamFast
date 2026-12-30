@@ -19451,4 +19451,5 @@ mod tests {
     mod continue_row;
     mod catalog_rows;
     mod close_icons;
+    mod speed;
 }
