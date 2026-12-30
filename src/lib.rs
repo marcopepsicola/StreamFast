@@ -11,6 +11,7 @@ pub mod mock_jellyfin;
 pub mod player;
 pub mod ui;
 pub mod page_titles;
+pub mod catalog_pages;
 pub mod load_queue;
 pub mod posters;
 pub mod image_fit;

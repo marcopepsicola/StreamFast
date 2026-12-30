@@ -14,6 +14,7 @@ use eframe::egui::{
 
 use crate::aiostreams::AioStreamsClient;
 use crate::cache;
+use crate::catalog_pages::CatalogPages;
 use crate::config;
 use crate::image_cache::ImageCache;
 use crate::load_queue::LoadQueue;
@@ -70,6 +71,14 @@ const ROUND_LG: Rounding = Rounding::same(12.0);
 const SCRIM_COLOR: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 128);
 const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(90);
 const NOTICE_DURATION: Duration = Duration::from_secs(6);
+
+fn note_earliest_retry(slot: &mut Option<Instant>, at: Option<Instant>, now: Instant) {
+    if let Some(at) = at {
+        if at > now {
+            *slot = Some(slot.map_or(at, |cur| cur.min(at)));
+        }
+    }
+}
 
 const PUBLIC_INSTANCES: &[(&str, &str)] = &[
     ("Personalizzato...", ""),
@@ -151,6 +160,12 @@ enum WorkerMsg {
     CatalogLoaded {
         gen: u64,
         catalog_id: String,
+        res: Result<Vec<CatalogItem>, String>,
+    },
+    CatalogPageLoaded {
+        gen: u64,
+        catalog_id: String,
+        start: usize,
         res: Result<Vec<CatalogItem>, String>,
     },
     ResumeLoaded {
@@ -299,6 +314,7 @@ pub struct StreamFastApp {
     info_notice: Option<(String, Instant)>, // neutral information message and when it goes away
     catalog_rows: HashMap<String, Vec<CatalogItem>>,
     page_titles: PageTitles,
+    catalog_pages: CatalogPages,
     page_errors_h: HashMap<NavFilter, f32>,
     // Where catalogs.json is written; None outside Normal mode and in tests.
     catalogs_dir: Option<PathBuf>,
@@ -601,6 +617,7 @@ impl StreamFastApp {
             info_notice: None,
             catalog_rows: cached_rows,
             page_titles,
+            catalog_pages: CatalogPages::new(),
             page_errors_h: HashMap::new(),
             catalogs_dir,
             image_cache,
@@ -794,6 +811,7 @@ impl StreamFastApp {
         self.resume_positions.clear();
         self.catalog_rows.clear();
         self.page_titles.clear();
+        self.catalog_pages.clear();
         self.page_errors_h.clear();
         self.catalogs_dirty = false;
         self.resume_error = None;
@@ -950,17 +968,28 @@ impl StreamFastApp {
             let Some(ref client) = self.client else {
                 return;
             };
+            let start = self.catalog_pages.next_start(&id);
             let gen = self.generation;
             let cc = Arc::clone(client);
             let tx_c = self.tx.clone();
             let ctx_c = ctx.clone();
             thread::spawn(move || {
-                let res = cc.fetch_catalog(&media_type, &id);
-                let _ = tx_c.send(WorkerMsg::CatalogLoaded {
-                    gen,
-                    catalog_id: id,
-                    res,
-                });
+                let res = cc.fetch_catalog_page(&media_type, &id, start);
+                let msg = if start == 0 {
+                    WorkerMsg::CatalogLoaded {
+                        gen,
+                        catalog_id: id,
+                        res,
+                    }
+                } else {
+                    WorkerMsg::CatalogPageLoaded {
+                        gen,
+                        catalog_id: id,
+                        start,
+                        res,
+                    }
+                };
+                let _ = tx_c.send(msg);
                 ctx_c.request_repaint();
             });
         }
@@ -1843,8 +1872,12 @@ impl StreamFastApp {
                     res,
                 } if gen == self.generation => {
                     self.catalog_queue.finish(&catalog_id);
+                    let now = Instant::now();
                     match res {
                         Ok(items) => {
+                            let ids: Vec<String> =
+                                items.iter().map(|it| it.id.clone()).collect();
+                            self.catalog_pages.on_success(&catalog_id, 0, &ids, now);
                             self.page_titles.add(&items);
                             self.catalog_errors.remove(&catalog_id);
                             for it in &items {
@@ -1854,8 +1887,37 @@ impl StreamFastApp {
                             self.catalogs_dirty = true;
                         }
                         Err(e) => {
+                            self.catalog_pages.on_failure(&catalog_id, now);
                             self.fail_smoke(format!("Catalog error: {e}"), ctx);
                             self.catalog_errors.insert(catalog_id, e);
+                        }
+                    }
+                    self.start_catalogs(ctx);
+                    self.save_catalogs_if_idle(ctx);
+                }
+                WorkerMsg::CatalogPageLoaded {
+                    gen,
+                    catalog_id,
+                    start,
+                    res,
+                } if gen == self.generation => {
+                    self.catalog_queue.finish(&catalog_id);
+                    let now = Instant::now();
+                    match res {
+                        Ok(items) => {
+                            let ids: Vec<String> =
+                                items.iter().map(|it| it.id.clone()).collect();
+                            self.catalog_pages
+                                .on_success(&catalog_id, start, &ids, now);
+                            self.page_titles.add(&items);
+                            for it in &items {
+                                self.items_by_id
+                                    .entry(it.id.clone())
+                                    .or_insert_with(|| it.clone());
+                            }
+                        }
+                        Err(_) => {
+                            self.catalog_pages.on_failure(&catalog_id, now);
                         }
                     }
                     self.start_catalogs(ctx);
@@ -3551,6 +3613,8 @@ impl StreamFastApp {
         let mut play_item: Option<CatalogItem> = None;
         let mut play_from_resume = false;
         let mut near: Vec<String> = Vec::new();
+        let now = Instant::now();
+        let mut next_retry: Option<Instant> = None;
         let page_catalogs = if self.nav == NavFilter::Home {
             Vec::new()
         } else {
@@ -3669,6 +3733,28 @@ impl StreamFastApp {
                             {
                                 near.push(cat.id.clone());
                             }
+                            for cat in &catalogs {
+                                if near.len() >= FIRST_CATALOGS {
+                                    break;
+                                }
+                                if near.contains(&cat.id) {
+                                    continue;
+                                }
+                                if self.catalog_errors.contains_key(&cat.id)
+                                    && self.catalog_pages.retry_due(&cat.id, now)
+                                {
+                                    near.push(cat.id.clone());
+                                }
+                            }
+                            for cat in &catalogs {
+                                if self.catalog_errors.contains_key(&cat.id) {
+                                    note_earliest_retry(
+                                        &mut next_retry,
+                                        self.catalog_pages.retry_at(&cat.id),
+                                        now,
+                                    );
+                                }
+                            }
                         } else {
                             let none_loaded = catalogs
                                 .iter()
@@ -3724,11 +3810,25 @@ impl StreamFastApp {
                                 } else if let Some((_, text)) =
                                     error_texts.iter().find(|(id, _)| id == &cat.id)
                                 {
+                                    let top = ui.cursor().top();
+                                    if self.catalog_errors.contains_key(&cat.id)
+                                        && top >= clip.min.y
+                                        && top <= near_clip.max.y
+                                    {
+                                        if self.catalog_pages.retry_due(&cat.id, now) {
+                                            near.push(cat.id.clone());
+                                        }
+                                        note_earliest_retry(
+                                            &mut next_retry,
+                                            self.catalog_pages.retry_at(&cat.id),
+                                            now,
+                                        );
+                                    }
                                     draw_load_error(ui, text);
                                     ui.add_space(theme::SECTION_GAP);
                                 } else {
+                                    let top = ui.cursor().top();
                                     if !self.catalog_errors.contains_key(&cat.id) {
-                                        let top = ui.cursor().top();
                                         let row_rect = Rect::from_min_size(
                                             Pos2::new(0.0, top),
                                             Vec2::new(1.0, CATALOG_ROW_H),
@@ -3736,6 +3836,15 @@ impl StreamFastApp {
                                         if row_rect.intersects(near_clip) {
                                             near.push(cat.id.clone());
                                         }
+                                    } else if top >= clip.min.y && top <= near_clip.max.y {
+                                        if self.catalog_pages.retry_due(&cat.id, now) {
+                                            near.push(cat.id.clone());
+                                        }
+                                        note_earliest_retry(
+                                            &mut next_retry,
+                                            self.catalog_pages.retry_at(&cat.id),
+                                            now,
+                                        );
                                     }
                                     let mut open_catalog = false;
                                     let _ = draw_catalog_row(
@@ -3811,14 +3920,112 @@ impl StreamFastApp {
                         ui.cursor().top() - errors_top
                     };
                     let grid_empty = self.page_titles.titles(want_series).is_empty();
-                    if grid_empty && page_loading {
-                        ui.vertical_centered(|ui| {
-                            ui.add_space(60.0);
-                            ui.spinner();
-                            ui.label(RichText::new("Caricamento cataloghi...").color(TEXT_MUTED));
-                        });
-                    } else if grid_empty {
-                        if error_texts.is_empty() && self.manifest.is_some() {
+                    if !grid_empty {
+                        if let Some(id) = draw_poster_grid(
+                            ui,
+                            self.page_titles.titles(want_series),
+                            &mut self.images,
+                            pad,
+                        ) {
+                            open_detail_id = Some(id);
+                        }
+                    }
+                    let clip = ui.clip_rect();
+                    let end_near =
+                        grid_empty || ui.cursor().top() < clip.bottom() + clip.height();
+                    let page_ids: Vec<String> =
+                        page_catalogs.iter().map(|c| c.id.clone()).collect();
+                    if end_near {
+                        // An id open in the queue counts toward FIRST_CATALOGS.
+                        for cat in &page_catalogs {
+                            if self.catalog_queue.is_open(&cat.id) {
+                                near.push(cat.id.clone());
+                            }
+                        }
+                        for cat in &page_catalogs {
+                            if near.len() >= FIRST_CATALOGS {
+                                break;
+                            }
+                            if near.contains(&cat.id) {
+                                continue;
+                            }
+                            if !self.catalog_rows.contains_key(&cat.id)
+                                && !self.catalog_errors.contains_key(&cat.id)
+                            {
+                                near.push(cat.id.clone());
+                            }
+                        }
+                        for cat in &page_catalogs {
+                            if near.len() >= FIRST_CATALOGS {
+                                break;
+                            }
+                            if near.contains(&cat.id) {
+                                continue;
+                            }
+                            if self.catalog_errors.contains_key(&cat.id)
+                                && self.catalog_pages.retry_due(&cat.id, now)
+                            {
+                                near.push(cat.id.clone());
+                            }
+                        }
+                        if near.len() < FIRST_CATALOGS {
+                            for id in self.catalog_pages.next_pages(&page_ids, FIRST_CATALOGS, now) {
+                                if near.len() >= FIRST_CATALOGS {
+                                    break;
+                                }
+                                if near.contains(&id) {
+                                    continue;
+                                }
+                                near.push(id);
+                            }
+                        }
+                    }
+                    for id in &page_ids {
+                        note_earliest_retry(
+                            &mut next_retry,
+                            self.catalog_pages.retry_at(id),
+                            now,
+                        );
+                    }
+                    let page_in_flight =
+                        page_ids.iter().any(|id| self.catalog_queue.is_open(id));
+                    let page_asking =
+                        !near.is_empty() && (page_in_flight || self.client.is_some());
+                    let page_waiting_after_failure = page_ids
+                        .iter()
+                        .any(|id| self.catalog_pages.is_waiting(id, now));
+                    let page_has_left = self.catalog_pages.has_pending(&page_ids);
+                    if grid_empty {
+                        if page_loading {
+                            ui.vertical_centered(|ui| {
+                                ui.add_space(60.0);
+                                ui.spinner();
+                                ui.label(
+                                    RichText::new("Caricamento cataloghi...").color(TEXT_MUTED),
+                                );
+                            });
+                        } else if page_asking {
+                            ui.vertical_centered(|ui| {
+                                ui.add_space(60.0);
+                                ui.spinner();
+                                ui.label(
+                                    RichText::new("Caricamento altri titoli...")
+                                        .color(TEXT_MUTED),
+                                );
+                            });
+                        } else if page_waiting_after_failure {
+                            ui.vertical_centered(|ui| {
+                                ui.label(
+                                    RichText::new(
+                                        "Impossibile caricare altri titoli. Nuovo tentativo tra poco.",
+                                    )
+                                    .color(TEXT_MUTED),
+                                );
+                            });
+                        } else if error_texts.is_empty()
+                            && self.manifest.is_some()
+                            && !page_has_left
+                        {
                             ui.horizontal(|ui| {
                                 ui.add_space(pad);
                                 ui.label(
@@ -3831,34 +4038,20 @@ impl StreamFastApp {
                                 );
                             });
                         }
-                    } else if let Some(id) = draw_poster_grid(
-                        ui,
-                        self.page_titles.titles(want_series),
-                        &mut self.images,
-                        pad,
-                    ) {
-                        open_detail_id = Some(id);
-                    }
-                    let clip = ui.clip_rect();
-                    let end_near =
-                        grid_empty || ui.cursor().top() < clip.bottom() + clip.height();
-                    if end_near {
-                        for cat in page_catalogs
-                            .iter()
-                            .filter(|c| {
-                                !self.catalog_rows.contains_key(&c.id)
-                                    && !self.catalog_errors.contains_key(&c.id)
-                            })
-                            .take(FIRST_CATALOGS)
-                        {
-                            near.push(cat.id.clone());
-                        }
-                    }
-                    if !grid_empty && !near.is_empty() {
+                    } else if page_asking {
                         ui.vertical_centered(|ui| {
                             ui.spinner();
                             ui.label(
                                 RichText::new("Caricamento altri titoli...").color(TEXT_MUTED),
+                            );
+                        });
+                    } else if page_waiting_after_failure {
+                        ui.vertical_centered(|ui| {
+                            ui.label(
+                                RichText::new(
+                                    "Impossibile caricare altri titoli. Nuovo tentativo tra poco.",
+                                )
+                                .color(TEXT_MUTED),
                             );
                         });
                     }
@@ -3883,10 +4076,20 @@ impl StreamFastApp {
         if !search_active && self.client.is_some() && self.manifest.is_some() {
             self.catalog_queue.keep_waiting(|id| near.contains(id));
             for id in &near {
+                if self.catalog_queue.is_open(id) || self.catalog_queue.is_waiting(id) {
+                    continue;
+                }
+                self.catalog_queue.forget(id);
                 self.catalog_queue.request(id.clone());
             }
             self.start_catalogs(ctx);
             self.save_catalogs_if_idle(ctx);
+        }
+        if let Some(at) = next_retry {
+            let now = Instant::now();
+            if at > now {
+                ctx.request_repaint_after(at - now);
+            }
         }
 
         if let Some(id) = open_detail_id {
@@ -7448,6 +7651,7 @@ mod tests {
             info_notice: None,
             catalog_rows: HashMap::new(),
             page_titles: PageTitles::default(),
+            catalog_pages: CatalogPages::new(),
             page_errors_h: HashMap::new(),
             catalogs_dir: None,
             image_cache: None,
@@ -19451,5 +19655,6 @@ mod tests {
     mod continue_row;
     mod catalog_rows;
     mod close_icons;
+    mod catalog_pages;
     mod speed;
 }

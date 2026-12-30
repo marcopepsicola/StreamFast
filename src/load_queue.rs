@@ -60,6 +60,16 @@ impl<T: Clone + Eq + std::hash::Hash> LoadQueue<T> {
         self.waiting.retain(|item| keep(item));
     }
 
+    /// True while `item` is open.
+    pub fn is_open(&self, item: &T) -> bool {
+        self.open.contains(item)
+    }
+
+    /// True while `item` waits for a free place.
+    pub fn is_waiting(&self, item: &T) -> bool {
+        self.waiting.contains(item)
+    }
+
     /// Forgets everything, open items included (new connection: the old answers no longer count).
     pub fn clear(&mut self) {
         self.waiting.clear();

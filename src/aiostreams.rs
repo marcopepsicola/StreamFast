@@ -934,17 +934,41 @@ impl AioStreamsClient {
         media_type: &str,
         catalog_id: &str,
     ) -> Result<Vec<CatalogItem>, String> {
+        self.fetch_catalog_page(media_type, catalog_id, 0)
+    }
+
+    pub fn fetch_catalog_page(
+        &self,
+        media_type: &str,
+        catalog_id: &str,
+        start: usize,
+    ) -> Result<Vec<CatalogItem>, String> {
         if self.is_jellyfin {
-            return self.jf_fetch_catalog(media_type, catalog_id);
+            return self.jf_fetch_catalog(media_type, catalog_id, start);
         }
-        let url = format!(
-            "{}{}/catalog/{}/{}.json",
-            self.config.base_url,
-            self.stremio_prefix(),
-            percent_encode(media_type),
-            percent_encode(catalog_id),
-        );
-        let body = self.get_bytes(&url, false).map_err(HttpError::into_string)?;
+        let url = if start == 0 {
+            format!(
+                "{}{}/catalog/{}/{}.json",
+                self.config.base_url,
+                self.stremio_prefix(),
+                percent_encode(media_type),
+                percent_encode(catalog_id),
+            )
+        } else {
+            format!(
+                "{}{}/catalog/{}/{}/skip={}.json",
+                self.config.base_url,
+                self.stremio_prefix(),
+                percent_encode(media_type),
+                percent_encode(catalog_id),
+                start,
+            )
+        };
+        let body = match self.get_bytes(&url, false) {
+            Ok(body) => body,
+            Err(HttpError::Status(404)) if start > 0 => return Ok(Vec::new()),
+            Err(e) => return Err(e.into_string()),
+        };
         let dto: CatalogResponseDto = parse_json(&body)?;
         Ok(dto
             .metas
@@ -1671,17 +1695,27 @@ impl AioStreamsClient {
         }
     }
 
-    fn jf_fetch_catalog(&self, media_type: &str, catalog_id: &str) -> Result<Vec<CatalogItem>, String> {
+    fn jf_fetch_catalog(
+        &self,
+        media_type: &str,
+        catalog_id: &str,
+        start: usize,
+    ) -> Result<Vec<CatalogItem>, String> {
         let sess = self.jf_ensure_session()?;
-        let url = format!(
+        let mut url = format!(
             "{}/Users/{}/Items?ParentId={}&Recursive=true&IncludeItemTypes=Movie,Series&Fields=Overview,CommunityRating,ProductionYear,ImageTags,BackdropImageTags,Genres,People,ProviderIds&Limit=60",
             self.config.base_url,
             percent_encode(&sess.user_id),
             percent_encode(catalog_id),
         );
-        let body = self
-            .jf_get_bytes(&url, Some(&sess.access_token))
-            .map_err(HttpError::into_string)?;
+        if start > 0 {
+            url.push_str(&format!("&StartIndex={start}"));
+        }
+        let body = match self.jf_get_bytes(&url, Some(&sess.access_token)) {
+            Ok(body) => body,
+            Err(HttpError::Status(404)) if start > 0 => return Ok(Vec::new()),
+            Err(e) => return Err(e.into_string()),
+        };
         let env: JfItemsEnvelope = parse_json(&body)?;
         let fallback_type = if media_type == MIXED_MEDIA_TYPE {
             "movie"
@@ -2753,6 +2787,175 @@ mod aio_tmdb_tests {
         assert_eq!(
             instance_origin("https://example.com/jellyfinfoo"),
             "https://example.com/jellyfinfoo"
+        );
+    }
+}
+
+#[cfg(test)]
+mod catalog_page_client_tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+
+    fn serve(
+        responses: Vec<(&'static str, &'static str)>,
+    ) -> (String, Arc<Mutex<Vec<String>>>, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_worker = Arc::clone(&seen);
+        let handle = thread::spawn(move || {
+            for (status, body) in responses {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                {
+                    let mut reader = BufReader::new(&stream);
+                    let mut request_line = String::new();
+                    let _ = reader.read_line(&mut request_line);
+                    if let Some(target) = request_line.split_whitespace().nth(1) {
+                        seen_worker.lock().unwrap().push(target.to_string());
+                    }
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                            break;
+                        }
+                    }
+                }
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        (format!("http://{addr}"), seen, handle)
+    }
+
+    fn stremio_client(base_url: &str) -> AioStreamsClient {
+        AioStreamsClient::new(AioConfig {
+            base_url: base_url.to_string(),
+            uuid: "u1".to_string(),
+            password: "p1".to_string(),
+            active_profile_id: None,
+            default_audio_lang: None,
+            default_sub_lang: None,
+            auto_play_first_stream: false,
+            top10_mode: None,
+            top10_catalog_ids: Vec::new(),
+            default_volume: None,
+            poster_labels_enabled: None,
+        })
+    }
+
+    #[test]
+    fn test_stremio_catalog_address_with_and_without_start() {
+        let (base, seen, handle) = serve(vec![
+            ("200 OK", r#"{"metas":[]}"#),
+            ("200 OK", r#"{"metas":[]}"#),
+        ]);
+        let client = stremio_client(&base);
+        client.fetch_catalog("movie", "top").expect("first page");
+        client
+            .fetch_catalog_page("movie", "top", 60)
+            .expect("later page");
+        handle.join().expect("join server");
+        let targets = seen.lock().unwrap().clone();
+        assert_eq!(
+            targets,
+            vec![
+                "/stremio/u1/p1/catalog/movie/top.json".to_string(),
+                "/stremio/u1/p1/catalog/movie/top/skip=60.json".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_stremio_404_past_the_first_page_is_empty_and_first_page_is_error() {
+        let (base, seen, handle) = serve(vec![("404 Not Found", r#"{"error":"none"}"#)]);
+        let client = stremio_client(&base);
+        let later = client.fetch_catalog_page("movie", "paged", 60);
+        handle.join().expect("join server");
+        assert_eq!(later, Ok(Vec::new()));
+        assert_eq!(
+            seen.lock().unwrap().clone(),
+            vec!["/stremio/u1/p1/catalog/movie/paged/skip=60.json".to_string()]
+        );
+
+        let (base, _seen, handle) = serve(vec![("404 Not Found", r#"{"error":"none"}"#)]);
+        let client = stremio_client(&base);
+        let first = client.fetch_catalog("movie", "paged");
+        handle.join().expect("join server");
+        assert!(first.is_err(), "first page 404 must stay an error");
+    }
+
+    #[test]
+    fn test_jellyfin_catalog_address_with_and_without_start() {
+        let server = crate::mock_jellyfin::MockJellyfinServer::start().expect("mock jellyfin");
+        server.set_catalog_size(200);
+        let client = AioStreamsClient::new(server.default_config());
+        let id = "catalogo-film-01";
+        client.fetch_catalog("movie", id).expect("first page");
+        client
+            .fetch_catalog_page("movie", id, 60)
+            .expect("later page");
+        let targets: Vec<String> = server
+            .requests()
+            .into_iter()
+            .map(|r| r.target)
+            .filter(|t| t.contains(&format!("ParentId={id}")))
+            .collect();
+        assert_eq!(targets.len(), 2, "targets: {targets:?}");
+        assert!(
+            targets[0].ends_with("&Limit=60") && !targets[0].contains("StartIndex"),
+            "first address changed: {}",
+            targets[0]
+        );
+        assert!(
+            targets[1].ends_with("&Limit=60&StartIndex=60"),
+            "later address: {}",
+            targets[1]
+        );
+    }
+
+    #[test]
+    fn test_jellyfin_404_past_the_first_page_is_empty() {
+        let (base, seen, handle) = serve(vec![("404 Not Found", r#"{"error":"none"}"#)]);
+        let mut config = AioConfig {
+            base_url: format!("{base}/jellyfin"),
+            uuid: "u1".to_string(),
+            password: "p1".to_string(),
+            active_profile_id: None,
+            default_audio_lang: None,
+            default_sub_lang: None,
+            auto_play_first_stream: false,
+            top10_mode: None,
+            top10_catalog_ids: Vec::new(),
+            default_volume: None,
+            poster_labels_enabled: None,
+        };
+        let (normalized, is_jellyfin) = normalize_config_url(&mut config);
+        config.base_url = normalized;
+        assert!(is_jellyfin);
+        let client = AioStreamsClient::new(config);
+        *client.jf_session.lock().unwrap() = Some(JellyfinSession {
+            access_token: "tok".to_string(),
+            user_id: "user".to_string(),
+            user_name: "User".to_string(),
+            avatar_tag: None,
+        });
+        let later = client.fetch_catalog_page("movie", "paged", 60);
+        handle.join().expect("join server");
+        assert_eq!(later, Ok(Vec::new()));
+        let targets = seen.lock().unwrap().clone();
+        assert_eq!(targets.len(), 1);
+        assert!(
+            targets[0].contains("ParentId=paged") && targets[0].ends_with("&Limit=60&StartIndex=60"),
+            "target: {}",
+            targets[0]
         );
     }
 }
