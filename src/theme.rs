@@ -44,6 +44,16 @@ pub const CW_GAP: f32 = 16.0;
 pub const POSTER_GAP_DESKTOP: f32 = 14.0;
 pub const POSTER_GAP_COMPACT: f32 = 12.0;
 pub const PROGRESS_HEIGHT: f32 = 4.0;
+pub const MIN_HIT: f32 = 36.0;
+pub const BUTTON_HEIGHT: f32 = 42.0;
+pub const BUTTON_PAD_X: f32 = 22.0;
+pub const BUTTON_PAD_Y: f32 = 10.0;
+pub const BUTTON_ICON: f32 = 18.0;
+pub const BUTTON_ICON_GAP: f32 = 8.0;
+pub const BUTTON_MIN_W: f32 = 84.0;
+pub const CARD_TEXT_GAP: f32 = 6.0;
+pub const CARD_LINE_GAP: f32 = 2.0;
+pub const FOCUS_WIDTH: f32 = 2.0;
 
 // Font sizes
 pub const FONT_BODY: f32 = 14.0;
