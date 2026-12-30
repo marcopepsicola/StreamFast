@@ -1,63 +1,78 @@
-use eframe::egui::{self, Color32, FontId, Pos2, Rect, Response, Rounding, Sense, Stroke, Vec2};
+use eframe::egui::{self, Color32, FontId, Pos2, Rect, Response, Rounding, Sense, Vec2};
 
 use crate::theme::*;
 
+use super::icons::{draw_icon, Icon};
 use super::paint::{
-    cover_uv, one_line, paint_focus, paint_inset_stroke, paint_progress, paint_rounded_fade,
+    one_line, paint_focus, paint_inset_stroke, paint_progress, paint_rounded_fade,
     paint_texture_cover,
 };
 
 pub(super) enum Art<'a> {
     Gradient(Color32, Color32),
     Texture(&'a egui::TextureHandle, f32),
+    Missing,
 }
 
-pub(super) fn poster_card_impl(ui: &mut egui::Ui, size: Vec2, art: Art<'_>) -> Response {
+pub(super) fn poster_card_impl(
+    ui: &mut egui::Ui,
+    size: Vec2,
+    art: Art<'_>,
+    name: &str,
+    progress: Option<f32>,
+) -> Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     if ui.is_rect_visible(rect) {
         let hovered = ui.is_enabled() && response.hovered();
+        let focused = ui.is_enabled() && response.has_focus();
         let rounding = RADIUS_CARD;
         let painter = ui.painter();
-        let mut is_texture = false;
         match art {
             Art::Gradient(top, bottom) => {
                 // Opaque two-colour placeholder: top fill, then a transparent->bottom fade over it.
                 painter.rect_filled(rect, Rounding::same(rounding), top);
                 paint_rounded_fade(painter, rect, rounding, bottom);
-                if hovered {
-                    // Dark bottom fade to signal clickability.
-                    paint_rounded_fade(painter, rect, rounding, SCRIM_MID);
-                }
             }
             Art::Texture(tex, align_y) => {
-                is_texture = true;
-                let uv = cover_uv(tex.size_vec2(), rect.size(), align_y);
-                let uv = if hovered {
-                    // Zoom the image inside the card without deforming or overflowing its rounded bounds.
-                    let center = uv.center();
-                    let half = uv.size() * (0.5 / 1.035);
-                    Rect::from_min_max(center - half, center + half)
-                } else {
-                    uv
+                paint_texture_cover(painter, rect, tex, rounding, align_y);
+            }
+            Art::Missing => {}
+        }
+        if hovered || focused {
+            paint_rounded_fade(painter, rect, rounding, SCRIM_NAME);
+            if !name.is_empty() {
+                let font = FontId::new(FONT_CARD_TITLE, semi_family(ui.ctx()));
+                let max_w = (size.x - 2.0 * CARD_NAME_PAD).max(0.0);
+                let mut job = egui::text::LayoutJob::default();
+                job.wrap = egui::text::TextWrapping {
+                    max_width: max_w,
+                    max_rows: 3,
+                    ..Default::default()
                 };
-                painter.add(egui::epaint::RectShape {
-                    rect,
-                    rounding: Rounding::same(rounding),
-                    fill: IMAGE_TINT,
-                    stroke: Stroke::NONE,
-                    blur_width: 0.0,
-                    fill_texture_id: tex.id(),
-                    uv,
-                });
-                paint_rounded_fade(painter, rect, rounding, SCRIM_MID);
+                job.append(
+                    name,
+                    0.0,
+                    egui::text::TextFormat {
+                        font_id: font,
+                        color: TEXT_PRIMARY,
+                        ..Default::default()
+                    },
+                );
+                let galley = ui.fonts(|f| f.layout_job(job));
+                let pos = Pos2::new(
+                    rect.left() + CARD_NAME_PAD,
+                    rect.bottom() - CARD_NAME_PAD - galley.size().y,
+                );
+                painter.galley(pos, galley, TEXT_PRIMARY);
             }
         }
-        if hovered {
-            paint_inset_stroke(painter, rect, rounding, 1.5, ACCENT);
-        } else if is_texture {
-            paint_inset_stroke(painter, rect, rounding, 1.0, BORDER_SUBTLE);
+        if let Some(p) = progress {
+            paint_progress(painter, rect, rounding, p);
         }
-        if ui.is_enabled() && response.has_focus() {
+        if hovered {
+            paint_inset_stroke(painter, rect, rounding, 2.0, TEXT_PRIMARY);
+        }
+        if focused {
             paint_focus(painter, rect, rounding);
         }
     }
@@ -81,6 +96,7 @@ pub(super) fn continue_card_impl(
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, total_h), Sense::click());
     if ui.is_rect_visible(rect) {
         let hovered = ui.is_enabled() && response.hovered();
+        let focused = ui.is_enabled() && response.has_focus();
         let img_rect = Rect::from_min_size(rect.min, Vec2::new(width, img_h));
         let rounding = RADIUS_CARD;
         let painter = ui.painter();
@@ -93,11 +109,25 @@ pub(super) fn continue_card_impl(
             Art::Texture(tex, align_y) => {
                 paint_texture_cover(painter, img_rect, tex, rounding, align_y);
             }
+            Art::Missing => {
+                let bg = if hovered { SURFACE_HOVER } else { SURFACE };
+                painter.rect_filled(img_rect, Rounding::same(rounding), bg);
+            }
         }
         paint_progress(painter, img_rect, rounding, progress);
-        // Border over the image (slightly brighter on hover).
-        let border_color = if hovered { BORDER_HOVER } else { BORDER_SUBTLE };
-        paint_inset_stroke(painter, img_rect, rounding, 1.0, border_color);
+        if hovered || focused {
+            let center = img_rect.center();
+            painter.circle_filled(center, 24.0, PLAY_DISC);
+            draw_icon(
+                painter,
+                Rect::from_center_size(center, Vec2::splat(24.0)),
+                Icon::Play,
+                TEXT_PRIMARY,
+            );
+        }
+        if hovered {
+            paint_inset_stroke(painter, img_rect, rounding, 2.0, TEXT_PRIMARY);
+        }
         // Title + subtitle lines below the image, elided to the card width.
         let title_galley = one_line(painter, title, title_font, TEXT_PRIMARY, width);
         let title_pos = Pos2::new(rect.left(), img_rect.bottom() + CARD_TEXT_GAP);
@@ -105,22 +135,23 @@ pub(super) fn continue_card_impl(
         let sub_galley = one_line(painter, subtitle, sub_font, TEXT_MUTED, width);
         let sub_pos = Pos2::new(rect.left(), title_pos.y + title_h + CARD_LINE_GAP);
         painter.galley(sub_pos, sub_galley, TEXT_MUTED);
-        if ui.is_enabled() && response.has_focus() {
+        if focused {
             paint_focus(painter, img_rect, rounding);
         }
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// 2:3 poster card with rounded vertical gradient and hover affordance.
+/// 2:3 poster card with rounded vertical gradient; the name shows on hover or focus.
 pub fn poster_card(
     ui: &mut egui::Ui,
     size: Vec2,
     top: Color32,
     bottom: Color32,
-    _label: &str,
+    name: &str,
+    progress: Option<f32>,
 ) -> Response {
-    poster_card_impl(ui, size, Art::Gradient(top, bottom))
+    poster_card_impl(ui, size, Art::Gradient(top, bottom), name, progress)
 }
 
 /// 16:9 continue-watching card: gradient art, progress bar, title and subtitle.
@@ -134,6 +165,17 @@ pub fn continue_card(
     progress: f32,
 ) -> Response {
     continue_card_impl(ui, width, Art::Gradient(top, bottom), title, subtitle, progress)
+}
+
+/// 16:9 continue-watching card with a flat surface placeholder picture.
+pub fn continue_card_missing(
+    ui: &mut egui::Ui,
+    width: f32,
+    title: &str,
+    subtitle: &str,
+    progress: f32,
+) -> Response {
+    continue_card_impl(ui, width, Art::Missing, title, subtitle, progress)
 }
 
 /// 16:9 continue-watching card backed by a real texture: cover art, progress bar, title and subtitle.
@@ -156,13 +198,15 @@ pub fn continue_card_texture(
     )
 }
 
-/// 2:3 poster card backed by a real texture: hover zoom, accent border and subtle bottom fade.
+/// 2:3 poster card backed by a real texture; the name shows on hover or focus.
 pub fn poster_card_texture(
     ui: &mut egui::Ui,
     size: Vec2,
     tex: &egui::TextureHandle,
+    name: &str,
+    progress: Option<f32>,
 ) -> Response {
-    poster_card_impl(ui, size, Art::Texture(tex, 0.5))
+    poster_card_impl(ui, size, Art::Texture(tex, 0.5), name, progress)
 }
 
 /// Static placeholder card shown while an image loads; never clickable or focusable.
@@ -186,7 +230,7 @@ pub fn missing_image_card(ui: &mut egui::Ui, size: Vec2, name: &str) -> Response
         let painter = ui.painter();
         painter.rect_filled(rect, Rounding::same(rounding), bg);
         if hovered {
-            paint_inset_stroke(painter, rect, rounding, 1.0, BORDER_HOVER);
+            paint_inset_stroke(painter, rect, rounding, 2.0, TEXT_PRIMARY);
         }
         if !name.is_empty() {
             let font = FontId::new(FONT_CARD_TITLE, semi_family(ui.ctx()));

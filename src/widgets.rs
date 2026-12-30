@@ -5,6 +5,7 @@
 mod buttons;
 mod cards;
 mod field;
+mod hero;
 mod icons;
 mod notice;
 mod paint;
@@ -13,19 +14,24 @@ mod top_bar;
 mod window;
 
 #[cfg(test)]
+mod hero_tests;
+#[cfg(test)]
 mod test_kit;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod top_bar_tests;
 
-pub use buttons::{icon_button, plain_icon_button, primary_button, secondary_button};
+pub use buttons::{plain_icon_button, primary_button, secondary_button};
 pub use cards::{
-    continue_card, continue_card_texture, loading_card, missing_image_card, poster_card,
-    poster_card_texture, rank_number, rank_width,
+    continue_card, continue_card_missing, continue_card_texture, loading_card, missing_image_card,
+    poster_card, poster_card_texture, rank_number, rank_width,
 };
 pub use field::search_field;
+pub use hero::{hero, hero_facts, hero_name, hero_overview};
 pub use icons::{draw_icon, Icon};
 pub use notice::{notice, NoticeKind, NoticeResponse};
 pub use paint::{cover_uv, paint_horizontal_gradient, paint_texture_cover, paint_vertical_gradient};
 pub use rows::{row_edges, row_header, RowEdges, RowHeader, RowStep, section_header};
-pub use top_bar::top_bar;
+pub use top_bar::{top_bar, TopBar, TopBarProfile, TopBarResponse, TopBarUpdate};
 pub use window::{window_frame, WindowFrame};

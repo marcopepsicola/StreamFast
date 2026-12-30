@@ -17,7 +17,7 @@ pub enum Icon {
 /// Draws one of the geometric vector icons inside `rect`.
 pub fn draw_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
     let p = |x: f32, y: f32| Pos2::new(rect.left() + rect.width() * x, rect.top() + rect.height() * y);
-    let stroke_width = (rect.width() * 0.09).clamp(1.5, 2.5);
+    let stroke_width = (rect.width() * 0.07).clamp(1.4, 2.2);
     let stroke = Stroke::new(stroke_width, color);
 
     match icon {

@@ -1,32 +1,30 @@
-//! Design tokens for the Midnight Cinema (variant 1 refined) theme.
+//! Design tokens for the app's dark theme.
 
 use eframe::egui::{self, Color32, Rounding, Stroke, Vec2};
 
 // Colors
-pub const BG: Color32 = Color32::from_rgb(0x0e, 0x10, 0x16);
-pub const SURFACE: Color32 = Color32::from_rgb(0x17, 0x1a, 0x23);
-pub const BORDER_HERO: Color32 = Color32::from_rgb(0x26, 0x2b, 0x38);
-pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(0x1e, 0x23, 0x2e);
-pub const BORDER_HOVER: Color32 = Color32::from_rgb(0x39, 0x40, 0x52);
-pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xee, 0xf0, 0xf5);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(0xa3, 0xab, 0xbd);
+pub const BG: Color32 = Color32::from_rgb(12, 12, 14); // was Color32::from_rgb(0x0e, 0x10, 0x16)
+pub const SURFACE: Color32 = Color32::from_rgb(24, 24, 27); // was Color32::from_rgb(0x17, 0x1a, 0x23)
+pub const BORDER_HOVER: Color32 = Color32::from_rgb(74, 74, 82); // was Color32::from_rgb(0x39, 0x40, 0x52)
+pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(242, 242, 244); // was Color32::from_rgb(0xee, 0xf0, 0xf5)
+pub const TEXT_BODY: Color32 = Color32::from_rgb(205, 205, 210);
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(161, 161, 169); // was Color32::from_rgb(0xa3, 0xab, 0xbd)
 /// Error text, alert icon and error notice border.
 pub const ERROR: Color32 = Color32::from_rgb(0xf2, 0x7a, 0x7a);
-pub const ACCENT: Color32 = Color32::from_rgb(0xe8, 0xb8, 0x6d);
-pub const ACCENT_TEXT: Color32 = Color32::from_rgb(0x14, 0x12, 0x0f);
+pub const ACCENT: Color32 = Color32::from_rgb(229, 9, 20); // was Color32::from_rgb(0xe8, 0xb8, 0x6d)
 // Premultiplied values matching Color32::from_rgba_unmultiplied (not const in egui 0.29).
-pub const NAV_ACTIVE_BG: Color32 = Color32::from_rgba_premultiplied(81, 62, 33, 26); // #e8b86d, alpha 26
-pub const NAV_ACTIVE_BORDER: Color32 = Color32::from_rgba_premultiplied(131, 103, 59, 72); // #e8b86d, alpha 72
-pub const SCRIM_DARK: Color32 = Color32::from_rgba_premultiplied(10, 12, 17, 245); // #0a0c12, alpha 245
-pub const SCRIM_MID: Color32 = Color32::from_rgba_premultiplied(4, 5, 9, 110); // #0a0c12, alpha 110
-pub const SCRIM_CLEAR: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 0); // #0a0c12, alpha 0
-pub const DOT_INACTIVE: Color32 = Color32::from_rgba_premultiplied(160, 160, 160, 90); // #ffffff, alpha 90
-pub const BAR_TRACK: Color32 = Color32::from_rgba_premultiplied(9, 10, 15, 155); // #0e1016, alpha 155
-pub const SURFACE_HOVER: Color32 = Color32::from_rgb(27, 31, 42); // was lerp_color(SURFACE, BORDER_SUBTLE, 0.6)
-pub const BUTTON_HOVER: Color32 = Color32::from_rgb(35, 39, 51); // was lerp_color(SURFACE, BORDER_HOVER, 0.35)
-pub const ACCENT_HOVER: Color32 = Color32::from_rgb(234, 191, 124); // was lerp_color(ACCENT, Color32::WHITE, 0.10)
-/// Colour of a Top 10 rank number (value of `BORDER_HOVER`).
-pub const RANK_COLOR: Color32 = Color32::from_rgb(0x39, 0x40, 0x52);
+pub const SCRIM_NAME: Color32 = Color32::from_rgba_premultiplied(10, 10, 12, 230); // was SCRIM_MID (4, 5, 9, 110)
+pub const BAR_TRACK: Color32 = Color32::from_rgba_premultiplied(70, 70, 72, 150); // was (9, 10, 15, 155)
+pub const SURFACE_HOVER: Color32 = Color32::from_rgb(32, 32, 36); // was Color32::from_rgb(27, 31, 42)
+pub const BUTTON_LIGHT: Color32 = TEXT_PRIMARY;
+pub const BUTTON_LIGHT_HOVER: Color32 = Color32::from_rgb(214, 214, 218);
+pub const BUTTON_LIGHT_TEXT: Color32 = Color32::from_rgb(12, 12, 14);
+pub const BUTTON_SOFT: Color32 = Color32::from_rgba_premultiplied(38, 38, 38, 38);
+pub const BUTTON_SOFT_HOVER: Color32 = Color32::from_rgba_premultiplied(58, 58, 58, 58);
+pub const PLAY_DISC: Color32 = Color32::from_rgba_premultiplied(8, 8, 9, 190);
+pub const SELECTION: Color32 = Color32::from_rgb(62, 62, 70);
+/// Colour of a Top 10 rank number.
+pub const RANK_COLOR: Color32 = Color32::from_rgb(58, 58, 64); // was Color32::from_rgb(0x39, 0x40, 0x52)
 // No tint: pictures keep their colours.
 pub const IMAGE_TINT: Color32 = Color32::WHITE;
 
@@ -37,30 +35,31 @@ pub fn ramp_pixels() -> Vec<Color32> {
         .collect()
 }
 
+/// Scales a premultiplied colour by `factor` (0 = transparent, 1 = unchanged).
+pub fn fade_colour(color: Color32, factor: f32) -> Color32 {
+    color.gamma_multiply(factor)
+}
+
 // Radii
-pub const RADIUS_HERO: f32 = 12.0;
-pub const RADIUS_CARD: f32 = 10.0;
-pub const RADIUS_BTN: f32 = 9.0;
-pub const RADIUS_ICON: f32 = 10.0;
-pub const RADIUS_DOT: f32 = 3.0;
+pub const RADIUS_CARD: f32 = 8.0; // was 10.0
+pub const RADIUS_BTN: f32 = 8.0; // was 9.0
+pub const RADIUS_ICON: f32 = 8.0; // was 10.0
 /// Corner radius of the window frame panel.
 pub const RADIUS_WINDOW: f32 = 12.0;
 
 // Spacing and sizing
-pub const MAX_WIDTH: f32 = 1380.0;
-pub const PAGE_PAD_DESKTOP: f32 = 28.0;
+pub const PAGE_PAD_DESKTOP: f32 = 32.0; // was 28.0
 pub const PAGE_PAD_COMPACT: f32 = 20.0;
 pub const BREAKPOINT_COMPACT: f32 = 980.0;
-pub const TOP_BAR_HEIGHT: f32 = 56.0;
-pub const ICON_BTN_SIZE: f32 = 36.0;
-pub const HERO_HEIGHT_DESKTOP: f32 = 380.0;
-pub const HERO_HEIGHT_COMPACT: f32 = 320.0;
-pub const HERO_ARROW_SIZE: f32 = 34.0;
-pub const SECTION_GAP: f32 = 28.0;
-pub const ROW_TITLE_GAP: f32 = 14.0;
+pub const TOP_BAR_HEIGHT: f32 = 60.0; // was 56.0
+pub const SECTION_GAP: f32 = 32.0; // was 28.0
+pub const ROW_TITLE_GAP: f32 = 8.0; // was 14.0
 pub const CW_GAP: f32 = 16.0;
 pub const POSTER_GAP_DESKTOP: f32 = 14.0;
 pub const POSTER_GAP_COMPACT: f32 = 12.0;
+pub const POSTER_W: f32 = 188.0;
+pub const POSTER_H: f32 = 282.0;
+pub const LANDSCAPE_W: f32 = 304.0;
 pub const PROGRESS_HEIGHT: f32 = 4.0;
 pub const MIN_HIT: f32 = 36.0;
 pub const BUTTON_HEIGHT: f32 = 42.0;
@@ -69,11 +68,11 @@ pub const BUTTON_PAD_Y: f32 = 10.0;
 pub const BUTTON_ICON: f32 = 18.0;
 pub const BUTTON_ICON_GAP: f32 = 8.0;
 pub const BUTTON_MIN_W: f32 = 84.0;
-pub const CARD_TEXT_GAP: f32 = 6.0;
+pub const CARD_TEXT_GAP: f32 = 9.0; // was 6.0
 pub const CARD_LINE_GAP: f32 = 2.0;
 pub const FOCUS_WIDTH: f32 = 2.0;
 /// Icon size of a plain icon button.
-pub const ICON_PLAIN: f32 = 18.0;
+pub const ICON_PLAIN: f32 = 24.0; // was 18.0
 /// Icon size of small inline icons (clear, notice close).
 pub const ICON_SMALL: f32 = 14.0;
 /// Height of the search field.
@@ -116,13 +115,13 @@ pub const RANK_WIDTH_WIDE: f32 = 124.0;
 pub const RANK_LETTER_SPACING: f32 = -6.0;
 
 // Font sizes
-pub const FONT_BODY: f32 = 14.0;
-pub const FONT_SECTION: f32 = 18.0;
-pub const FONT_CARD_TITLE: f32 = 14.0;
-pub const FONT_META: f32 = 12.0;
-pub const FONT_HERO_TITLE: f32 = 38.0;
-pub const FONT_HERO_META: f32 = 12.0;
-pub const FONT_BUTTON: f32 = 14.0;
+pub const FONT_BODY: f32 = 15.0; // was 14.0
+pub const FONT_SECTION: f32 = 20.0; // was 18.0
+pub const FONT_CARD_TITLE: f32 = 15.0; // was 14.0
+pub const FONT_META: f32 = 13.0; // was 12.0
+pub const FONT_HERO_TITLE: f32 = 44.0; // was 38.0
+pub const FONT_HERO_TITLE_LONG: f32 = 34.0;
+pub const FONT_BUTTON: f32 = 15.0; // was 14.0
 /// Font size of the window frame title.
 pub const FONT_WINDOW_TITLE: f32 = 20.0;
 
@@ -138,6 +137,11 @@ pub fn page_padding(width: f32) -> f32 {
     } else {
         PAGE_PAD_DESKTOP
     }
+}
+
+/// Hero banner height for a viewport of `view_h` pixels.
+pub fn hero_height(view_h: f32) -> f32 {
+    (view_h * 0.53).clamp(320.0, 580.0).round()
 }
 
 /// Loads the app's Inter font families into `ctx`.
@@ -203,8 +207,8 @@ pub fn apply_theme(ctx: &egui::Context) {
     visuals.window_fill = BG;
     visuals.extreme_bg_color = SURFACE;
     visuals.override_text_color = Some(TEXT_PRIMARY);
-    visuals.selection.bg_fill = ACCENT;
-    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT_TEXT);
+    visuals.selection.bg_fill = SELECTION;
+    visuals.selection.stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
 
     let rounding = Rounding::same(RADIUS_BTN);
     visuals.widgets.noninteractive.rounding = rounding;
@@ -225,25 +229,48 @@ mod tests {
 
     #[test]
     fn tokens_and_layout_helpers() {
-        assert_eq!(BG, Color32::from_rgb(0x0e, 0x10, 0x16));
-        assert_eq!(SURFACE, Color32::from_rgb(0x17, 0x1a, 0x23));
-        assert_eq!(BORDER_HERO, Color32::from_rgb(0x26, 0x2b, 0x38));
-        assert_eq!(BORDER_SUBTLE, Color32::from_rgb(0x1e, 0x23, 0x2e));
-        assert_eq!(BORDER_HOVER, Color32::from_rgb(0x39, 0x40, 0x52));
-        assert_eq!(TEXT_PRIMARY, Color32::from_rgb(0xee, 0xf0, 0xf5));
-        assert_eq!(TEXT_MUTED, Color32::from_rgb(0xa3, 0xab, 0xbd));
-        assert_eq!(ACCENT, Color32::from_rgb(0xe8, 0xb8, 0x6d));
-        assert_eq!(ACCENT_TEXT, Color32::from_rgb(0x14, 0x12, 0x0f));
-        assert_eq!(NAV_ACTIVE_BG, Color32::from_rgba_unmultiplied(0xe8, 0xb8, 0x6d, 26));
+        assert_eq!(BG, Color32::from_rgb(12, 12, 14));
+        assert_eq!(SURFACE, Color32::from_rgb(24, 24, 27));
+        assert_eq!(SURFACE_HOVER, Color32::from_rgb(32, 32, 36));
+        assert_eq!(BORDER_HOVER, Color32::from_rgb(74, 74, 82));
+        assert_eq!(TEXT_PRIMARY, Color32::from_rgb(242, 242, 244));
+        assert_eq!(TEXT_BODY, Color32::from_rgb(205, 205, 210));
+        assert_eq!(TEXT_MUTED, Color32::from_rgb(161, 161, 169));
+        assert_eq!(ACCENT, Color32::from_rgb(229, 9, 20));
+        assert_eq!(SCRIM_NAME, Color32::from_rgba_premultiplied(10, 10, 12, 230));
+        assert_eq!(BAR_TRACK, Color32::from_rgba_premultiplied(70, 70, 72, 150));
+        assert_eq!(BUTTON_LIGHT, TEXT_PRIMARY);
+        assert_eq!(BUTTON_LIGHT_HOVER, Color32::from_rgb(214, 214, 218));
+        assert_eq!(BUTTON_LIGHT_TEXT, Color32::from_rgb(12, 12, 14));
+        assert_eq!(BUTTON_SOFT, Color32::from_rgba_premultiplied(38, 38, 38, 38));
         assert_eq!(
-            NAV_ACTIVE_BORDER,
-            Color32::from_rgba_unmultiplied(0xe8, 0xb8, 0x6d, 72)
+            BUTTON_SOFT_HOVER,
+            Color32::from_rgba_premultiplied(58, 58, 58, 58)
         );
-        assert_eq!(SCRIM_DARK, Color32::from_rgba_unmultiplied(0x0a, 0x0c, 0x12, 245));
-        assert_eq!(SCRIM_MID, Color32::from_rgba_unmultiplied(0x0a, 0x0c, 0x12, 110));
-        assert_eq!(SCRIM_CLEAR, Color32::from_rgba_unmultiplied(0x0a, 0x0c, 0x12, 0));
-        assert_eq!(DOT_INACTIVE, Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 90));
-        assert_eq!(BAR_TRACK, Color32::from_rgba_unmultiplied(0x0e, 0x10, 0x16, 155));
+        assert_eq!(PLAY_DISC, Color32::from_rgba_premultiplied(8, 8, 9, 190));
+        assert_eq!(SELECTION, Color32::from_rgb(62, 62, 70));
+        assert_eq!(RANK_COLOR, Color32::from_rgb(58, 58, 64));
+        assert_eq!(RADIUS_CARD, 8.0);
+        assert_eq!(RADIUS_BTN, 8.0);
+        assert_eq!(RADIUS_ICON, 8.0);
+        assert_eq!(PAGE_PAD_DESKTOP, 32.0);
+        assert_eq!(TOP_BAR_HEIGHT, 60.0);
+        assert_eq!(SECTION_GAP, 32.0);
+        assert_eq!(ROW_TITLE_GAP, 8.0);
+        assert_eq!(CW_GAP, 16.0);
+        assert_eq!(POSTER_GAP_DESKTOP, 14.0);
+        assert_eq!(ICON_PLAIN, 24.0);
+        assert_eq!(CARD_TEXT_GAP, 9.0);
+        assert_eq!(POSTER_W, 188.0);
+        assert_eq!(POSTER_H, 282.0);
+        assert_eq!(LANDSCAPE_W, 304.0);
+        assert_eq!(FONT_HERO_TITLE, 44.0);
+        assert_eq!(FONT_HERO_TITLE_LONG, 34.0);
+        assert_eq!(FONT_SECTION, 20.0);
+        assert_eq!(FONT_BODY, 15.0);
+        assert_eq!(FONT_BUTTON, 15.0);
+        assert_eq!(FONT_CARD_TITLE, 15.0);
+        assert_eq!(FONT_META, 13.0);
         assert!(is_compact(800.0));
         assert!(is_compact(BREAKPOINT_COMPACT));
         assert!(!is_compact(BREAKPOINT_COMPACT + 1.0));
@@ -261,7 +288,8 @@ mod tests {
         assert_eq!(visuals.window_fill, BG);
         assert_eq!(visuals.extreme_bg_color, SURFACE);
         assert_eq!(visuals.override_text_color, Some(TEXT_PRIMARY));
-        assert_eq!(visuals.selection.bg_fill, ACCENT);
+        assert_eq!(visuals.selection.bg_fill, SELECTION);
+        assert_eq!(visuals.selection.stroke, Stroke::new(1.0_f32, TEXT_PRIMARY));
         assert_eq!(visuals.widgets.inactive.rounding, Rounding::same(RADIUS_BTN));
     }
 

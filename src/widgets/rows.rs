@@ -56,7 +56,6 @@ fn arrow_button(
     salt: &str,
     icon: Icon,
     tooltip: &str,
-    disabled: bool,
 ) -> bool {
     let mut arrow_ui = ui.new_child(
         egui::UiBuilder::new()
@@ -64,16 +63,7 @@ fn arrow_button(
             .max_rect(rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    if disabled {
-        arrow_ui
-            .add_enabled_ui(false, |ui| {
-                plain_icon_button(ui, icon, ICON_PLAIN, tooltip)
-            })
-            .inner
-            .clicked()
-    } else {
-        plain_icon_button(&mut arrow_ui, icon, ICON_PLAIN, tooltip).clicked()
-    }
+    plain_icon_button(&mut arrow_ui, icon, ICON_PLAIN, tooltip).clicked()
 }
 
 /// Row header with a left title (clickable when `opens`) and back/forward arrows at the right.
@@ -136,8 +126,7 @@ pub fn row_header(ui: &mut egui::Ui, title: &str, opens: bool, edges: RowEdges) 
     }
 
     let mut step = None;
-    let both = edges.at_start && edges.at_end;
-    if !both && rect.width() >= arrows_w {
+    if rect.width() >= arrows_w {
         let back_rect = Rect::from_min_size(
             Pos2::new(
                 rect.right() - 2.0 * MIN_HIT - ROW_ARROW_GAP,
@@ -149,24 +138,31 @@ pub fn row_header(ui: &mut egui::Ui, title: &str, opens: bool, edges: RowEdges) 
             Pos2::new(rect.right() - MIN_HIT, rect.top()),
             Vec2::splat(MIN_HIT),
         );
-        let back_clicked = arrow_button(
-            ui,
-            back_rect,
-            row_resp.id,
-            "back",
-            Icon::ChevronLeft,
-            "Indietro",
-            edges.at_start,
-        );
-        let forward_clicked = arrow_button(
-            ui,
-            forward_rect,
-            row_resp.id,
-            "forward",
-            Icon::ChevronRight,
-            "Avanti",
-            edges.at_end,
-        );
+        // An arrow at its edge is neither painted nor interactive; its room stays reserved.
+        let back_clicked = if edges.at_start {
+            false
+        } else {
+            arrow_button(
+                ui,
+                back_rect,
+                row_resp.id,
+                "back",
+                Icon::ChevronLeft,
+                "Indietro",
+            )
+        };
+        let forward_clicked = if edges.at_end {
+            false
+        } else {
+            arrow_button(
+                ui,
+                forward_rect,
+                row_resp.id,
+                "forward",
+                Icon::ChevronRight,
+                "Avanti",
+            )
+        };
         if back_clicked {
             step = Some(RowStep::Back);
         } else if forward_clicked {

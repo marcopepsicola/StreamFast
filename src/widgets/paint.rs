@@ -178,6 +178,69 @@ pub(super) fn paint_focus(painter: &egui::Painter, rect: Rect, radius: f32) {
     );
 }
 
+/// Side of a soft fade that is fully opaque; the opposite side is transparent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FadeSide {
+    Left,
+    Top,
+    Bottom,
+}
+
+fn smoothstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Paints a soft fade over `rect` in one mesh of 24 strips: `color` on the opaque `side`,
+/// fading smoothly (smoothstep) to exactly transparent on the opposite side.
+pub(super) fn paint_soft_fade(
+    painter: &egui::Painter,
+    rect: Rect,
+    side: FadeSide,
+    color: Color32,
+) {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    const STRIPS: usize = 24;
+    let mut mesh = egui::Mesh::default();
+    let white_uv = egui::epaint::WHITE_UV;
+    for i in 0..=STRIPS {
+        let t = i as f32 / STRIPS as f32;
+        let c = fade_colour(color, 1.0 - smoothstep(t));
+        let (a, b) = match side {
+            FadeSide::Left => {
+                let x = rect.left() + rect.width() * t;
+                (Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom()))
+            }
+            FadeSide::Top => {
+                let y = rect.top() + rect.height() * t;
+                (Pos2::new(rect.left(), y), Pos2::new(rect.right(), y))
+            }
+            FadeSide::Bottom => {
+                let y = rect.bottom() - rect.height() * t;
+                (Pos2::new(rect.left(), y), Pos2::new(rect.right(), y))
+            }
+        };
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: a,
+            uv: white_uv,
+            color: c,
+        });
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: b,
+            uv: white_uv,
+            color: c,
+        });
+    }
+    for i in 0..STRIPS {
+        let base = (i * 2) as u32;
+        mesh.add_triangle(base, base + 1, base + 2);
+        mesh.add_triangle(base + 1, base + 3, base + 2);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 /// Progress bar inside the picture's rounded corners: the last PROGRESS_HEIGHT strip of `img_rect`.
 pub(super) fn paint_progress(painter: &egui::Painter, img_rect: Rect, radius: f32, progress: f32) {
     let p = if progress.is_nan() {

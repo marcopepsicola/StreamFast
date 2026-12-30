@@ -59,8 +59,6 @@ fn buttons_and_section_header_render() {
             assert!(r1.rect.height() == 42.0);
             let r2 = secondary_button(ui, "Dettagli", Some(Icon::Info));
             assert!(r2.rect.height() == 42.0);
-            let r3 = icon_button(ui, Icon::Search, 36.0, RADIUS_ICON, "Cerca");
-            assert_eq!(r3.rect.size(), Vec2::splat(36.0));
         });
     });
     let shapes = shapes_of(&output);
@@ -68,23 +66,47 @@ fn buttons_and_section_header_render() {
     assert!(texts.iter().any(|t| t == "Sezione"));
     assert!(texts.iter().any(|t| t == "Riproduci"));
     assert!(texts.iter().any(|t| t == "Dettagli"));
-    let rects = shapes
+    let rects: Vec<egui::epaint::RectShape> = shapes
         .iter()
-        .filter(|s| matches!(s, egui::Shape::Rect(_)))
-        .count();
-    assert!(rects >= 3, "expected button backgrounds painted");
+        .filter_map(|s| match s {
+            egui::Shape::Rect(r) => Some(*r),
+            _ => None,
+        })
+        .collect();
+    assert!(rects.len() >= 2, "expected button backgrounds painted");
+    assert!(rects.iter().any(|r| r.fill == BUTTON_LIGHT), "primary fill");
+    assert!(rects.iter().any(|r| r.fill == BUTTON_SOFT), "secondary fill");
+    for r in rects.iter().filter(|r| r.fill == BUTTON_LIGHT || r.fill == BUTTON_SOFT) {
+        assert_eq!(r.stroke.width, 0.0, "buttons have no border");
+    }
 }
 
 #[test]
 fn top_bar_renders_logo_nav_and_actions() {
-    let ((nav, icon), output) = run_frame(|ctx| {
+    let mut query = String::new();
+    let (resp, output) = run_frame(|ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
-            top_bar(ui, &["Home", "Film", "Serie"], 1, false)
+            top_bar(
+                ui,
+                TopBar {
+                    nav: &["Home", "Film", "Serie"],
+                    active: Some(1),
+                    search: Some(&mut query),
+                    update: TopBarUpdate::Ready("1.4.0"),
+                    settings: true,
+                    profile: TopBarProfile::Name("Marco"),
+                    loading: false,
+                },
+            )
         })
         .inner
     });
-    assert_eq!(nav, None);
-    assert_eq!(icon, None);
+    assert!(!resp.brand);
+    assert_eq!(resp.nav, None);
+    assert!(resp.search.is_some());
+    assert!(!resp.update);
+    assert!(!resp.settings);
+    assert!(resp.profile.is_some());
 
     let shapes = shapes_of(&output);
     let texts = text_shapes(&shapes);
@@ -92,22 +114,31 @@ fn top_bar_renders_logo_nav_and_actions() {
     assert!(texts.iter().any(|t| t == "Home"));
     assert!(texts.iter().any(|t| t == "Film"));
     assert!(texts.iter().any(|t| t == "Serie"));
-    // Active pill + buttons/logo backgrounds.
-    let rects = shapes
+    assert!(shapes
         .iter()
-        .filter(|s| matches!(s, egui::Shape::Rect(_)))
-        .count();
-    assert!(rects >= 5);
+        .any(|s| matches!(s, egui::Shape::Rect(r) if r.fill == BG && r.rect.width() > 0.0)));
 
-    // compact mode hides the wordmark and still renders
-    let (_, output_compact) = run_frame(|ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            top_bar(ui, &["Home", "Film"], 0, true)
-        })
+    // Narrow bar with search drops the wordmark and still renders the nav.
+    let ctx = egui::Context::default();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 720.0));
+    let mut narrow_query = String::new();
+    let (_, out_narrow) = run_ui_at(&ctx, screen, vec![], |ui| {
+        top_bar(
+            ui,
+            TopBar {
+                nav: &["Home", "Film"],
+                active: Some(0),
+                search: Some(&mut narrow_query),
+                update: TopBarUpdate::None,
+                settings: false,
+                profile: TopBarProfile::None,
+                loading: false,
+            },
+        )
     });
-    let compact_texts = text_shapes(&shapes_of(&output_compact));
-    assert!(!compact_texts.iter().any(|t| t == "StreamFast"));
-    assert!(compact_texts.iter().any(|t| t == "Home"));
+    let narrow_texts = text_shapes(&shapes_of(&out_narrow));
+    assert!(!narrow_texts.iter().any(|t| t == "StreamFast"));
+    assert!(narrow_texts.iter().any(|t| t == "Home"));
 }
 
 #[test]
@@ -120,6 +151,7 @@ fn poster_card_renders_gradient_mesh_without_text() {
                 Color32::from_rgb(40, 60, 120),
                 Color32::from_rgb(10, 10, 20),
                 "Film",
+                None,
             );
             assert_eq!(r.rect.size(), Vec2::new(160.0, 240.0));
         });
@@ -354,7 +386,6 @@ fn test_long_text_elides_with_ellipsis_in_cards_and_buttons() {
 enum CheckedComponent {
     PrimaryButton,
     SecondaryButton,
-    IconButton,
     PosterGradient,
     PosterTexture,
     ContinueGradient,
@@ -366,7 +397,6 @@ fn test_components_paint_inside_their_rect_when_hovered_and_focused() {
     let kinds = [
         CheckedComponent::PrimaryButton,
         CheckedComponent::SecondaryButton,
-        CheckedComponent::IconButton,
         CheckedComponent::PosterGradient,
         CheckedComponent::PosterTexture,
         CheckedComponent::ContinueGradient,
@@ -388,18 +418,16 @@ fn test_components_paint_inside_their_rect_when_hovered_and_focused() {
                 CheckedComponent::SecondaryButton => {
                     secondary_button(ui, "Dettagli", Some(Icon::Info))
                 }
-                CheckedComponent::IconButton => {
-                    icon_button(ui, Icon::Search, 36.0, RADIUS_ICON, "Cerca")
-                }
                 CheckedComponent::PosterGradient => poster_card(
                     ui,
                     Vec2::new(160.0, 240.0),
                     Color32::from_rgb(40, 60, 120),
                     Color32::from_rgb(10, 10, 20),
                     "Film",
+                    None,
                 ),
                 CheckedComponent::PosterTexture => {
-                    poster_card_texture(ui, Vec2::new(160.0, 240.0), &tex)
+                    poster_card_texture(ui, Vec2::new(160.0, 240.0), &tex, "Film", None)
                 }
                 CheckedComponent::ContinueGradient => continue_card(
                     ui,
@@ -444,10 +472,6 @@ fn test_focus_ring_and_enter_click() {
     assert_focus_and_enter(|ui| primary_button(ui, "Play", None), "primary");
     assert_focus_and_enter(|ui| secondary_button(ui, "Info", None), "secondary");
     assert_focus_and_enter(
-        |ui| icon_button(ui, Icon::Search, 36.0, RADIUS_ICON, "Cerca"),
-        "icon",
-    );
-    assert_focus_and_enter(
         |ui| {
             poster_card(
                 ui,
@@ -455,6 +479,7 @@ fn test_focus_ring_and_enter_click() {
                 Color32::from_rgb(40, 60, 120),
                 Color32::from_rgb(10, 10, 20),
                 "Film",
+                None,
             )
         },
         "poster",
@@ -477,27 +502,41 @@ fn test_focus_ring_and_enter_click() {
     // A nav item reached with Tab.
     let ctx = egui::Context::default();
     let names = ["Home", "Film", "Serie"];
-    let mut nav_ids = Vec::new();
-    let (_, out0) = run_ui(&ctx, vec![], |ui| {
+    let mut render_nav = |ui: &mut egui::Ui| -> (TopBarResponse, Vec<egui::Id>) {
         let base = ui.id();
-        nav_ids = (0..names.len())
+        let ids: Vec<egui::Id> = (0..names.len())
             .map(|i| base.with(("top_bar_nav", i)))
             .collect();
-        top_bar(ui, &names, 0, false)
-    });
+        let resp = top_bar(
+            ui,
+            TopBar {
+                nav: &names,
+                active: Some(0),
+                search: None,
+                update: TopBarUpdate::None,
+                settings: false,
+                profile: TopBarProfile::None,
+                loading: false,
+            },
+        );
+        (resp, ids)
+    };
+    let (_, out0) = run_ui(&ctx, vec![], &mut render_nav);
     assert!(!has_focus_ring(&clipped_shapes_of(&out0)));
-    let (_, out_tab) = run_ui(&ctx, vec![key_event(egui::Key::Tab)], |ui| {
-        top_bar(ui, &names, 0, false)
-    });
-    let focused_nav = nav_ids
-        .iter()
-        .position(|id| ctx.memory(|m| m.has_focus(*id)))
-        .expect("Tab should focus a nav item");
-    assert!(has_focus_ring(&clipped_shapes_of(&out_tab)));
-    let (clicked, _) = run_ui(&ctx, vec![key_event(egui::Key::Enter)], |ui| {
-        top_bar(ui, &names, 0, false)
-    });
-    assert_eq!(clicked.0, Some(focused_nav));
+    let mut focused_nav = None;
+    let mut out_tab = None;
+    for _ in 0..8 {
+        let ((_, ids), out) = run_ui(&ctx, vec![key_event(egui::Key::Tab)], &mut render_nav);
+        if let Some(pos) = ids.iter().position(|id| ctx.memory(|m| m.has_focus(*id))) {
+            focused_nav = Some(pos);
+            out_tab = Some(out);
+            break;
+        }
+    }
+    let focused_nav = focused_nav.expect("Tab should focus a nav item");
+    assert!(has_focus_ring(&clipped_shapes_of(&out_tab.unwrap())));
+    let ((clicked, _), _) = run_ui(&ctx, vec![key_event(egui::Key::Enter)], &mut render_nav);
+    assert_eq!(clicked.nav, Some(focused_nav));
 }
 
 #[test]
@@ -536,41 +575,36 @@ fn test_disabled_ignores_clicks_and_hover() {
         run_ui(&ctx_en, vec![egui::Event::PointerMoved(center_en)], &mut render_enabled);
     assert!(e_hover.hovered());
     let enabled_hover_fill = button_fill(&out_e_hover);
-    assert_eq!(enabled_hover_fill, ACCENT_HOVER);
+    assert_eq!(enabled_hover_fill, BUTTON_LIGHT_HOVER);
     assert_ne!(disabled_hover_fill, enabled_hover_fill);
 }
 
 #[test]
 fn test_min_hit_areas() {
-    for size in [20.0_f32, 34.0] {
-        let ctx = egui::Context::default();
-        let mut render =
-            |ui: &mut egui::Ui| -> Response { icon_button(ui, Icon::Search, size, RADIUS_ICON, "Cerca") };
-        let (r, _) = run_ui(&ctx, vec![], &mut render);
-        assert!(
-            r.rect.width() >= MIN_HIT - 1e-3 && r.rect.height() >= MIN_HIT - 1e-3,
-            "icon_button size {size}: rect {:?}",
-            r.rect
-        );
-        let click_pos = r.rect.center() + Vec2::new(17.0, 0.0);
-        let clicked = click_at(&ctx, click_pos, |ui| {
-            icon_button(ui, Icon::Search, size, RADIUS_ICON, "Cerca").clicked()
-        });
-        assert!(clicked, "icon_button size {size}: click 17 px from centre missed");
-    }
-
     let ctx = egui::Context::default();
     let names = ["Home", "Film", "Serie"];
-    let mut nav_id = egui::Id::NULL;
-    let (_, _) = run_ui(&ctx, vec![], |ui| {
-        nav_id = ui.id().with(("top_bar_nav", 1));
-        top_bar(ui, &names, 0, false)
-    });
+    let mut render_nav = |ui: &mut egui::Ui| -> (TopBarResponse, egui::Id) {
+        let id = ui.id().with(("top_bar_nav", 1));
+        let resp = top_bar(
+            ui,
+            TopBar {
+                nav: &names,
+                active: Some(0),
+                search: None,
+                update: TopBarUpdate::None,
+                settings: false,
+                profile: TopBarProfile::None,
+                loading: false,
+            },
+        );
+        (resp, id)
+    };
+    let ((_, nav_id), _) = run_ui(&ctx, vec![], &mut render_nav);
     let nav_rect = ctx.read_response(nav_id).expect("nav response").rect;
     assert!(nav_rect.width() >= MIN_HIT - 1e-3 && nav_rect.height() >= MIN_HIT - 1e-3);
     let click_pos = nav_rect.center() + Vec2::new(0.0, -17.0);
-    let (clicked_nav, _) = click_at(&ctx, click_pos, |ui| top_bar(ui, &names, 0, false));
-    assert_eq!(clicked_nav, Some(1));
+    let (clicked_nav, _) = click_at(&ctx, click_pos, &mut render_nav);
+    assert_eq!(clicked_nav.nav, Some(1));
 }
 
 #[test]
@@ -586,9 +620,19 @@ fn test_top_bar_keeps_every_item_and_stays_before_icons() {
     for width in [1240.0_f32, 900.0, 420.0] {
         let ctx = egui::Context::default();
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 720.0));
-        let compact = width <= BREAKPOINT_COMPACT;
         let (_, out) = run_ui_at(&ctx, screen, vec![], |ui| {
-            top_bar(ui, &names, 1, compact)
+            top_bar(
+                ui,
+                TopBar {
+                    nav: &names,
+                    active: Some(1),
+                    search: None,
+                    update: TopBarUpdate::None,
+                    settings: true,
+                    profile: TopBarProfile::None,
+                    loading: false,
+                },
+            )
         });
         let shapes = clipped_shapes_of(&out);
         for name in names {
@@ -597,23 +641,9 @@ fn test_top_bar_keeps_every_item_and_stays_before_icons() {
                 "width {width}: nav item {name:?} not painted"
             );
         }
-        let icons_left = shapes
-            .iter()
-            .filter_map(|(_, s)| match s {
-                egui::Shape::Rect(r)
-                    if r.rect.width() >= ICON_BTN_SIZE - 0.01
-                        && r.rect.height() >= ICON_BTN_SIZE - 0.01
-                        && r.rect.min.x > width * 0.5 =>
-                {
-                    Some(r.rect.left())
-                }
-                _ => None,
-            })
-            .fold(f32::INFINITY, f32::min);
-        assert!(
-            icons_left.is_finite(),
-            "width {width}: right-hand icons missing"
-        );
+        let pad = page_padding(width);
+        let settings_left = width - pad - MIN_HIT;
+        let nav_limit = settings_left - 8.0 - 24.0;
         for (_, shape) in &shapes {
             let vb = shape.visual_bounding_rect();
             if !vb.is_positive() {
@@ -622,12 +652,12 @@ fn test_top_bar_keeps_every_item_and_stays_before_icons() {
             if vb.width() >= width - 0.01 && vb.left() <= 0.01 {
                 continue;
             }
-            if vb.left() >= icons_left - 0.01 {
+            if vb.left() >= settings_left - 0.5 {
                 continue;
             }
             assert!(
-                vb.right() <= icons_left + 0.01,
-                "width {width}: shape {shape:?} crosses first right icon at {icons_left}"
+                vb.right() <= nav_limit + 0.5,
+                "width {width}: shape {shape:?} crosses the right controls at {nav_limit}"
             );
         }
     }
@@ -659,6 +689,7 @@ fn test_card_out_of_view_paints_nothing_and_reserves_height() {
                     Color32::from_rgb(40, 60, 120),
                     Color32::from_rgb(10, 10, 20),
                     "Hidden poster",
+                    None,
                 );
                 poster_rect = p.rect;
             });
@@ -713,8 +744,8 @@ fn textured_rect_ids(output: &egui::FullOutput) -> Vec<egui::TextureId> {
 fn test_ramp_texture_created_once_per_context() {
     let ctx = egui::Context::default();
     let (_, out1) = run_ui(&ctx, vec![], |ui| {
-        poster_card(ui, Vec2::new(80.0, 120.0), ACCENT, BG, "A");
-        poster_card(ui, Vec2::new(80.0, 120.0), SURFACE, BG, "B");
+        poster_card(ui, Vec2::new(80.0, 120.0), ACCENT, BG, "A", None);
+        poster_card(ui, Vec2::new(80.0, 120.0), SURFACE, BG, "B", None);
     });
     let created1 = ramp_sets(&out1);
     assert_eq!(created1.len(), 1, "one ramp texture on first frame");
@@ -749,7 +780,18 @@ fn test_font_weights_after_load_fonts() {
             "Sottotitolo",
             0.5,
         );
-        let _ = top_bar(ui, &["Home"], 0, false);
+        let _ = top_bar(
+            ui,
+            TopBar {
+                nav: &["Home"],
+                active: None,
+                search: None,
+                update: TopBarUpdate::None,
+                settings: false,
+                profile: TopBarProfile::None,
+                loading: false,
+            },
+        );
     });
     let shapes = clipped_shapes_of(&out);
     let semi = egui::FontFamily::Name("inter_semi".into());

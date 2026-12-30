@@ -3,41 +3,7 @@ use eframe::egui::{self, Color32, FontId, Pos2, Rect, Response, Rounding, Sense,
 use crate::theme::*;
 
 use super::icons::{draw_icon, Icon};
-use super::paint::{one_line, paint_focus, paint_inset_stroke};
-
-/// Square icon-only button with surface background and subtle border.
-pub fn icon_button(
-    ui: &mut egui::Ui,
-    icon: Icon,
-    size: f32,
-    rounding: f32,
-    tooltip: &str,
-) -> Response {
-    let hit_size = size.max(MIN_HIT);
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(hit_size), Sense::click());
-    if ui.is_rect_visible(rect) {
-        let box_rect = Rect::from_center_size(rect.center(), Vec2::splat(size));
-        let hovered = ui.is_enabled() && response.hovered();
-        let bg = if hovered {
-            SURFACE_HOVER
-        } else {
-            SURFACE
-        };
-        let border = if hovered { BORDER_HOVER } else { BORDER_SUBTLE };
-        let fg = if hovered { TEXT_PRIMARY } else { TEXT_MUTED };
-
-        let painter = ui.painter();
-        painter.rect_filled(box_rect, Rounding::same(rounding), bg);
-        paint_inset_stroke(painter, box_rect, rounding, 1.0, border);
-        let icon_rect = Rect::from_center_size(box_rect.center(), Vec2::splat(size * 0.5));
-        draw_icon(painter, icon_rect, icon, fg);
-        if ui.is_enabled() && response.has_focus() {
-            paint_focus(painter, box_rect, rounding);
-        }
-    }
-
-    response.on_hover_text(tooltip).on_hover_cursor(egui::CursorIcon::PointingHand)
-}
+use super::paint::{one_line, paint_focus};
 
 /// Borderless icon button with a `MIN_HIT` square hit area; icon only, brighter on hover.
 pub fn plain_icon_button(ui: &mut egui::Ui, icon: Icon, icon_size: f32, tooltip: &str) -> Response {
@@ -78,7 +44,6 @@ pub(super) fn paint_button(
     icon: Option<Icon>,
     bg: Color32,
     bg_hover: Color32,
-    border: Option<Color32>,
     fg: Color32,
 ) -> Response {
     let painter = ui.painter().clone();
@@ -103,10 +68,6 @@ pub(super) fn paint_button(
 
         let rounding = Rounding::same(RADIUS_BTN);
         painter.rect_filled(rect, rounding, fill);
-        if let Some(border_color) = border {
-            let b = if hovered { BORDER_HOVER } else { border_color };
-            paint_inset_stroke(&painter, rect, RADIUS_BTN, 1.0, b);
-        }
 
         let label_max_w = (width - icon_extra - BUTTON_PAD_X * 2.0).max(0.0);
         let galley = if natural.size().x <= label_max_w {
@@ -137,28 +98,12 @@ pub(super) fn paint_button(
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Filled accent button, 42px high, optional leading icon.
+/// Light filled button, 42px high, optional leading icon.
 pub fn primary_button(ui: &mut egui::Ui, label: &str, icon: Option<Icon>) -> Response {
-    paint_button(
-        ui,
-        label,
-        icon,
-        ACCENT,
-        ACCENT_HOVER,
-        None,
-        ACCENT_TEXT,
-    )
+    paint_button(ui, label, icon, BUTTON_LIGHT, BUTTON_LIGHT_HOVER, BUTTON_LIGHT_TEXT)
 }
 
-/// Surface button with visible border, 42px high, optional leading icon.
+/// Soft filled button without border, 42px high, optional leading icon.
 pub fn secondary_button(ui: &mut egui::Ui, label: &str, icon: Option<Icon>) -> Response {
-    paint_button(
-        ui,
-        label,
-        icon,
-        SURFACE,
-        BUTTON_HOVER,
-        Some(BORDER_HOVER),
-        TEXT_PRIMARY,
-    )
+    paint_button(ui, label, icon, BUTTON_SOFT, BUTTON_SOFT_HOVER, TEXT_PRIMARY)
 }
