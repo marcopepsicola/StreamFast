@@ -905,6 +905,7 @@ fn test_missing_notice_absent_with_start_screen_or_non_missing_states() {
         }];
         app.start_screen = Some(StartScreen::new("start_item".into(), "Avvio".into()));
         app.tmdb_key = TmdbKeyState::Missing;
+        let _ = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
         let out = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
         assert!(app.start_screen.is_some(), "start screen should be up");
         // The start screen's wide picture notes its gap, but no notice is shown while it is up.
@@ -915,6 +916,7 @@ fn test_missing_notice_absent_with_start_screen_or_non_missing_states() {
             .any(|t| t == crate::tmdb::MISSING_NOTICE));
 
         app.images.note_missing(ImageKind::Landscape, "start_item", &[]);
+        let _ = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
         let out = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
         assert!(app.start_screen.is_some(), "start screen should still be up");
         assert!(app.images.had_gap(), "recorded gap was not finished");
@@ -967,6 +969,7 @@ fn test_missing_notice_absent_with_start_screen_or_non_missing_states() {
             app.info_notice.is_some(),
             "notice did not come when Missing arrived after the gap"
         );
+        let _ = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
         let out = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
         assert!(painted_texts(&out)
             .iter()
@@ -1101,6 +1104,7 @@ fn test_neutral_notice_border_and_failed_notice_priority() {
     app.notice = Some(("Errore di prova".to_string(), now + Duration::from_secs(10)));
 
     // With a failed-action notice up, only that one is drawn, with the error border.
+    let _ = run_frame(&ctx, size, vec![], |ctx| app.render_notice(ctx));
     let out = run_frame(&ctx, size, vec![], |ctx| app.render_notice(ctx));
     let texts = painted_texts(&out);
     assert!(texts.iter().any(|t| t == "Errore di prova"));
@@ -1116,6 +1120,7 @@ fn test_neutral_notice_border_and_failed_notice_priority() {
 
     // After it ends, the neutral one comes with no border.
     app.notice.as_mut().unwrap().1 = Instant::now();
+    let _ = run_frame(&ctx, size, vec![], |ctx| app.render_notice(ctx));
     let out = run_frame(&ctx, size, vec![], |ctx| app.render_notice(ctx));
     let texts = painted_texts(&out);
     assert!(texts

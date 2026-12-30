@@ -73,8 +73,6 @@ const LANDSCAPE_H: f32 = 171.0;
 const NEAR_CARDS_W: f32 = 680.0;
 const HERO_H: f32 = 460.0;
 const ROUND_SM: Rounding = Rounding::same(6.0);
-#[allow(dead_code)] // used by pages of a later phase
-const ROUND_MD: Rounding = Rounding::same(10.0);
 const ROUND_LG: Rounding = Rounding::same(12.0);
 const SCRIM_COLOR: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 128);
 const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(90);
@@ -6612,25 +6610,16 @@ fn show_notice(ctx: &egui::Context, kind: NoticeKind, text: &str, until: Instant
     let layer = egui::LayerId::new(egui::Order::Debug, id);
     ctx.move_to_top(layer);
     let max_w = (ctx.screen_rect().width() - 80.0).clamp(200.0, 680.0);
-    // An Area is invisible on the frame that sizes it; draw twice on that first frame so
-    // the notice is painted right away.
-    let frames = if ctx.memory(|m| m.areas().visible_last_frame(&layer)) {
-        1
-    } else {
-        2
-    };
+    // An Area is invisible on the frame that sizes it: the notice shows from the next one.
     let mut closed = false;
-    for _ in 0..frames {
-        closed = false;
-        egui::Area::new(id)
-            .order(egui::Order::Debug)
-            .anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -24.0))
-            .fade_in(false)
-            .show(ctx, |ui| {
-                ui.set_max_width(max_w);
-                closed = notice(ui, kind, text, max_w).closed;
-            });
-    }
+    egui::Area::new(id)
+        .order(egui::Order::Debug)
+        .anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -24.0))
+        .fade_in(false)
+        .show(ctx, |ui| {
+            ui.set_max_width(max_w);
+            closed = notice(ui, kind, text, max_w).closed;
+        });
     ctx.request_repaint_after(until.saturating_duration_since(Instant::now()));
     closed
 }

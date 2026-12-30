@@ -1523,6 +1523,7 @@ fn test_10_missing_notice_with_missing_key_and_never_with_present_key() {
         assert_eq!(text, MISSING_NOTICE);
         assert!(until > Instant::now());
         assert!(app.tmdb_notice_shown);
+        let _ = run_draw_frame(&mut app, &ctx, size);
         let out = run_draw_frame(&mut app, &ctx, size);
         assert!(painted_texts(&out).iter().any(|t| t == MISSING_NOTICE));
     }
