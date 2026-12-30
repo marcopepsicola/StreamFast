@@ -1,5 +1,5 @@
 # Journal records -- rebuilt by tools/records.py index; one line per outcome
-# filed through: 2026-12-30T19:09:05.232Z
+# filed through: 2026-12-30T20:37:41.988Z
 # id | date | kind | status | topic | first sentence | entry
 R1 | 2026-12-29 | decision | in force | Coder esterno: OpenCode Go | Plan tasks' code is always written by opencode-go/deepseek, one lane, never the Claude coder; on fa… | .claude-state/journal/2026-12-29.md#135636-054r-claude-record
 R2 | 2026-12-29 | finding | in force | Coder esterno: OpenCode Go | OpenCode Go rejects PA3's setup test as shipped (Cloudflare 403 `error code: 1010` on urllib's defa… | .claude-state/journal/2026-12-29.md#135636-054r-claude-record
@@ -77,7 +77,13 @@ R73 | 2026-12-30 | open | superseded by R76 | Velocità di immagini e cataloghi 
 R74 | 2026-12-30 | decision | in force | Fase 2.4: anteprima della Home approvata | La Home approvata è quella delle schermate in .run/2.4/t3/schermate (accento rosso, non oro), con i… | .claude-state/journal/2026-12-30/170704-119r-claude-record.md
 R75 | 2026-12-30 | finding | in force | Release 1.3.0: prove dello sviluppatore e pubblicazione | La compilazione della release 1.3.0 è riuscita; la release è pubblicata con i file Windows, macOS e… | .claude-state/journal/2026-12-30/170704-119r-claude-record.md
 R76 | 2026-12-30 | finding | superseded by R79 | Velocità di immagini e cataloghi nella 2.4 | Nelle pagine Film e Serie dell'istanza vera, dopo aver scorso un bel po', smettono di arrivare tito… | .claude-state/journal/2026-12-30/170704-119r-claude-record.md
-R77 | 2026-12-30 | finding | in force | Rumori durante il lavoro | I test del player riproducono file generati con bip a 440 e 880 Hz, quindi ogni `cargo test` si sen… | .claude-state/journal/2026-12-30/173900-123r-claude-record.md
-R78 | 2026-12-30 | open | in force | Rumori durante il lavoro | Proposto e consigliato un piccolo lavoro che rende muti i test senza toccare il volume dell'app; no… | .claude-state/journal/2026-12-30/173900-123r-claude-record.md
-R79 | 2026-12-30 | finding | in force | Velocità di immagini e cataloghi nella 2.4 | Film e Serie smettevano di ricevere titoli perché l'app chiedeva solo i primi 60 di ogni catalogo e… | .claude-state/journal/2026-12-30/202431-135r-claude-record.md
-R80 | 2026-12-30 | finding | in force | Velocità di immagini e cataloghi nella 2.4 | Le immagini lente vengono da locandine in cache di 1000x1500 (circa 237 KB in media) anche se l'app… | .claude-state/journal/2026-12-30/202431-135r-claude-record.md
+R77 | 2026-12-30 | finding | superseded by R86 | Rumori durante il lavoro | I test del player riproducono file generati con bip a 440 e 880 Hz, quindi ogni `cargo test` si sen… | .claude-state/journal/2026-12-30/173900-123r-claude-record.md
+R78 | 2026-12-30 | open | superseded by R86 | Rumori durante il lavoro | Proposto e consigliato un piccolo lavoro che rende muti i test senza toccare il volume dell'app; no… | .claude-state/journal/2026-12-30/173900-123r-claude-record.md
+R79 | 2026-12-30 | finding | superseded by R82 | Velocità di immagini e cataloghi nella 2.4 | Film e Serie smettevano di ricevere titoli perché l'app chiedeva solo i primi 60 di ogni catalogo e… | .claude-state/journal/2026-12-30/202431-135r-claude-record.md
+R80 | 2026-12-30 | finding | superseded by R82 | Velocità di immagini e cataloghi nella 2.4 | Le immagini lente vengono da locandine in cache di 1000x1500 (circa 237 KB in media) anche se l'app… | .claude-state/journal/2026-12-30/202431-135r-claude-record.md
+R81 | 2026-12-30 | decision | in force | Fase 2.4 chiusa | La fase 2.4 (stile e Home) è chiusa su sua conferma; l'exe di prova è in target/trial-2.4/ (mostra… | .claude-state/journal/2026-12-30/213203-160r-claude-record.md
+R82 | 2026-12-30 | finding | in force | Fase 2.4 chiusa | T10 ha corretto lentezza e blocco sul server finto (locandine da 1000x1500 richieste a 500 solo per… | .claude-state/journal/2026-12-30/213203-160r-claude-record.md
+R83 | 2026-12-30 | open | in force | Fase 2.4 chiusa | Non ha riferito l'esito dei sei punti di prova della 2.4 (tasks/T8.md); istanza vera non provata ->… | .claude-state/journal/2026-12-30/213203-160r-claude-record.md
+R84 | 2026-12-30 | decision | in force | Coder esterno: OpenCode Go | Dopo la revisione della 2.4: la nota sulle librerie Rust dice di usare solo Read, Grep e Glob, ed è… | .claude-state/journal/2026-12-30/213203-160r-claude-record.md
+R85 | 2026-12-30 | decision | in force | Fase 2.5: stile ovunque | Piano della 2.5 approvato: stile della Home su ogni schermata, impostazioni a tutta finestra, rosso… | .claude-state/journal/2026-12-30/213203-160r-claude-record.md
+R86 | 2026-12-30 | decision | in force | Fase 2.5: stile ovunque | I test del player devono girare muti, senza cambiare volume o comportamento dell'app: lavoro aggiun… | .claude-state/journal/2026-12-30/213203-160r-claude-record.md
