@@ -6,3 +6,4 @@ T3 | done | Punto sul server: inviare la posizione ogni 10 secondi mentre il vid
 T4 | done | Recupero alla riapertura: ripartire dal punto salvato dopo un crash o una chiusura forzata | - | tasks/T4.md | logs/T4.md | R2.2-003,R2.2-004
 T5 | done | Aggiornamento verificato: installare il file scaricato solo se coincide con l'impronta di GitHub | - | tasks/T5.md | logs/T5.md | R2.2-002,R2.2-004
 T6 | done | Prova completa: verificare avvio, recupero e aggiornamento e costruire l'app da provare | - | tasks/T6.md | logs/T6.md | -
+T7 | done | Pulizia della fase: spostare ciò che serve ancora fuori da .run/2.2/ | - | tasks/T7.md | logs/T7.md | -
