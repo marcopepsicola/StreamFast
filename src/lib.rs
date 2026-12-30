@@ -21,3 +21,5 @@ pub mod server_reports;
 pub mod resume_recovery;
 pub mod tmdb;
 pub mod tmdb_search;
+pub mod theme;
+pub mod widgets;

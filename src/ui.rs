@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::scroll_area::ScrollBarVisibility;
 use eframe::egui::{
-    self, Align, Color32, ColorImage, CursorIcon, FontId, Layout, Margin, Mesh, Pos2, Rect,
+    self, Align, Color32, ColorImage, CursorIcon, FontId, Layout, Margin, Pos2, Rect,
     RichText, Rounding, Stroke, TextureHandle, TextureOptions, Vec2,
 };
 
@@ -25,6 +25,8 @@ use crate::image_fit::shrink_to_fit;
 use crate::posters::{ImageJob, ImageKey, ImageKind, ImageShelf, Priority};
 use crate::server_reports::{Report, ReportSchedule};
 use crate::start_screen::StartScreen;
+use crate::theme::bold_family;
+use crate::widgets::{cover_uv, paint_horizontal_gradient, paint_vertical_gradient};
 use crate::title_logo::{
     show_title, TitleLogoWaits, TitleLook, BANNER_LOGO_MAX, SHEET_LOGO_MAX,
 };
@@ -680,37 +682,7 @@ impl StreamFastApp {
             return;
         }
 
-        let mut fonts = egui::FontDefinitions::default();
-        fonts.font_data.insert(
-            "inter_regular".to_owned(),
-            egui::FontData::from_static(include_bytes!("../assets/fonts/Inter-Regular.ttf")).into(),
-        );
-        fonts.font_data.insert(
-            "inter_semi".to_owned(),
-            egui::FontData::from_static(include_bytes!("../assets/fonts/Inter-SemiBold.ttf")).into(),
-        );
-        fonts.font_data.insert(
-            "inter_bold".to_owned(),
-            egui::FontData::from_static(include_bytes!("../assets/fonts/Inter-Bold.ttf")).into(),
-        );
-        fonts
-            .families
-            .entry(egui::FontFamily::Proportional)
-            .or_default()
-            .insert(0, "inter_regular".to_owned());
-        fonts
-            .families
-            .insert(
-                egui::FontFamily::Name("inter_semi".into()),
-                vec!["inter_semi".to_owned(), "inter_regular".to_owned()],
-            );
-        fonts
-            .families
-            .insert(
-                egui::FontFamily::Name("inter_bold".into()),
-                vec!["inter_bold".to_owned(), "inter_regular".to_owned()],
-            );
-        ctx.set_fonts(fonts);
+        crate::theme::load_fonts(ctx);
 
         let mut visuals = egui::Visuals::dark();
         visuals.panel_fill = BG_DARK;
@@ -2551,7 +2523,7 @@ impl StreamFastApp {
                                     Vec2::splat(34.0),
                                     egui::Sense::click(),
                                 );
-                                let uv = cover_uv(tex.size_vec2(), rect.size());
+                                let uv = cover_uv(tex.size_vec2(), rect.size(), 0.5);
                                 ui.painter().image(tex.id(), rect, uv, Color32::WHITE);
                                 if resp.hovered() {
                                     ui.painter().rect_stroke(
@@ -2747,7 +2719,7 @@ impl StreamFastApp {
                                 ui.painter().image(
                                     tex.id(),
                                     r,
-                                    cover_uv(tex.size_vec2(), r.size()),
+                                    cover_uv(tex.size_vec2(), r.size(), 0.5),
                                     Color32::WHITE,
                                 );
                             }
@@ -2950,7 +2922,7 @@ impl StreamFastApp {
                                         ui.label(
                                             egui::RichText::new(title)
                                                 .size(18.0)
-                                                .family(title_font_family(ctx))
+                                                .family(bold_family(ctx))
                                                 .color(Color32::WHITE),
                                         );
                                         ui.with_layout(
@@ -3346,7 +3318,7 @@ impl StreamFastApp {
                                 let img_rect =
                                     Rect::from_min_size(rect.min, Vec2::splat(tile_size));
                                 if let Some(tex) = self.profile_textures.get(&p.id) {
-                                    let uv = cover_uv(tex.size_vec2(), img_rect.size());
+                                    let uv = cover_uv(tex.size_vec2(), img_rect.size(), 0.5);
                                     ui.painter().image(
                                         tex.id(),
                                         img_rect,
@@ -3820,7 +3792,7 @@ impl StreamFastApp {
                                 Pos2::new(rect.right() - art_w, rect.top()),
                                 rect.right_bottom(),
                             );
-                            let uv = cover_uv(tex.size_vec2(), art_rect.size());
+                            let uv = cover_uv(tex.size_vec2(), art_rect.size(), 0.5);
                             p.image(tex.id(), art_rect, uv, Color32::WHITE);
                             paint_horizontal_gradient(
                                 p,
@@ -4512,7 +4484,7 @@ impl StreamFastApp {
 
                                 if let Some(tex) = header_picture.as_ref() {
                                     // Bias vertical crop upward (0.20) so actors' faces are never clipped.
-                                    let uv = cover_uv_biased(tex.size_vec2(), top_rect.size(), 0.20);
+                                    let uv = cover_uv(tex.size_vec2(), top_rect.size(), 0.20);
                                     p.image(tex.id(), top_rect, uv, Color32::WHITE);
                                 }
                                 paint_vertical_gradient(
@@ -4865,6 +4837,7 @@ impl StreamFastApp {
                                                                         cover_uv(
                                                                             tex.size_vec2(),
                                                                             thumb_rect.size(),
+                                                                            0.5,
                                                                         ),
                                                                         tint,
                                                                     );
@@ -4968,7 +4941,7 @@ impl StreamFastApp {
                                                                                             ),
                                                                                         )
                                                                                         .family(
-                                                                                            title_font_family(ui.ctx()),
+                                                                                            bold_family(ui.ctx()),
                                                                                         )
                                                                                         .size(14.5)
                                                                                         .color(
@@ -6903,7 +6876,7 @@ fn draw_catalog_row(
 
     ui.horizontal(|ui| {
         ui.add_space(24.0);
-        let family = title_font_family(ui.ctx());
+        let family = bold_family(ui.ctx());
         let galley = ui.painter().layout_no_wrap(
             title.to_string(),
             egui::FontId::new(21.0, family.clone()),
@@ -7264,7 +7237,7 @@ fn draw_poster_card(
     let painter = ui.painter();
     let title_max_chars = (card_w / 7.5).floor().max(10.0) as usize;
     if let Some(tex) = tex {
-        let uv = cover_uv(tex.size_vec2(), p_rect.size());
+        let uv = cover_uv(tex.size_vec2(), p_rect.size(), 0.5);
         painter.image(
             tex.id(),
             p_rect,
@@ -7383,15 +7356,6 @@ fn failed_action_text(action: &ItemAction, name: Option<&str>) -> String {
         ItemAction::RemoveResume => {
             format!("Impossibile rimuovere {t} da Continua a guardare.")
         }
-    }
-}
-
-fn title_font_family(ctx: &egui::Context) -> egui::FontFamily {
-    let inter_bold = egui::FontFamily::Name("inter_bold".into());
-    if ctx.fonts(|f| f.families().iter().any(|fam| *fam == inter_bold)) {
-        inter_bold
-    } else {
-        egui::FontFamily::Proportional
     }
 }
 
@@ -7843,52 +7807,6 @@ fn find_word_pos(haystack_upper: &str, token: &str) -> Option<usize> {
         start = idx + 1;
     }
     None
-}
-
-pub(crate) fn cover_uv(tex_size: Vec2, rect_size: Vec2) -> Rect {
-    cover_uv_biased(tex_size, rect_size, 0.5)
-}
-
-fn cover_uv_biased(tex_size: Vec2, rect_size: Vec2, v_bias: f32) -> Rect {
-    if tex_size.x <= 0.0 || tex_size.y <= 0.0 || rect_size.x <= 0.0 || rect_size.y <= 0.0 {
-        return Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-    }
-    let tex_aspect = tex_size.x / tex_size.y;
-    let rect_aspect = rect_size.x / rect_size.y;
-    if tex_aspect > rect_aspect {
-        let frac = rect_aspect / tex_aspect;
-        let pad = (1.0 - frac) * 0.5;
-        Rect::from_min_max(Pos2::new(pad, 0.0), Pos2::new(1.0 - pad, 1.0))
-    } else {
-        let frac = tex_aspect / rect_aspect;
-        let excess = 1.0 - frac;
-        let top = excess * v_bias.clamp(0.0, 1.0);
-        Rect::from_min_max(Pos2::new(0.0, top), Pos2::new(1.0, top + frac))
-    }
-}
-
-fn paint_horizontal_gradient(painter: &egui::Painter, rect: Rect, left: Color32, right: Color32) {
-    let mut mesh = Mesh::default();
-    let idx = mesh.vertices.len() as u32;
-    mesh.colored_vertex(rect.left_top(), left);
-    mesh.colored_vertex(rect.right_top(), right);
-    mesh.colored_vertex(rect.right_bottom(), right);
-    mesh.colored_vertex(rect.left_bottom(), left);
-    mesh.add_triangle(idx, idx + 1, idx + 2);
-    mesh.add_triangle(idx, idx + 2, idx + 3);
-    painter.add(egui::Shape::mesh(mesh));
-}
-
-fn paint_vertical_gradient(painter: &egui::Painter, rect: Rect, top: Color32, bottom: Color32) {
-    let mut mesh = Mesh::default();
-    let idx = mesh.vertices.len() as u32;
-    mesh.colored_vertex(rect.left_top(), top);
-    mesh.colored_vertex(rect.right_top(), top);
-    mesh.colored_vertex(rect.right_bottom(), bottom);
-    mesh.colored_vertex(rect.left_bottom(), bottom);
-    mesh.add_triangle(idx, idx + 1, idx + 2);
-    mesh.add_triangle(idx, idx + 2, idx + 3);
-    painter.add(egui::Shape::mesh(mesh));
 }
 
 pub(crate) fn is_series(media_type: &str) -> bool {

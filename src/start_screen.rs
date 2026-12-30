@@ -5,7 +5,8 @@ use eframe::egui::{
 use eframe::egui::text::LayoutJob;
 
 use crate::types::{PlaybackState, PlayerStatus};
-use crate::ui::{cover_uv, BG_DARK, TEXT_PRIMARY};
+use crate::ui::{BG_DARK, TEXT_PRIMARY};
+use crate::widgets::cover_uv;
 
 /// The "Avvio del video..." screen shown between clicking a "Continua a guardare" card
 /// and the first video frame. No player or network code lives here.
@@ -71,7 +72,7 @@ pub fn draw(ui: &mut egui::Ui, title: &str, picture: Option<&TextureHandle>) -> 
     let painter = ui.painter().clone();
     painter.rect_filled(rect, Rounding::ZERO, BG_DARK);
     if let Some(tex) = picture {
-        let uv = cover_uv(tex.size_vec2(), rect.size());
+        let uv = cover_uv(tex.size_vec2(), rect.size(), 0.5);
         painter.image(tex.id(), rect, uv, Color32::WHITE);
         painter.rect_filled(rect, Rounding::ZERO, Color32::from_black_alpha(176));
     }
