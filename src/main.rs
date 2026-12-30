@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
+use streamfast::mock_jellyfin::MockJellyfinServer;
 use streamfast::mock_server::MockAioStreamsServer;
 use streamfast::ui::StreamFastApp;
 
@@ -11,6 +12,7 @@ fn main() {
     streamfast::updater::cleanup_old_files();
     let smoke_test = args.iter().any(|a| a == "--smoke-test");
     let mock_demo = args.iter().any(|a| a == "--mock-demo");
+    let mock_demo_jellyfin = args.iter().any(|a| a == "--mock-demo-jellyfin");
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1240.0, 760.0])
@@ -61,6 +63,22 @@ fn main() {
                 eprintln!("Smoke test closed before verification completed");
                 std::process::exit(1);
             }
+        }
+    } else if mock_demo_jellyfin {
+        let server = match MockJellyfinServer::start() {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("Failed to start mock server: {e}");
+                std::process::exit(1);
+            }
+        };
+        if let Err(e) = eframe::run_native(
+            "StreamFast (Mock Demo Jellyfin)",
+            options,
+            Box::new(move |cc| Ok(Box::new(StreamFastApp::new_mock_demo_jellyfin(cc, server)))),
+        ) {
+            eprintln!("Application error: {e}");
+            std::process::exit(1);
         }
     } else if mock_demo {
         let server = match MockAioStreamsServer::start() {

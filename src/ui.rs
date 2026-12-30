@@ -16,6 +16,7 @@ use crate::aiostreams::AioStreamsClient;
 use crate::cache;
 use crate::config;
 use crate::load_queue::LoadQueue;
+use crate::mock_jellyfin::{MockJellyfinServer, DEMO_IMAGE_DELAY};
 use crate::mock_server::MockAioStreamsServer;
 use crate::page_titles::PageTitles;
 use crate::player::{create_player, MediaPlayer};
@@ -113,6 +114,20 @@ enum View {
     Profiles,
     Browse,
     Player,
+}
+
+enum DemoServer {
+    Aio(MockAioStreamsServer),
+    Jellyfin(MockJellyfinServer),
+}
+
+impl DemoServer {
+    fn default_config(&self) -> AioConfig {
+        match self {
+            DemoServer::Aio(s) => s.default_config(),
+            DemoServer::Jellyfin(s) => s.default_config(),
+        }
+    }
 }
 
 enum WorkerMsg {
@@ -257,7 +272,7 @@ pub struct StreamFastApp {
     libmpv_status: Option<String>,
 
     client: Option<Arc<AioStreamsClient>>,
-    mock_server: Option<MockAioStreamsServer>,
+    mock_server: Option<DemoServer>,
     profiles: Vec<Profile>,
     profile_textures: HashMap<String, TextureHandle>,
     manifest: Option<Manifest>,
@@ -362,7 +377,15 @@ impl StreamFastApp {
     ) -> Self {
         // Demo keeps the failing catalog on; the smoke test must not (an error closes it as failed).
         server.set_failing_catalog(true);
-        Self::build(AppMode::MockDemo, Some(server), None)
+        Self::build(AppMode::MockDemo, Some(DemoServer::Aio(server)), None)
+    }
+
+    pub fn new_mock_demo_jellyfin(
+        _cc: &eframe::CreationContext<'_>,
+        server: MockJellyfinServer,
+    ) -> Self {
+        server.set_image_delay(DEMO_IMAGE_DELAY);
+        Self::build(AppMode::MockDemo, Some(DemoServer::Jellyfin(server)), None)
     }
 
     pub fn new_smoke_test(
@@ -370,12 +393,12 @@ impl StreamFastApp {
         server: MockAioStreamsServer,
         outcome: Arc<Mutex<Option<Result<String, String>>>>,
     ) -> Self {
-        Self::build(AppMode::SmokeTest, Some(server), Some(outcome))
+        Self::build(AppMode::SmokeTest, Some(DemoServer::Aio(server)), Some(outcome))
     }
 
     fn build(
         mode: AppMode,
-        mock_server: Option<MockAioStreamsServer>,
+        mock_server: Option<DemoServer>,
         smoke_outcome: Option<Arc<Mutex<Option<Result<String, String>>>>>,
     ) -> Self {
         let mut selected_instance_idx = 0usize;
@@ -767,7 +790,7 @@ impl StreamFastApp {
     fn start_mock_and_connect(&mut self, ctx: &egui::Context) {
         if self.mock_server.is_none() {
             match MockAioStreamsServer::start() {
-                Ok(srv) => self.mock_server = Some(srv),
+                Ok(srv) => self.mock_server = Some(DemoServer::Aio(srv)),
                 Err(e) => {
                     self.error_text = Some(format!("Errore avvio mock: {e}"));
                     return;
@@ -19440,4 +19463,6 @@ mod tests {
         assert_eq!(stopped[0].ticks, 3_000_000_000);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    mod image_timing;
 }

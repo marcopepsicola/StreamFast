@@ -17,6 +17,9 @@ Download them from the **Actions** tab (latest run -> **Artifacts**), or from **
 # Interactive demo using the built-in local mock AIOStreams server
 ./streamfast --mock-demo
 
+# Interactive demo faking the Jellyfin side, with delayed local images
+./streamfast --mock-demo-jellyfin
+
 # Smoke test: opens a window, plays a mock stream, exits with 0 (ok) or 1 (failed)
 ./streamfast --smoke-test
 
