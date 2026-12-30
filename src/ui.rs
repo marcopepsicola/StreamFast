@@ -25,6 +25,9 @@ use crate::image_fit::shrink_to_fit;
 use crate::posters::{ImageJob, ImageKey, ImageKind, ImageShelf, Priority};
 use crate::server_reports::{Report, ReportSchedule};
 use crate::start_screen::StartScreen;
+use crate::title_logo::{
+    show_title, TitleLogoWaits, TitleLook, BANNER_LOGO_MAX, SHEET_LOGO_MAX,
+};
 use crate::types::{
     AioConfig, AudioCodec, CatalogItem, DynamicRange, Episode, ImageRgba, LastVersion, Manifest,
     PlaybackState, PlayerStatus, Profile, Season, StreamVersion, VideoCodec,
@@ -287,6 +290,7 @@ pub struct StreamFastApp {
     row_scroll_offsets: HashMap<String, f32>,
     items_by_id: HashMap<String, CatalogItem>,
     images: ImageShelf,
+    title_logos: TitleLogoWaits,
 
     // Series seasons & episodes state (cached in memory for instant reopening)
     seasons: Vec<Season>,
@@ -572,6 +576,7 @@ impl StreamFastApp {
             row_scroll_offsets: HashMap::new(),
             items_by_id: initial_items,
             images: ImageShelf::new(),
+            title_logos: TitleLogoWaits::new(),
             seasons: Vec::new(),
             seasons_cache: HashMap::new(),
             episodes_cache: HashMap::new(),
@@ -829,6 +834,7 @@ impl StreamFastApp {
         self.catalog_errors.clear();
         self.items_by_id.clear();
         self.images.clear();
+        self.title_logos.clear();
         self.search_results.clear();
         self.search_submitted.clear();
         self.search_error = None;
@@ -3468,6 +3474,12 @@ impl StreamFastApp {
                                 hero.backdrop.as_slice(),
                                 priority,
                             );
+                            self.images.want(
+                                ImageKind::Logo,
+                                &hero.id,
+                                hero.logo.as_slice(),
+                                priority,
+                            );
                             if self.images.get(ImageKind::Backdrop, &hero.id).is_none() {
                                 self.images.want(
                                     ImageKind::Poster,
@@ -3549,6 +3561,21 @@ impl StreamFastApp {
 
                         p.rect_stroke(rect, Rounding::ZERO, Stroke::new(1.0_f32, BORDER_SUBTLE));
 
+                        let (title_look, title_logo) = if priority.is_some() {
+                            let logo_tex = self.images.get(ImageKind::Logo, &hero.id).cloned();
+                            let failed = self.images.has_failed(ImageKind::Logo, &hero.id);
+                            let look = self.title_logos.look(
+                                &hero.id,
+                                hero.logo.is_some(),
+                                logo_tex.is_some(),
+                                failed,
+                                Instant::now(),
+                            );
+                            (look, logo_tex)
+                        } else {
+                            (TitleLook::Name, None)
+                        };
+
                         let text_rect = Rect::from_min_max(
                             rect.left_top() + Vec2::new(44.0, 96.0),
                             Pos2::new(rect.left() + (w * 0.50).max(340.0), rect.bottom() - 36.0),
@@ -3557,14 +3584,27 @@ impl StreamFastApp {
                         ui.allocate_ui_at_rect(text_rect, |ui| {
                             ui.vertical(|ui| {
                                 ui.set_max_width(text_rect.width());
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&hero.name)
-                                            .size(42.0)
-                                            .strong()
-                                            .color(Color32::WHITE),
-                                    )
-                                    .wrap(),
+                                let mut title_job = egui::text::LayoutJob::default();
+                                RichText::new(&hero.name)
+                                    .size(42.0)
+                                    .strong()
+                                    .color(Color32::WHITE)
+                                    .append_to(
+                                        &mut title_job,
+                                        ui.style(),
+                                        egui::FontSelection::Default,
+                                        ui.text_valign(),
+                                    );
+                                title_job.wrap.max_width = ui.available_width();
+                                title_job.wrap.max_rows = 3;
+                                let name_galley = ui.fonts(|f| f.layout_job(title_job));
+                                show_title(
+                                    ui,
+                                    name_galley,
+                                    &title_look,
+                                    title_logo.as_ref(),
+                                    &hero.name,
+                                    BANNER_LOGO_MAX,
                                 );
                                 ui.add_space(10.0);
                                 let mut meta = Vec::new();
@@ -3589,14 +3629,51 @@ impl StreamFastApp {
                                 );
                                 ui.add_space(16.0);
                                 if let Some(ref desc) = hero.description {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(truncate_text(desc, 260))
-                                                .size(15.0)
-                                                .color(Color32::from_rgb(224, 228, 236)),
-                                        )
-                                        .wrap(),
+                                    let desc_text = truncate_text(desc, 260);
+                                    let desc_color = Color32::from_rgb(224, 228, 236);
+                                    let desc_widget = egui::WidgetText::from(
+                                        RichText::new(&desc_text).size(15.0).color(desc_color),
                                     );
+                                    let full_galley = desc_widget.clone().into_galley(
+                                        ui,
+                                        Some(egui::TextWrapMode::Wrap),
+                                        ui.available_width(),
+                                        egui::FontSelection::Default,
+                                    );
+                                    let budget = text_rect.bottom()
+                                        - ui.cursor().top()
+                                        - 28.0
+                                        - 44.0
+                                        - ui.spacing().item_spacing.y;
+                                    let mut used = 0.0_f32;
+                                    let mut fit_rows = 0usize;
+                                    for row in &full_galley.rows {
+                                        if used + row.height() > budget {
+                                            break;
+                                        }
+                                        used += row.height();
+                                        fit_rows += 1;
+                                    }
+                                    let total_rows = full_galley.rows.len();
+                                    if fit_rows >= total_rows {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(desc_text)
+                                                    .size(15.0)
+                                                    .color(desc_color),
+                                            )
+                                            .wrap(),
+                                        );
+                                    } else if fit_rows > 0 {
+                                        let mut job = desc_widget.into_layout_job(
+                                            ui.style(),
+                                            egui::FontSelection::Default,
+                                            ui.text_valign(),
+                                        );
+                                        job.wrap.max_width = ui.available_width();
+                                        job.wrap.max_rows = fit_rows;
+                                        ui.add(egui::Label::new(job).wrap());
+                                    }
                                 }
                                 ui.add_space(28.0);
                                 ui.horizontal(|ui| {
@@ -4034,6 +4111,12 @@ impl StreamFastApp {
             item.backdrop.as_slice(),
             Priority::Featured,
         );
+        self.images.want(
+            ImageKind::Logo,
+            &item.id,
+            item.logo.as_slice(),
+            Priority::Featured,
+        );
         if self.images.get(ImageKind::Backdrop, &item.id).is_none() {
             self.images.want(
                 ImageKind::Poster,
@@ -4042,6 +4125,16 @@ impl StreamFastApp {
                 Priority::Featured,
             );
         }
+
+        let logo_tex = self.images.get(ImageKind::Logo, &item.id).cloned();
+        let logo_failed = self.images.has_failed(ImageKind::Logo, &item.id);
+        let title_look = self.title_logos.look(
+            &item.id,
+            item.logo.is_some(),
+            logo_tex.is_some(),
+            logo_failed,
+            Instant::now(),
+        );
 
         let series_mode = is_series(&item.media_type);
         let mut close = !self.show_versions_modal && ctx.input(|i| i.key_pressed(egui::Key::Escape));
@@ -4168,14 +4261,30 @@ impl StreamFastApp {
                                     ui.vertical(|ui| {
                                         let max_chars =
                                             (cta_rect.width() / 15.0).floor().max(16.0) as usize;
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(truncate_text(&item.name, max_chars))
-                                                    .size(26.0)
-                                                    .strong()
-                                                    .color(Color32::WHITE),
-                                            )
-                                            .truncate(),
+                                        let title_text = truncate_text(&item.name, max_chars);
+                                        let mut title_job = egui::text::LayoutJob::default();
+                                        RichText::new(&title_text)
+                                            .size(26.0)
+                                            .strong()
+                                            .color(Color32::WHITE)
+                                            .append_to(
+                                                &mut title_job,
+                                                ui.style(),
+                                                egui::FontSelection::Default,
+                                                ui.text_valign(),
+                                            );
+                                        title_job.wrap.max_width = ui.available_width();
+                                        title_job.wrap.max_rows = 1;
+                                        title_job.wrap.break_anywhere = true;
+                                        let name_galley =
+                                            ui.fonts(|f| f.layout_job(title_job));
+                                        show_title(
+                                            ui,
+                                            name_galley,
+                                            &title_look,
+                                            logo_tex.as_ref(),
+                                            &item.name,
+                                            SHEET_LOGO_MAX,
                                         );
                                         ui.add_space(8.0);
                                         if !series_mode {
@@ -7509,6 +7618,14 @@ pub(crate) fn detect_languages(text: &str) -> Vec<String> {
 fn fetch_first_image(client: &AioStreamsClient, job: &ImageJob) -> Option<ImageRgba> {
     for url in &job.urls {
         if let Ok(image) = client.fetch_image(url.as_str()) {
+            let image = if job.key.kind == ImageKind::Logo {
+                match crate::title_logo::prepare_logo(image) {
+                    Some(prepared) => prepared,
+                    None => continue,
+                }
+            } else {
+                image
+            };
             return Some(shrink_to_fit(image, job.key.kind.max_size()));
         }
     }
@@ -7877,6 +7994,7 @@ mod tests {
             row_scroll_offsets: HashMap::new(),
             items_by_id: HashMap::new(),
             images: ImageShelf::new(),
+            title_logos: TitleLogoWaits::new(),
             seasons: Vec::new(),
             seasons_cache: HashMap::new(),
             episodes_cache: HashMap::new(),
@@ -19694,4 +19812,5 @@ mod tests {
 
     mod image_timing;
     mod image_queue;
+    mod title_logo;
 }

@@ -194,7 +194,12 @@ fn measure_home_image_timing(server: &MockJellyfinServer) -> HomeImageTiming {
 
         if let Some(hero) = app.hero_item() {
             let (_, texts) = collect_output(&out);
-            if texts.iter().any(|t| t.text == hero.name) {
+            let name_painted = texts.iter().any(|t| t.text == hero.name);
+            let logo_name = format!("logo_{}", hero.id);
+            let logo_painted = in_view_texture_ids(&out, screen)
+                .into_iter()
+                .any(|id| texture_name(&ctx, id) == logo_name);
+            if name_painted || logo_painted {
                 title_times.entry(hero.name).or_insert(frame_at);
             }
         }
@@ -453,27 +458,35 @@ fn test_jellyfin_demo_shows_home_resume_sheet_seasons_and_episodes() {
     }
     assert_eq!(app.seasons.len(), 2, "la serie deve avere 2 stagioni");
     assert_eq!(app.episodes.len(), 8, "la stagione 1 deve avere 8 episodi");
-    let episode_image = app
+    let episode_name = app
         .episodes
         .iter()
         .find(|ep| ep.id == EPISODE_WITH_IMAGE)
-        .expect("EPISODE_WITH_IMAGE deve essere tra gli episodi");
-    let series_title = app
-        .items_by_id
-        .get(SERIES_WITH_LOGO)
-        .expect("serie caricata")
+        .expect("EPISODE_WITH_IMAGE deve essere tra gli episodi")
         .name
         .clone();
+    let series_logo = format!("logo_{SERIES_WITH_LOGO}");
+    let screen = Rect::from_min_size(Pos2::ZERO, size);
+    let logo_deadline = Instant::now() + HOME_DEADLINE;
+    loop {
+        let logo_painted = in_view_texture_ids(&out, screen)
+            .into_iter()
+            .any(|id| texture_name(&ctx, id) == series_logo);
+        if logo_painted {
+            break;
+        }
+        assert!(
+            Instant::now() < logo_deadline,
+            "logo della serie {series_logo:?} non dipinto"
+        );
+        out = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
+        thread::sleep(FRAME_INTERVAL);
+    }
     let (_, texts) = collect_output(&out);
     let painted: Vec<&str> = texts.iter().map(|t| t.text.as_str()).collect();
     assert!(
-        painted.iter().any(|t| *t == series_title),
-        "titolo della serie non dipinto: {series_title:?} in {painted:?}"
-    );
-    assert!(
-        painted.iter().any(|t| *t == episode_image.name),
-        "titolo dell'episodio con immagine non dipinto: {:?} in {painted:?}",
-        episode_image.name
+        painted.iter().any(|t| *t == episode_name),
+        "titolo dell'episodio con immagine non dipinto: {episode_name:?} in {painted:?}"
     );
 
     app.open_detail(MOVIE_LOGO_WIDE.to_string(), &ctx);

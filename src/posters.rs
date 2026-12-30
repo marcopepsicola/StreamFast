@@ -277,6 +277,12 @@ impl ImageShelf {
         self.known_bytes.insert(key.clone(), 0);
     }
 
+    /// True when the download of this key ended without a picture since the last `clear()`.
+    pub fn has_failed(&self, kind: ImageKind, id: &str) -> bool {
+        let key = ImageKey::new(kind, id);
+        self.known_bytes.get(&key) == Some(&0) && !self.textures.contains_key(&key)
+    }
+
     /// One download of the old connection ended: frees a slot without touching the queue.
     pub fn ended_for_old_connection(&mut self) {
         self.in_flight = self.in_flight.saturating_sub(1);
@@ -835,5 +841,20 @@ mod tests {
         assert_eq!(s.len(), 0);
         assert!(s.is_empty());
         assert_eq!(s.count(ImageKind::Poster), 0);
+    }
+
+    #[test]
+    fn has_failed_is_true_only_for_failed_downloads_since_clear() {
+        let mut s = ImageShelf::new();
+        let logo = ImageKey::new(ImageKind::Logo, "title");
+        assert!(!s.has_failed(ImageKind::Logo, "title"));
+        s.want(ImageKind::Logo, "title", &url_list("u"), Priority::Visible);
+        assert_eq!(s.end_frame(true).len(), 1);
+        s.failed(&logo);
+        assert!(s.has_failed(ImageKind::Logo, "title"));
+        assert!(!s.has_failed(ImageKind::Poster, "title"));
+        assert!(!s.has_failed(ImageKind::Logo, "other"));
+        s.clear();
+        assert!(!s.has_failed(ImageKind::Logo, "title"));
     }
 }
