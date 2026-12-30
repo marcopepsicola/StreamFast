@@ -138,7 +138,7 @@ Aiuti per i test, `src/ui.rs`: `MockPlayer`, `MockLog` `:7242-7345`; `make_test_
   note: nessun codice da scrivere; un difetto trovato qui diventa un task nuovo per DeepSeek, non una correzione al volo. Nessuna ricerca copre questo task: la ricetta è nei riassunti citati.
   Build: copiare la `libmpv-2-1.2.0.dll` della cartella dati locale in `assets/libmpv-2.dll`, poi `cargo build --release --target-dir target/trial` con `tools/run.sh`. L'exe dice ancora 1.2.0: solo il percorso lo distingue. Se la StreamFast in uso blocca il file, usare un'altra cartella sotto `target/`, mai chiudere l'app dello sviluppatore.
   `--mock-demo` usa un server Stremio finto, quindi non salva alcun punto: il recupero lo provano i test e poi lo sviluppatore. Nessun agente usa le cartelle vere dell'app né apre `config.json`.
-- T7 | next | title: Pulizia della fase: spostare ciò che serve ancora fuori da .run/2.2/ | coder: none | deps: T6 | done-when: ciò che serve ancora al progetto da .run/2.2/ è al suo posto nel repo e `assets/libmpv-2.dll` è stata tolta
+- T7 | done | title: Pulizia della fase: spostare ciò che serve ancora fuori da .run/2.2/ | coder: none | deps: T6 | done-when: ciò che serve ancora al progetto da .run/2.2/ è al suo posto nel repo e `assets/libmpv-2.dll` è stata tolta
   note: nessuna ricerca copre questo task. Non cancellare `target/trial/`: contiene l'exe da provare alla chiusura.
 
 ## Risks
@@ -159,3 +159,4 @@ Aiuti per i test, `src/ui.rs`: `MockPlayer`, `MockLog` `:7242-7345`; `make_test_
 - 2026-12-30 router: T4 next -> done
 - 2026-12-30 router: T5 next -> done
 - 2026-12-30 router: T6 next -> done
+- 2026-12-30 router: T7 next -> done
