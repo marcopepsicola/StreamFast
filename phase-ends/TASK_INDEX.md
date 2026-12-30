@@ -51,3 +51,13 @@
 2.3 | T8 | done | Ripiego TMDB: cercare lì solo loghi e immagini che l'istanza non manda | - | phase-2.3/tasks/T8.md | phase-2.3/logs/T8.md | R2.3-004,R2.3-005
 2.3 | T9 | done | Prova completa e versione 1.3.0: rimisurare i tempi e preparare novità ed exe di prova | - | phase-2.3/tasks/T9.md | phase-2.3/logs/T9.md | R2.3-003
 2.3 | T10 | done | Pulizia della fase: spostare ciò che serve ancora fuori da .run/2.3/ | - | phase-2.3/tasks/T10.md | phase-2.3/logs/T10.md | -
+2.4 | T1 | done | Base dello stile: portare nel repo colori, misure e componenti di Antigravity, corretti e con Inter | - | phase-2.4/tasks/T1.md | phase-2.4/logs/T1.md | R2.4-001,R2.4-002
+2.4 | T2 | done | Componenti mancanti: campo, avviso, finestra, riga con frecce disegnate e segnaposto | - | phase-2.4/tasks/T2.md | phase-2.4/logs/T2.md | R2.4-001,R2.4-002
+2.4 | T3 | review | Anteprima della Home: curare la variante scelta e mostrarla allo sviluppatore prima dell'app | - | phase-2.4/tasks/T3.md | phase-2.4/logs/T3.md | R2.4-001,R2.4-002,R2.4-003
+2.4 | T4 | review | Correzioni all'anteprima: applicare le osservazioni dello sviluppatore e avere il suo sì | - | phase-2.4/tasks/T4.md | phase-2.4/logs/T4.md | R2.4-002
+2.4 | T5 | done | Barra in alto nell'app: applicare lo stile approvato a barra, ricerca, avvisi e fondo | - | phase-2.4/tasks/T5.md | phase-2.4/logs/T5.md | R2.4-002
+2.4 | T6 | done | Banner e Continua a guardare: portarli nell'app con angoli smussati e pulsanti disegnati | - | phase-2.4/tasks/T6.md | phase-2.4/logs/T6.md | R2.4-002
+2.4 | T7 | done | Righe e poster: applicare lo stile a cataloghi, griglie, Top 10, frecce e pulsanti di chiusura | - | phase-2.4/tasks/T7.md | phase-2.4/logs/T7.md | R2.4-002
+2.4 | T10 | done | Velocità: immagini e cataloghi più rapidi, Film e Serie senza blocchi | - | phase-2.4/tasks/T10.md | phase-2.4/logs/T10.md | R2.1-009,R0-005,R2.3-003,R2.3-004,R2.3-005
+2.4 | T8 | done | Prova completa della Home: confrontarla con l'anteprima, misurarla e preparare l'exe di prova | - | phase-2.4/tasks/T8.md | phase-2.4/logs/T8.md | -
+2.4 | T9 | done | Pulizia della fase: spostare ciò che serve ancora fuori da .run/2.4/ | - | phase-2.4/tasks/T9.md | phase-2.4/logs/T9.md | R2.4-001

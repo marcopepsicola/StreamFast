@@ -11,5 +11,3 @@
      or an earlier phase, or an id not in GENERATION_PLAN.md, routes now. -->
 
 - <note, correction, priority change, or question>
-- R62: collegare i badge (lingue, "?" sui dati dedotti, confronto col gist, badge_prefs.rs della copia Antigravity) -> 2.6
-- R63: regola proposta da Claude, NON confermata: "Dal regista X" / "Con X" solo per registi e attori di titoli già guardati (labels.rs della copia è già così); da far confermare nel piano -> 2.7

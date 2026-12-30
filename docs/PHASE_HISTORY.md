@@ -11,8 +11,13 @@ Built by `tools/phaseend_index.py history` from the PhaseEnds and rebuilt at eac
 - 2.1 | 2026-12-29 | Cataloghi completi: mostrare in Home, Film e Serie tutti i cataloghi attivi, senza Live TV | Fase 2.1 (Cataloghi completi) chiusa su conferma dello sviluppatore.
 - 2.2 | 2026-12-30 | Ripresa affidabile: far partire subito il video, salvare il punto e verificare gli aggiornamenti | Fase 2.2 (Ripresa affidabile) chiusa su richiesta dello sviluppatore prima della sua prova: "chiudi la 2.2 e inizia a fare altro, ti dico dopo io".
 - 2.3 | 2026-12-30 | Loghi e immagini: mostrare il logo del titolo e le immagini orizzontali giuste, presto | Fase 2.3 (Loghi e immagini) chiusa su conferma dello sviluppatore.
+- 2.4 | 2026-12-30 | Stile e Home: creare lo stile comune e i pulsanti disegnati, poi rifare la Home | Fase 2.4 (stile e Home) chiusa su conferma dello sviluppatore.
 
 ## This generation's recaps (2, newest first)
+
+### 2.4: Stile e Home: creare lo stile comune e i pulsanti disegnati, poi rifare la Home (2026-12-30)
+
+Fase 2.4 (stile e Home) chiusa su conferma dello sviluppatore. La Home e la barra in alto dell'app sono quelle dell'anteprima approvata (accento rosso), con componenti e colori in theme.rs e widgets; icone disegnate al posto dei caratteri. Film e Serie chiedono i titoli successivi fino alla fine e i cataloghi falliti vengono riprovati; righe e locandine si chiedono prima. A scorrimento molto veloce restano molti vuoti. cargo test: 605 passati, solo con server finti. Exe di prova in target/trial-2.4/ (mostra 1.3.0, non si pubblica). APERTO: lo sviluppatore non ha riferito l'esito dei sei punti di prova di T8; non sono provati l'istanza vera, le locandine più leggere (solo indirizzi tipo TMDB), i titoli successivi sul server vero né uno schermo oltre il 100%. Gli interni di ricerca, impostazioni, scheda e finestre passano allo stile nuovo nella 2.5.
 
 ### 2.3: Loghi e immagini: mostrare il logo del titolo e le immagini orizzontali giuste, presto (2026-12-30)
 
