@@ -191,11 +191,7 @@ pub fn show_title(
                 Pos2::new(rect.left(), rect.bottom() - size.y),
                 Pos2::new(rect.left() + size.x, rect.bottom()),
             );
-            // The logo grows above the title line (out of the sheet's cta_rect), so allow that paint.
-            let painter = ui
-                .painter()
-                .with_clip_rect(ui.clip_rect().union(img_rect));
-            painter.image(
+            ui.painter().image(
                 tex.id(),
                 img_rect,
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
@@ -214,6 +210,7 @@ pub fn show_title(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eframe::egui;
 
     fn solid(w: u32, h: u32, rgba: [u8; 4]) -> ImageRgba {
         let mut pixels = Vec::with_capacity((w * h * 4) as usize);
@@ -418,5 +415,39 @@ mod tests {
             waits.look("a", true, false, false, t0 + NAME_AFTER),
             TitleLook::Waiting(NAME_AFTER)
         );
+    }
+
+    #[test]
+    fn scrolled_logo_stays_clipped_to_its_area() {
+        let ctx = egui::Context::default();
+        let clip = Rect::from_min_max(Pos2::new(0.0, 100.0), Pos2::new(400.0, 300.0));
+        let mut logo_clip = None;
+        let mut texture = None;
+        let out = ctx.run(egui::RawInput::default(), |ctx| {
+            let tex = ctx.load_texture(
+                "logo_x",
+                egui::ColorImage::new([200, 60], Color32::WHITE),
+                egui::TextureOptions::LINEAR,
+            );
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.set_clip_rect(clip);
+                ui.add_space(80.0);
+                let name = ui.fonts(|f| {
+                    f.layout_no_wrap("Nome".into(), egui::FontId::proportional(26.0), Color32::WHITE)
+                });
+                show_title(ui, name, &TitleLook::Logo, Some(&tex), "Nome", SHEET_LOGO_MAX);
+            });
+            texture = Some(tex);
+        });
+        let id = texture.expect("texture").id();
+        for shape in &out.shapes {
+            if let egui::Shape::Mesh(mesh) = &shape.shape {
+                if mesh.texture_id == id {
+                    assert!(mesh.calc_bounds().top() < clip.top(), "the case must overflow the clip");
+                    logo_clip = Some(shape.clip_rect);
+                }
+            }
+        }
+        assert_eq!(logo_clip, Some(clip));
     }
 }
