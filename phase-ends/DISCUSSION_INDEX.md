@@ -20,3 +20,4 @@
 2.1 | I17 | Rimasto da Gen 1: prova 7 (rete staccata: errori in rosso, avviso sui preferiti) mai fatta -> Gen 2 | 2026-12-29 | deferred:gen2 | phase-ends/current/phase-2.1/discussions/inbox-20261229-183632.md
 2.1 | I18 | Rimasto da Gen 1: audio in ritardo al primo avvio di un episodio, causa non indagata; solo se lo sviluppatore lo rivede  | 2026-12-29 | deferred:gen3 | phase-ends/current/phase-2.1/discussions/inbox-20261229-183632.md
 2.1 | I19 | Rimasto da Gen 1: un crash o la chiusura forzata perdono ancora il punto di visione -> Gen 2 | 2026-12-29 | deferred:gen2 | phase-ends/current/phase-2.1/discussions/inbox-20261229-183632.md
+2.2 | P2.1-1 | keep `target/trial/` until the developer has done T8's four checks | 2026-12-29 | planned:2.2/T6 | phase-ends/PhaseEnd_Phase2.1.md

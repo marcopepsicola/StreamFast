@@ -11,3 +11,6 @@
      or an earlier phase, or an id not in GENERATION_PLAN.md, routes now. -->
 
 - <note, correction, priority change, or question>
+- Badge fatti da Antigravity (lo sviluppatore: "ora vanno bene"): src/badges.rs, BADGE_NOTE.md e una riga in src/lib.rs, commit cecb926..0ee9cc1 nella copia C:\Users\97pap\Desktop\StreamFast-antigravity (più eventuali successivi). Portarli nel repo, rivederli e collegarli -> 2.6
+- Bozze Home di Antigravity in StreamFast-antigravity\design: non entusiasmano lo sviluppatore, la migliore era variant-1; la 1b (variant-1b-midnight-cinema.png) "non è male": ma poi "sembra AI slop": nuova direzione "Riprendi in primo piano", design/variant-4-resume-first*.png e successive, base consigliata -> 2.4
+- SCELTA dello sviluppatore per la Home (2026-12-30, sostituisce le note precedenti sulle bozze): design\variant-1-refined*.png nella copia Antigravity, "va bene, semplice", ma gli sembra ancora AI slop: in 2.4 curare per bene il disegno (colori, meno elementi generici) e mostrargli il risultato -> 2.4
