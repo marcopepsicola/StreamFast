@@ -54,6 +54,11 @@ use crate::watch_positions::{
     is_finished, UseGuard, WatchStep, WatchStore, WatchTracker, SAVE_INTERVAL,
 };
 
+#[cfg(feature = "screens")]
+mod screens;
+#[cfg(feature = "screens")]
+pub use screens::run as run_screens;
+
 const BG_HERO: Color32 = Color32::from_rgb(16, 18, 25);
 const BG_SURFACE: Color32 = Color32::from_rgb(16, 19, 26);
 const BG_CARD: Color32 = Color32::from_rgb(28, 33, 44);

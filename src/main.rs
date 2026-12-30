@@ -9,6 +9,35 @@ use streamfast::ui::StreamFastApp;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(feature = "screens")]
+    {
+        if args.iter().any(|a| a == "--screens") {
+            let mut dir: Option<String> = None;
+            let mut only: Vec<String> = Vec::new();
+            let mut i = 0;
+            while i < args.len() {
+                if args[i] == "--screens" && i + 1 < args.len() {
+                    dir = Some(args[i + 1].clone());
+                    i += 2;
+                } else if args[i] == "--only" && i + 1 < args.len() {
+                    only = args[i + 1]
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            let Some(dir) = dir else {
+                eprintln!("--screens needs a directory");
+                std::process::exit(1);
+            };
+            let code = streamfast::ui::run_screens(dir, only);
+            std::process::exit(code);
+        }
+    }
     streamfast::updater::cleanup_old_files();
     let smoke_test = args.iter().any(|a| a == "--smoke-test");
     let mock_demo = args.iter().any(|a| a == "--mock-demo");
