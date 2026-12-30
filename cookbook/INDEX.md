@@ -34,3 +34,4 @@ C0031 | Search a second source only for pictures the server cannot give, once pe
 C0032 | Build a trial exe with libmpv inside and check commits for secrets before a release | release,build,libmpv,secrets,smoke-test,timing | 2026-12-30 | 2.3/T9 | -
 C0033 | Rounded pictures in egui: bar in the corner, soft gradient, real font weights | ui,egui,fonts,gradient,progress,test | 2026-12-30 | 2.4/T1 | -
 C0034 | Hand-painted egui components: text that wraps by a hair, late hint, contents past the frame | ui,egui,layout,text,scroll,test | 2026-12-30 | 2.4/T2 | -
+C0035 | Look of egui pages by screenshot: hairline beside a fade, panel line, mouse states | ui,egui,screenshot,gradient,preview | 2026-12-30 | 2.4/T3 | -
