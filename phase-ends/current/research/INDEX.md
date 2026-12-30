@@ -1,2 +1,6 @@
 # Research reports -- this phase
 # id | task | title | tags | agent | date | lines
+R2.5-001 | plan | Title sheet, versions window, open catalog and list pages: map for the 2.5 restyle | ui, detail, versions, catalog, badges, scroll, restyle, phase-2.5 | retriever-code (partial hand-back) completed by pa-planner, who read the ranges below | 2026-12-30 | 29 lines
+R2.5-002 | plan | Whole-app style check, and what Antigravity's pages preview is worth in 2.5 | ui, style-check, test, antigravity, settings, restyle, phase-2.5 | retriever-code (hand-back) with the planner's corrections | 2026-12-30 | 27 lines
+R2.5-003 | phase 2.5 plan, player controls change look only. Map for Interfaces section and task split. Read-only. | Player controls restyle map (look-only, phase 2.5) | ui, player, restyle, phase-2.5, icons, widgets, libmpv, L1 | retriever-code | 2026-12-30 | 198 lines
+R2.5-004 | phase 2.5 plan (style everywhere; settings as a full-window page, same sidebar, no new option). Read-only map of src/ui.rs and tests. | Settings, profiles, login, notices: map for the phase 2.5 restyle | ui, settings, profiles, login, notice, context-menu, restyle, phase-2.5 | retriever-code | 2026-12-30 | 256 lines
