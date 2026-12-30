@@ -55,24 +55,7 @@
   "bench": {
     "window_max_pct": 80
   },
-  "external": {
-    "remind": false,
-    "coder": "opencode-go/deepseek",
-    "lanes": {
-      "opencode-go": 1
-    },
-    "escalate": [
-      "opencode-go/deepseek",
-      "opencode-go/deepseek"
-    ],
-    "notes": [
-      "Tests never call load_config, save_config or clear_config (src/config.rs): they read, overwrite or delete the developer's real config.json. Use load_config_at/save_config_at on a temp folder, or make_test_app in src/ui.rs (from the 1.3 briefs, 2026-12-29)",
-      "Do not list or read the system temp folder: it is outside the project and refused. Tests that need files make and remove their own temp folder (T4.c3, 2026-12-29)"
-    ],
-    "dirs": [
-      "C:/Users/97pap/.cargo/registry/src"
-    ]
-  },
+  "external": {"remind": false, "coder": "opencode-go/deepseek", "lanes": {"opencode-go": 1}, "escalate": ["opencode-go/deepseek", "opencode-go/deepseek"], "notes": ["Tests never call load_config, save_config or clear_config (src/config.rs): they read, overwrite or delete the developer's real config.json. Use load_config_at/save_config_at on a temp folder, or make_test_app in src/ui.rs (from the 1.3 briefs, 2026-12-29)", "Do not list or read the system temp folder: it is outside the project and refused. Tests that need files make and remove their own temp folder (T4.c3, 2026-12-29)", "Never write to /tmp, redirects included; send output to .run/<phase>/ (T7.c2 redirected a loop to /tmp: refused, then redone without it; 2026-12-30)"], "dirs": ["C:/Users/97pap/.cargo/registry/src"]},
   "usage_buffer": {
     "5h": 2,
     "7d": 2
