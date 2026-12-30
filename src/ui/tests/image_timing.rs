@@ -43,6 +43,7 @@ enum TextureKind {
     Logo,
     Avatar,
     Episode,
+    Landscape,
     Other,
 }
 
@@ -57,6 +58,8 @@ fn texture_kind(name: &str) -> TextureKind {
         TextureKind::Avatar
     } else if name.starts_with("ep_") {
         TextureKind::Episode
+    } else if name.starts_with("land_") {
+        TextureKind::Landscape
     } else {
         TextureKind::Other
     }
@@ -149,9 +152,25 @@ fn in_view_texture_ids(out: &egui::FullOutput, screen: Rect) -> Vec<egui::Textur
 }
 
 fn measure_home_image_timing(server: &MockJellyfinServer) -> HomeImageTiming {
+    measure_home_image_timing_with_cache(server, None)
+}
+
+fn measure_home_image_timing_with_cache(
+    server: &MockJellyfinServer,
+    image_cache: Option<Arc<ImageCache>>,
+) -> HomeImageTiming {
     let ctx = egui::Context::default();
     let mut app = jellyfin_test_app(server);
+    app.image_cache = image_cache;
     app.connect(&ctx);
+    measure_home_image_timing_app(&ctx, &mut app, server)
+}
+
+fn measure_home_image_timing_app(
+    ctx: &egui::Context,
+    app: &mut StreamFastApp,
+    server: &MockJellyfinServer,
+) -> HomeImageTiming {
     let size = window_size();
     let screen = Rect::from_min_size(Pos2::ZERO, size);
     let started = Instant::now();
@@ -380,6 +399,130 @@ fn format_by_type(map: &BTreeMap<String, usize>) -> String {
     }
 }
 
+fn print_header() {
+    println!(
+        "ritardo per salto {} ms, finestra {:.0}x{:.0}, build {}",
+        DEMO_IMAGE_DELAY.as_millis(),
+        WINDOW_W,
+        WINDOW_H,
+        if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        }
+    );
+}
+
+fn print_timing(prefix: &str, timing: &HomeImageTiming) {
+    println!(
+        "{prefix}: titoli visibili {:.1} ms, sfondo del banner {:.1} ms, logo del banner {}, tutte le immagini in vista {:.1} ms ({} immagini), richieste di immagini {} ({}), richieste file {}, massimo contemporaneo {}",
+        timing.titles_ms,
+        timing.backdrop_ms,
+        format_logo(timing.logo_ms),
+        timing.all_in_view_ms,
+        timing.in_view_count,
+        timing.image_requests,
+        format_by_type(&timing.image_requests_by_type),
+        timing.file_requests,
+        timing.max_open_image_requests,
+    );
+    println!("  in vista: {}", timing.in_view_names.join(", "));
+}
+
+struct TimingMedians {
+    titles_ms: f64,
+    backdrop_ms: f64,
+    logo_ms: Option<f64>,
+    all_in_view_ms: f64,
+    in_view_count: usize,
+    image_requests: usize,
+    image_requests_by_type: BTreeMap<String, usize>,
+    file_requests: usize,
+    max_open_image_requests: usize,
+}
+
+fn timing_medians(runs: &[HomeImageTiming]) -> TimingMedians {
+    let mut kinds = BTreeSet::new();
+    for r in runs {
+        kinds.extend(r.image_requests_by_type.keys().cloned());
+    }
+    let mut by_type = BTreeMap::new();
+    for kind in kinds {
+        let values: Vec<usize> = runs
+            .iter()
+            .map(|r| r.image_requests_by_type.get(&kind).copied().unwrap_or(0))
+            .collect();
+        by_type.insert(kind, median_usize(values));
+    }
+    TimingMedians {
+        titles_ms: median_f64(runs.iter().map(|r| r.titles_ms).collect()),
+        backdrop_ms: median_f64(runs.iter().map(|r| r.backdrop_ms).collect()),
+        logo_ms: median_option_f64(runs.iter().map(|r| r.logo_ms).collect()),
+        all_in_view_ms: median_f64(runs.iter().map(|r| r.all_in_view_ms).collect()),
+        in_view_count: median_usize(runs.iter().map(|r| r.in_view_count).collect()),
+        image_requests: median_usize(runs.iter().map(|r| r.image_requests).collect()),
+        image_requests_by_type: by_type,
+        file_requests: median_usize(runs.iter().map(|r| r.file_requests).collect()),
+        max_open_image_requests: median_usize(
+            runs.iter()
+                .map(|r| r.max_open_image_requests)
+                .collect(),
+        ),
+    }
+}
+
+fn print_medians(prefix: &str, m: &TimingMedians) {
+    println!(
+        "{prefix}: titoli visibili {:.1} ms, sfondo del banner {:.1} ms, logo del banner {}, tutte le immagini in vista {:.1} ms ({} immagini), richieste di immagini {} ({}), richieste file {}, massimo contemporaneo {}",
+        m.titles_ms,
+        m.backdrop_ms,
+        format_logo(m.logo_ms),
+        m.all_in_view_ms,
+        m.in_view_count,
+        m.image_requests,
+        format_by_type(&m.image_requests_by_type),
+        m.file_requests,
+        m.max_open_image_requests,
+    );
+}
+
+fn wait_image_cache_files(dir: &std::path::Path) {
+    let images = dir.join("images");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut last_count = 0usize;
+    let mut stable_since = Instant::now();
+    loop {
+        let mut img_count = 0usize;
+        let mut tmp_count = 0usize;
+        if let Ok(entries) = std::fs::read_dir(&images) {
+            for entry in entries.flatten() {
+                match entry.path().extension().and_then(|e| e.to_str()) {
+                    Some("img") => img_count += 1,
+                    Some("tmp") => tmp_count += 1,
+                    _ => {}
+                }
+            }
+        }
+        if img_count > 0 && img_count != last_count {
+            last_count = img_count;
+            stable_since = Instant::now();
+        }
+        if img_count > 0 && tmp_count == 0 && stable_since.elapsed() >= Duration::from_millis(500)
+        {
+            return;
+        }
+        if Instant::now() >= deadline {
+            panic!(
+                "cache immagini non popolata entro 10 s: {} file .img, {} .tmp in {}",
+                img_count,
+                tmp_count,
+                images.display()
+            );
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn test_jellyfin_demo_shows_home_resume_sheet_seasons_and_episodes() {
     let server = MockJellyfinServer::start().expect("start mock jellyfin");
@@ -542,25 +685,18 @@ fn test_item_image_parts_counts_backdrops_with_an_index() {
 #[test]
 #[ignore = "timing: run by hand, see HOW_WE_WORK.md"]
 fn image_timing_home() {
-    println!(
-        "ritardo per salto {} ms, finestra {:.0}x{:.0}, build {}",
-        DEMO_IMAGE_DELAY.as_millis(),
-        WINDOW_W,
-        WINDOW_H,
-        if cfg!(debug_assertions) {
-            "debug"
-        } else {
-            "release"
-        }
-    );
+    print_header();
     let mut runs = Vec::new();
     for run in 1..=5 {
         let server = MockJellyfinServer::start().expect("start mock jellyfin");
         server.set_image_delay(DEMO_IMAGE_DELAY);
         let timing = measure_home_image_timing(&server);
         assert!(
-            timing.in_view_kinds.contains(&TextureKind::Poster),
-            "esecuzione {run}: nessun poster in vista ({:?})",
+            timing
+                .in_view_kinds
+                .iter()
+                .any(|k| matches!(k, TextureKind::Poster | TextureKind::Landscape)),
+            "esecuzione {run}: nessun poster o immagine landscape in vista ({:?})",
             timing.in_view_names
         );
         let backdrop = format!("bd_{}", timing.hero_id);
@@ -569,57 +705,62 @@ fn image_timing_home() {
             "esecuzione {run}: sfondo del banner {backdrop:?} non in vista ({:?})",
             timing.in_view_names
         );
-        println!(
-            "esecuzione {run}: titoli visibili {:.1} ms, sfondo del banner {:.1} ms, logo del banner {}, tutte le immagini in vista {:.1} ms ({} immagini), richieste di immagini {} ({}), richieste file {}, massimo contemporaneo {}",
-            timing.titles_ms,
-            timing.backdrop_ms,
-            format_logo(timing.logo_ms),
-            timing.all_in_view_ms,
-            timing.in_view_count,
-            timing.image_requests,
-            format_by_type(&timing.image_requests_by_type),
-            timing.file_requests,
-            timing.max_open_image_requests,
-        );
-        println!("  in vista: {}", timing.in_view_names.join(", "));
+        print_timing(&format!("esecuzione {run}"), &timing);
         runs.push(timing);
     }
 
     assert_eq!(runs.len(), 5);
-    let med_titles = median_f64(runs.iter().map(|r| r.titles_ms).collect());
-    let med_backdrop = median_f64(runs.iter().map(|r| r.backdrop_ms).collect());
-    let med_logo = median_option_f64(runs.iter().map(|r| r.logo_ms).collect());
-    let med_all = median_f64(runs.iter().map(|r| r.all_in_view_ms).collect());
-    let med_count = median_usize(runs.iter().map(|r| r.in_view_count).collect());
-    let med_images = median_usize(runs.iter().map(|r| r.image_requests).collect());
-    let med_files = median_usize(runs.iter().map(|r| r.file_requests).collect());
-    let med_open = median_usize(
-        runs.iter()
-            .map(|r| r.max_open_image_requests)
-            .collect(),
-    );
-    let mut kinds = BTreeSet::new();
-    for r in &runs {
-        kinds.extend(r.image_requests_by_type.keys().cloned());
-    }
-    let mut med_by_type = BTreeMap::new();
-    for kind in kinds {
-        let values: Vec<usize> = runs
-            .iter()
-            .map(|r| r.image_requests_by_type.get(&kind).copied().unwrap_or(0))
+    print_medians("mediane", &timing_medians(&runs));
+}
+
+#[test]
+#[ignore = "timing: run by hand, see HOW_WE_WORK.md"]
+fn image_timing_reopen() {
+    print_header();
+    let mut first_runs = Vec::new();
+    let mut reopen_runs = Vec::new();
+    for run in 1..=5 {
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        server.set_image_delay(DEMO_IMAGE_DELAY);
+        server.set_rotate_tokens(true);
+        let dir = image_cache_test_dir("riapertura");
+        let cache = Arc::new(ImageCache::new(dir.clone()));
+        let first = measure_home_image_timing_with_cache(&server, Some(cache));
+        assert!(
+            first.image_requests > 0,
+            "esecuzione {run}: la prima apertura non ha fatto richieste di immagini"
+        );
+        wait_image_cache_files(&dir);
+        server.clear_requests();
+        let cache = Arc::new(ImageCache::new(dir.clone()));
+        let reopen = measure_home_image_timing_with_cache(&server, Some(cache));
+        let asked_again: Vec<String> = server
+            .requests()
+            .into_iter()
+            .filter(|r| r.host == MockHost::Images)
+            .map(|r| {
+                format!(
+                    "{} {} token={:?}",
+                    r.method,
+                    r.target,
+                    r.header("X-Emby-Token")
+                )
+            })
             .collect();
-        med_by_type.insert(kind, median_usize(values));
+        assert!(
+            reopen.file_requests == 0,
+            "esecuzione {run}: riapertura con {} richieste file alle immagini: {:?}",
+            reopen.file_requests,
+            asked_again
+        );
+        print_timing(&format!("esecuzione {run}, prima apertura"), &first);
+        print_timing(&format!("esecuzione {run}, riapertura"), &reopen);
+        first_runs.push(first);
+        reopen_runs.push(reopen);
+        let _ = std::fs::remove_dir_all(&dir);
     }
-    println!(
-        "mediane: titoli visibili {:.1} ms, sfondo del banner {:.1} ms, logo del banner {}, tutte le immagini in vista {:.1} ms ({} immagini), richieste di immagini {} ({}), richieste file {}, massimo contemporaneo {}",
-        med_titles,
-        med_backdrop,
-        format_logo(med_logo),
-        med_all,
-        med_count,
-        med_images,
-        format_by_type(&med_by_type),
-        med_files,
-        med_open,
-    );
+    assert_eq!(first_runs.len(), 5);
+    assert_eq!(reopen_runs.len(), 5);
+    print_medians("mediane prima apertura", &timing_medians(&first_runs));
+    print_medians("mediane riapertura", &timing_medians(&reopen_runs));
 }
