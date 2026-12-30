@@ -1,5 +1,5 @@
 # Journal records -- rebuilt by tools/records.py index; one line per outcome
-# filed through: 2026-12-30T21:38:35.745Z
+# filed through: 2026-12-30T23:13:59.654Z
 # id | date | kind | status | topic | first sentence | entry
 R1 | 2026-12-29 | decision | in force | Coder esterno: OpenCode Go | Plan tasks' code is always written by opencode-go/deepseek, one lane, never the Claude coder; on fa… | .claude-state/journal/2026-12-29.md#135636-054r-claude-record
 R2 | 2026-12-29 | finding | in force | Coder esterno: OpenCode Go | OpenCode Go rejects PA3's setup test as shipped (Cloudflare 403 `error code: 1010` on urllib's defa… | .claude-state/journal/2026-12-29.md#135636-054r-claude-record
@@ -87,3 +87,5 @@ R83 | 2026-12-30 | open | in force | Fase 2.4 chiusa | Non ha riferito l'esito d
 R84 | 2026-12-30 | decision | in force | Coder esterno: OpenCode Go | Dopo la revisione della 2.4: la nota sulle librerie Rust dice di usare solo Read, Grep e Glob, ed è… | .claude-state/journal/2026-12-30/213203-160r-claude-record.md
 R85 | 2026-12-30 | decision | in force | Fase 2.5: stile ovunque | Piano della 2.5 approvato: stile della Home su ogni schermata, impostazioni a tutta finestra, rosso… | .claude-state/journal/2026-12-30/213203-160r-claude-record.md
 R86 | 2026-12-30 | decision | in force | Fase 2.5: stile ovunque | I test del player devono girare muti, senza cambiare volume o comportamento dell'app: lavoro aggiun… | .claude-state/journal/2026-12-30/213203-160r-claude-record.md
+R87 | 2026-12-30 | decision | in force | BambuUI come libreria di interfaccia | Consigliato di non adottarlo e restare su egui; se gli interessa l'aspetto o le animazioni, si rifa… | .claude-state/journal/2026-12-30/235731-186r-claude-record.md
+R88 | 2026-12-30 | open | in force | BambuUI come libreria di interfaccia | Non ha detto cosa lo ha colpito di BamboUI (animazioni, effetti, aspetto) né se ha accettato il con… | .claude-state/journal/2026-12-30/235731-186r-claude-record.md
