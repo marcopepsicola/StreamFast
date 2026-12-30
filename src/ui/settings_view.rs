@@ -136,11 +136,11 @@ impl StreamFastApp {
 
                 let header_rect = Rect::from_min_max(
                     Pos2::new(screen.left(), screen.top()),
-                    Pos2::new(screen.right(), screen.top() + theme::TOP_BAR_HEIGHT),
+                    Pos2::new(screen.right(), screen.top() + theme::SETTINGS_HEADER_H),
                 );
                 let title_rect = Rect::from_min_max(
                     Pos2::new(screen.left() + pad, screen.top()),
-                    Pos2::new(screen.right(), screen.top() + theme::TOP_BAR_HEIGHT),
+                    Pos2::new(screen.right(), screen.top() + theme::SETTINGS_HEADER_H),
                 );
                 let mut title_ui = ui.new_child(
                     egui::UiBuilder::new()
@@ -161,7 +161,7 @@ impl StreamFastApp {
                 let close_rect = Rect::from_min_size(
                     Pos2::new(
                         close_left,
-                        screen.top() + (theme::TOP_BAR_HEIGHT - theme::MIN_HIT) * 0.5,
+                        screen.top() + (theme::SETTINGS_HEADER_H - theme::MIN_HIT) * 0.5,
                     ),
                     Vec2::splat(theme::MIN_HIT),
                 );
@@ -178,7 +178,7 @@ impl StreamFastApp {
                     close = true;
                 }
 
-                let body_top = screen.top() + theme::TOP_BAR_HEIGHT + theme::WINDOW_TITLE_GAP;
+                let body_top = screen.top() + theme::SETTINGS_HEADER_H + theme::WINDOW_TITLE_GAP;
 
                 let sidebar_rect = Rect::from_min_max(
                     Pos2::new(screen.left() + pad, body_top),
@@ -362,6 +362,7 @@ impl StreamFastApp {
                 );
 
                 if backend_name != "libmpv" {
+                    ui.add_space(theme::SETTINGS_BLOCK_GAP);
                     if self.libmpv_installing {
                         loading_line(ui, "");
                     } else if secondary_button(ui, "Installa libmpv (codec universali)", None)
@@ -485,6 +486,7 @@ impl StreamFastApp {
                         &format!("Profilo attivo: {name}"),
                         theme::TEXT_BODY,
                     );
+                    ui.add_space(theme::SETTINGS_BLOCK_GAP);
                 }
                 ui.horizontal(|ui| {
                     if secondary_button(ui, "Cambia profilo", None).clicked() {
@@ -538,6 +540,7 @@ impl StreamFastApp {
                 body_text(ui, &format!("Backend: {backend_name}"), theme::TEXT_BODY);
                 body_text(ui, &format!("Server: {}", self.base_url), theme::TEXT_BODY);
 
+                ui.add_space(theme::SETTINGS_BLOCK_GAP);
                 if secondary_button(ui, "Cerca aggiornamenti", None).clicked() {
                     self.last_update_check = Instant::now();
                     self.check_update_async(ctx);
@@ -554,10 +557,12 @@ impl StreamFastApp {
                     }
                 }
 
+                ui.add_space(theme::SETTINGS_BLOCK_GAP);
                 body_text(ui, state_text(&self.tmdb_key), theme::TEXT_PRIMARY);
                 body_text(ui, KEY_PURPOSE, theme::TEXT_BODY);
                 body_text(ui, KEY_WHERE, theme::TEXT_BODY);
                 body_text(ui, KEY_MEMORY, theme::TEXT_BODY);
+                ui.add_space(theme::SETTINGS_BLOCK_GAP);
                 if let Some(tex) = self.tmdb_logo_texture(ctx) {
                     let ts = tex.size_vec2();
                     let draw_w = theme::SETTINGS_LOGO_W;
@@ -576,6 +581,7 @@ impl StreamFastApp {
                         Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                         theme::IMAGE_TINT,
                     );
+                    ui.add_space(theme::SETTINGS_BLOCK_GAP);
                 }
                 body_text(ui, ATTRIBUTION, theme::TEXT_BODY);
                 body_text(ui, ATTRIBUTION_IT, theme::TEXT_MUTED);

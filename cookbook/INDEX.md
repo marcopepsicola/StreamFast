@@ -46,3 +46,4 @@ C0043 | Album of every app screen: before and after pictures, new scenes, repeat
 C0044 | Play files with sound in the player tests without being heard | test,libmpv,audio | 2026-12-30 | 2.5/T13 | -
 C0045 | Restyle egui check box, slider and drop-down: list height, side, keyboard, disabled | ui,egui,widgets,combobox,slider,test | 2026-12-30 | 2.5/T2 | -
 C0046 | Clickable rows with buttons inside, right-click menu width, tags that wrap whole | ui,egui,widgets,menu,layout,click | 2026-12-30 | 2.5/T2 | -
+C0047 | Full-window page over the current one: columns, Esc with drop-downs, test of a cut list | ui,egui,layout,scroll,combobox,test | 2026-12-30 | 2.5/T3 | -

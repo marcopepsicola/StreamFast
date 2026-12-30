@@ -1010,7 +1010,7 @@ fn test_closing_settings_keeps_catalog_home_and_scroll() {
     let _ = run_settled_frame(&ctx, size, |ctx| app.draw_frame(ctx));
     let close_center = Pos2::new(
         size.x - theme::page_padding(size.x) - theme::ICON_PLAIN * 0.5,
-        theme::TOP_BAR_HEIGHT * 0.5,
+        theme::SETTINGS_HEADER_H * 0.5,
     );
     click_pos(&ctx, size, close_center, |ctx| app.draw_frame(ctx));
     let _ = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));

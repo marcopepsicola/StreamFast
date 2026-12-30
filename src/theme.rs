@@ -94,6 +94,10 @@ pub const FIELD_ICON: f32 = 16.0;
 pub const FIELD_ICON_GAP: f32 = 8.0;
 /// Gap under a form field's label.
 pub const FIELD_LABEL_GAP: f32 = 6.0;
+/// Height of the settings page header.
+pub const SETTINGS_HEADER_H: f32 = 76.0;
+/// Extra space between groups of lines in a settings section.
+pub const SETTINGS_BLOCK_GAP: f32 = 8.0;
 /// Width of the settings sidebar on wide windows.
 pub const SETTINGS_SIDEBAR_W: f32 = 220.0;
 /// Width of the settings sidebar on compact windows.
