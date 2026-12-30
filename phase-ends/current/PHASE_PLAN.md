@@ -155,7 +155,7 @@ Da R2.4-001 e R2.4-002, ricontrollato nel codice il 2026-12-30. Righe di `src/ui
   note: confronto e misure li fa l'esperto; il codice delle correzioni e della misura lo scrive DeepSeek.
   Schermate dell'app con C0024, dalla demo `--mock-demo-jellyfin` e con `LOCALAPPDATA` e `APPDATA` su una cartella di prova. Exe con C0032: `assets/libmpv-2.dll` c'è solo durante la compilazione, in una cartella di uscita separata.
   Il numero di versione resta 1.3.0 e `RELEASE_NOTES.md` non cambia: questo exe non si pubblica. Dirlo allo sviluppatore, perché mostra lo stesso numero di quello in `target/trial-2.3/`.
-- T9 | title: Pulizia della fase: spostare ciò che serve ancora fuori da .run/2.4/ | coder: none | deps: T8 | done-when: ciò che serve ancora da `.run/2.4/` è al suo posto nel repo; nessun file seguito da git contiene o nomina le locandine di `design/img`; `assets/libmpv-2.dll` non c'è; `target/trial/`, `target/trial-2.3/` e `target/trial-2.4/` sono intatte
+- T9 | next | title: Pulizia della fase: spostare ciò che serve ancora fuori da .run/2.4/ | coder: none | deps: T8 | done-when: ciò che serve ancora da `.run/2.4/` è al suo posto nel repo; nessun file seguito da git contiene o nomina le locandine di `design/img`; `assets/libmpv-2.dll` non c'è; `target/trial/`, `target/trial-2.3/` e `target/trial-2.4/` sono intatte
   note: l'anteprima `examples/home_preview.rs` resta: la 2.5 la usa per le altre schermate. Le schermate approvate contengono locandine vere: non entrano nel repo; ciò che conta (valori e parole dello sviluppatore) è in `theme.rs` e nel riepilogo di T4.
 
 ## Risks
