@@ -1,5 +1,5 @@
 # Journal records -- rebuilt by tools/records.py index; one line per outcome
-# filed through: 2026-12-30T16:23:45.939Z
+# filed through: 2026-12-30T16:58:12.890Z
 # id | date | kind | status | topic | first sentence | entry
 R1 | 2026-12-29 | decision | in force | Coder esterno: OpenCode Go | Plan tasks' code is always written by opencode-go/deepseek, one lane, never the Claude coder; on fa… | .claude-state/journal/2026-12-29.md#135636-054r-claude-record
 R2 | 2026-12-29 | finding | in force | Coder esterno: OpenCode Go | OpenCode Go rejects PA3's setup test as shipped (Cloudflare 403 `error code: 1010` on urllib's defa… | .claude-state/journal/2026-12-29.md#135636-054r-claude-record
