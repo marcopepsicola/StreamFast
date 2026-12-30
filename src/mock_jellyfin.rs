@@ -2439,10 +2439,108 @@ mod tests {
         assert!(records[0]
             .target
             .starts_with(&format!("/jellyfin/Items/{MOVIE_LOGO_WIDE}/Images/Primary")));
+        assert!(!records[0].target.contains("api_key"));
         assert!(records[1].target.starts_with("/t/p/"));
         assert!(records[0].header("Authorization").is_some());
         assert!(!records[1].headers.is_empty());
         assert!(records[0].answered_at.is_some() && records[1].answered_at.is_some());
+    }
+
+    #[test]
+    fn client_token_reaches_only_the_instance_origin() {
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        let client = AioStreamsClient::new(server.default_config());
+        let manifest = client.fetch_manifest().expect("manifest");
+        let catalog = client
+            .fetch_catalog(&manifest.catalogs[0].media_type, &manifest.catalogs[0].id)
+            .expect("catalog");
+        let poster = catalog
+            .iter()
+            .find_map(|item| item.poster.clone())
+            .expect("catalog poster");
+        server.clear_requests();
+        client.fetch_image(&poster).expect("poster image");
+
+        let records = server.requests();
+        assert_eq!(records.len(), 2, "image fetch must be instance then images");
+        assert_eq!(records[0].host, MockHost::Instance);
+        assert_eq!(records[1].host, MockHost::Images);
+        let token = records[0]
+            .header("X-Emby-Token")
+            .expect("instance hop carries the token");
+        assert!(!token.is_empty());
+        for name in ["X-Emby-Token", "X-Emby-Authorization", "Authorization"] {
+            assert_eq!(
+                records[1].header(name),
+                None,
+                "images hop must not carry {name}"
+            );
+        }
+        for req in &records {
+            assert!(
+                !req.target.contains("api_key"),
+                "image request target carries api_key: {}",
+                req.target
+            );
+        }
+    }
+
+    #[test]
+    fn client_image_addresses_carry_no_api_key() {
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        let client = AioStreamsClient::new(server.default_config());
+
+        let profiles = client.fetch_profiles().expect("profiles");
+        let manifest = client.fetch_manifest().expect("manifest");
+        let catalog = client
+            .fetch_catalog(&manifest.catalogs[0].media_type, &manifest.catalogs[0].id)
+            .expect("catalog");
+        let search = client.search("a", &manifest.catalogs).expect("search");
+        let resume = client.fetch_resume_list(None).expect("resume");
+        let seasons = client.fetch_seasons(SERIES_WITH_LOGO).expect("seasons");
+        let episodes = client
+            .fetch_episodes(SERIES_WITH_LOGO, &seasons[0])
+            .expect("episodes");
+
+        for profile in &profiles {
+            if let Some(url) = &profile.avatar_url {
+                assert!(!url.contains("api_key"), "avatar url carries api_key: {url}");
+            }
+        }
+        for item in catalog
+            .iter()
+            .chain(search.iter())
+            .chain(resume.items.iter())
+        {
+            if let Some(url) = &item.poster {
+                assert!(!url.contains("api_key"), "poster url carries api_key: {url}");
+            }
+            if let Some(url) = &item.backdrop {
+                assert!(!url.contains("api_key"), "backdrop url carries api_key: {url}");
+            }
+        }
+        for item in &resume.items {
+            let poster = item.poster.as_deref().expect("resume poster");
+            assert!(
+                poster.contains("maxWidth=560&quality=85"),
+                "resume poster resize lost: {poster}"
+            );
+        }
+        for ep in &episodes {
+            if let Some(url) = &ep.image_url {
+                assert!(
+                    !url.contains("api_key"),
+                    "episode image url carries api_key: {url}"
+                );
+            }
+        }
+        for req in server.requests() {
+            assert!(
+                !req.target.contains("api_key"),
+                "request target carries api_key: {}",
+                req.target
+            );
+        }
     }
 
     #[test]

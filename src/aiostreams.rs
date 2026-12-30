@@ -11,8 +11,10 @@ use crate::types::{
     AioConfig, AudioCodec, CatalogItem, CatalogRef, DynamicRange, Episode, ImageRgba, Manifest,
     Profile, Season, StreamVersion, VideoCodec, MIXED_MEDIA_TYPE,
 };
+use crate::web_address::{resolve_location, same_origin, without_api_key};
 
 const MAX_OPEN_SEARCHES: usize = 4;
+const JF_MAX_REDIRECTS: usize = 5;
 const PROFILE_ACCESS_ERROR: &str = "Impossibile accedere al profilo.";
 
 #[derive(Debug, Clone)]
@@ -555,17 +557,19 @@ impl AioStreamsClient {
         }
         let body = serde_json::to_vec(&payload)
             .map_err(|_| "Impossibile preparare la richiesta.".to_string())?;
-        let mut req = self.agent.post(&url);
-        if let Some(t) = timeout {
-            req = req.config().timeout_global(Some(t)).build();
-        }
-        req.header("Content-Type", "application/json")
+        let config = self.agent.post(&url).config().max_redirects(0);
+        let req = match timeout {
+            Some(t) => config.timeout_global(Some(t)).build(),
+            None => config.build(),
+        };
+        let resp = req
+            .header("Content-Type", "application/json")
             .header("Authorization", JF_AUTH_HEADER)
             .header("X-Emby-Authorization", JF_AUTH_HEADER)
             .header("X-Emby-Token", &sess.access_token)
             .send(&body[..])
-            .map(|_| ())
-            .map_err(|e| HttpError::from_ureq(e).into_string())
+            .map_err(|e| HttpError::from_ureq(e).into_string())?;
+        ensure_not_redirect(&resp).map_err(HttpError::into_string)
     }
 
     pub fn set_favorite(
@@ -655,21 +659,28 @@ impl AioStreamsClient {
         });
         let body = serde_json::to_vec(&payload)
             .map_err(|_| "Impossibile preparare la richiesta.".to_string())?;
-        self.agent
+        let resp = self
+            .agent
             .post(&url)
+            .config()
+            .max_redirects(0)
+            .build()
             .header("Content-Type", "application/json")
             .header("Authorization", JF_AUTH_HEADER)
             .header("X-Emby-Authorization", JF_AUTH_HEADER)
             .header("X-Emby-Token", &sess.access_token)
             .send(&body[..])
-            .map(|_| ())
-            .map_err(|e| HttpError::from_ureq(e).into_string())
+            .map_err(|e| HttpError::from_ureq(e).into_string())?;
+        ensure_not_redirect(&resp).map_err(HttpError::into_string)
     }
 
     fn jf_empty_action(&self, url: &str, token: &str, is_post: bool) -> Result<(), String> {
         let res = if is_post {
             self.agent
                 .post(url)
+                .config()
+                .max_redirects(0)
+                .build()
                 .header("Authorization", JF_AUTH_HEADER)
                 .header("X-Emby-Authorization", JF_AUTH_HEADER)
                 .header("X-Emby-Token", token)
@@ -677,13 +688,18 @@ impl AioStreamsClient {
         } else {
             self.agent
                 .delete(url)
+                .config()
+                .max_redirects(0)
+                .build()
                 .header("Authorization", JF_AUTH_HEADER)
                 .header("X-Emby-Authorization", JF_AUTH_HEADER)
                 .header("X-Emby-Token", token)
                 .call()
         };
-        res.map(|_| ())
-            .map_err(|e| HttpError::from_ureq(e).into_string())
+        match res {
+            Ok(resp) => ensure_not_redirect(&resp).map_err(HttpError::into_string),
+            Err(e) => Err(HttpError::from_ureq(e).into_string()),
+        }
     }
 
     pub fn fetch_resume_list(&self, profile_id: Option<&str>) -> Result<ResumeList, String> {
@@ -743,7 +759,7 @@ impl AioStreamsClient {
             } else {
                 None
             };
-            let mut item = self.jf_map_item(it, &sess.access_token, "movie");
+            let mut item = self.jf_map_item(it, "movie");
             if let Some(lbl) = ep_label {
                 item.name = lbl;
             }
@@ -1104,10 +1120,9 @@ impl AioStreamsClient {
                     .map(|t| (t / 600_000_000) as u32)
                     .filter(|&m| m > 0);
                 let image_url = Some(format!(
-                    "{}/Items/{}/Images/Primary?maxWidth=360&quality=75&api_key={}",
+                    "{}/Items/{}/Images/Primary?maxWidth=360&quality=75",
                     self.config.base_url,
                     percent_encode(&it.id),
-                    percent_encode(&sess.access_token),
                 ));
                 let premiere_date = it.premiere_date.as_deref().and_then(format_iso_date_it);
                 Episode {
@@ -1130,6 +1145,11 @@ impl AioStreamsClient {
 
     pub fn fetch_image(&self, url: &str) -> Result<ImageRgba, String> {
         let resolved = self.resolve_url(url);
+        let resolved = if same_origin(&self.config.base_url, &resolved) {
+            without_api_key(&resolved)
+        } else {
+            resolved
+        };
         let use_disk_cache =
             !resolved.contains("127.0.0.1") && !resolved.contains("localhost");
         let bytes = if use_disk_cache {
@@ -1184,11 +1204,15 @@ impl AioStreamsClient {
         let resp = self
             .agent
             .post(&url)
+            .config()
+            .max_redirects(0)
+            .build()
             .header("Content-Type", "application/json")
             .header("Authorization", JF_AUTH_HEADER)
             .header("X-Emby-Authorization", JF_AUTH_HEADER)
             .send(&body[..])
             .map_err(|e| HttpError::from_ureq(e).into_string())?;
+        ensure_not_redirect(&resp).map_err(HttpError::into_string)?;
         let bytes = resp
             .into_body()
             .read_to_vec()
@@ -1246,12 +1270,16 @@ impl AioStreamsClient {
         let resp = self
             .agent
             .post(&url)
+            .config()
+            .max_redirects(0)
+            .build()
             .header("Content-Type", "application/json")
             .header("Authorization", JF_AUTH_HEADER)
             .header("X-Emby-Authorization", JF_AUTH_HEADER)
             .header("X-Emby-Token", &base.access_token)
             .send(&body[..])
             .map_err(|_| PROFILE_ACCESS_ERROR.to_string())?;
+        ensure_not_redirect(&resp).map_err(|_| PROFILE_ACCESS_ERROR.to_string())?;
         let bytes = resp
             .into_body()
             .read_to_vec()
@@ -1280,21 +1308,42 @@ impl AioStreamsClient {
     }
 
     fn jf_get_bytes(&self, url: &str, token: Option<&str>) -> Result<Vec<u8>, HttpError> {
-        let mut req = self
-            .agent
-            .get(url)
-            .header("Authorization", JF_AUTH_HEADER)
-            .header("X-Emby-Authorization", JF_AUTH_HEADER);
-        if let Some(tok) = token {
-            req = req.header("X-Emby-Token", tok);
-        }
-        match req.call() {
-            Ok(resp) => resp
+        let mut current = url.to_string();
+        for hop in 0..=JF_MAX_REDIRECTS {
+            let same = same_origin(&self.config.base_url, &current);
+            let req = self.agent.get(&current).config().max_redirects(0).build();
+            let req = if same {
+                let req = req
+                    .header("Authorization", JF_AUTH_HEADER)
+                    .header("X-Emby-Authorization", JF_AUTH_HEADER);
+                match token {
+                    Some(tok) => req.header("X-Emby-Token", tok),
+                    None => req,
+                }
+            } else {
+                req
+            };
+            let resp = req.call().map_err(HttpError::from_ureq)?;
+            let code = resp.status().as_u16();
+            if (300..400).contains(&code) {
+                if !matches!(code, 301 | 302 | 303 | 307 | 308) || hop == JF_MAX_REDIRECTS {
+                    return Err(HttpError::Unreadable);
+                }
+                let location = resp
+                    .headers()
+                    .get("location")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| resolve_location(&current, v))
+                    .ok_or(HttpError::Unreadable)?;
+                current = location;
+                continue;
+            }
+            return resp
                 .into_body()
                 .read_to_vec()
-                .map_err(|_| HttpError::Interrupted),
-            Err(e) => Err(HttpError::from_ureq(e)),
+                .map_err(|_| HttpError::Interrupted);
         }
+        Err(HttpError::Unreadable)
     }
 
     fn jf_fetch_profiles(&self) -> Result<Vec<Profile>, String> {
@@ -1318,11 +1367,10 @@ impl AioStreamsClient {
         for u in &list {
             let avatar_url = u.primary_image_tag.as_ref().map(|tag| {
                 format!(
-                    "{}/Users/{}/Images/Primary?tag={}&maxWidth=160&quality=80&api_key={}",
+                    "{}/Users/{}/Images/Primary?tag={}&maxWidth=160&quality=80",
                     self.config.base_url,
                     percent_encode(&u.id),
                     percent_encode(tag),
-                    percent_encode(&sess.access_token),
                 )
             });
             urls.push(avatar_url);
@@ -1414,11 +1462,11 @@ impl AioStreamsClient {
         Ok(env
             .items
             .into_iter()
-            .map(|it| self.jf_map_item(it, &sess.access_token, "movie"))
+            .map(|it| self.jf_map_item(it, "movie"))
             .collect())
     }
 
-    fn jf_map_item(&self, it: JfItem, token: &str, fallback_type: &str) -> CatalogItem {
+    fn jf_map_item(&self, it: JfItem, fallback_type: &str) -> CatalogItem {
         let primary_tag = it
             .image_tags
             .as_ref()
@@ -1426,26 +1474,23 @@ impl AioStreamsClient {
             .and_then(|v| v.as_str());
         let poster = Some(match primary_tag {
             Some(tag) if !tag.is_empty() => format!(
-                "{}/Items/{}/Images/Primary?tag={}&maxWidth=300&quality=78&api_key={}",
+                "{}/Items/{}/Images/Primary?tag={}&maxWidth=300&quality=78",
                 self.config.base_url,
                 percent_encode(&it.id),
                 percent_encode(tag),
-                percent_encode(token),
             ),
             _ => format!(
-                "{}/Items/{}/Images/Primary?maxWidth=300&quality=78&api_key={}",
+                "{}/Items/{}/Images/Primary?maxWidth=300&quality=78",
                 self.config.base_url,
                 percent_encode(&it.id),
-                percent_encode(token),
             ),
         });
         let backdrop = it.backdrop_image_tags.first().map(|tag| {
             format!(
-                "{}/Items/{}/Images/Backdrop/0?tag={}&maxWidth=960&quality=78&api_key={}",
+                "{}/Items/{}/Images/Backdrop/0?tag={}&maxWidth=960&quality=78",
                 self.config.base_url,
                 percent_encode(&it.id),
                 percent_encode(tag),
-                percent_encode(token),
             )
         });
         let item_media_type = match it.item_type.as_deref() {
@@ -1512,7 +1557,7 @@ impl AioStreamsClient {
         Ok(env
             .items
             .into_iter()
-            .map(|it| self.jf_map_item(it, &sess.access_token, fallback_type))
+            .map(|it| self.jf_map_item(it, fallback_type))
             .collect())
     }
 
@@ -1527,12 +1572,16 @@ impl AioStreamsClient {
         let resp = self
             .agent
             .post(&url)
+            .config()
+            .max_redirects(0)
+            .build()
             .header("Content-Type", "application/json")
             .header("Authorization", JF_AUTH_HEADER)
             .header("X-Emby-Authorization", JF_AUTH_HEADER)
             .header("X-Emby-Token", &sess.access_token)
             .send(b"{}" as &[u8])
             .map_err(|e| HttpError::from_ureq(e).into_string())?;
+        ensure_not_redirect(&resp).map_err(HttpError::into_string)?;
         let bytes = resp
             .into_body()
             .read_to_vec()
@@ -1982,6 +2031,15 @@ impl HttpError {
             ureq::Error::StatusCode(code) => HttpError::Status(code),
             _ => HttpError::Unreachable,
         }
+    }
+}
+
+fn ensure_not_redirect(resp: &ureq::http::Response<ureq::Body>) -> Result<(), HttpError> {
+    let code = resp.status().as_u16();
+    if (300..400).contains(&code) {
+        Err(HttpError::Status(code))
+    } else {
+        Ok(())
     }
 }
 

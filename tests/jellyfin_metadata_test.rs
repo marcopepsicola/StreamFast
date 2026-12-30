@@ -189,6 +189,41 @@ fn send_json(stream: &mut TcpStream, status: &str, body: &str) {
     let _ = stream.write_all(resp.as_bytes());
 }
 
+fn send_redirect(stream: &mut TcpStream, status: &str, location: &str) {
+    let resp = format!(
+        "HTTP/1.1 {status}\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    let _ = stream.write_all(resp.as_bytes());
+}
+
+fn jellyfin_test_client(base_url: String) -> AioStreamsClient {
+    AioStreamsClient::new(AioConfig {
+        base_url,
+        uuid: "demo_user".into(),
+        password: "demo_pass".into(),
+        active_profile_id: None,
+        default_audio_lang: None,
+        default_sub_lang: None,
+        auto_play_first_stream: false,
+        top10_mode: None,
+        top10_catalog_ids: Vec::new(),
+        tmdb_api_key: None,
+        default_volume: None,
+        poster_labels_enabled: None,
+    })
+}
+
+fn raw_header_value(raw: &str, name: &str) -> Option<String> {
+    raw.lines().skip(1).find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        if k.trim().eq_ignore_ascii_case(name) {
+            Some(v.trim().to_string())
+        } else {
+            None
+        }
+    })
+}
+
 struct ScriptedJellyfinServer {
     base_url: String,
     stop: Arc<AtomicBool>,
@@ -640,6 +675,11 @@ fn test_fetch_streams_reads_aiostreams_version_id_and_release() {
     assert_eq!(
         first[1].release.as_deref(),
         Some("3c9e7a10b5d24f6881e2c07d9ab4f356")
+    );
+    assert!(
+        first[0].url.contains("Static=true&api_key=tok-123"),
+        "video address must keep Static=true and the token: {}",
+        first[0].url
     );
     assert_eq!(
         first[2].version_id, None,
@@ -1426,4 +1466,178 @@ fn test_playback_reports_on_stremio_address_connect_nowhere() {
         ),
         "a Stremio address must get no playback report connection"
     );
+}
+
+#[test]
+fn test_jellyfin_get_follows_relative_location_with_token() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind relative redirect server");
+    let port = listener.local_addr().unwrap().port();
+    let base = format!("http://127.0.0.1:{port}/jellyfin");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_c = Arc::clone(&stop);
+    let followed_token = Arc::new(Mutex::new(None::<String>));
+    let followed_token_c = Arc::clone(&followed_token);
+    listener.set_nonblocking(true).unwrap();
+
+    let handle = thread::spawn(move || {
+        while !stop_c.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let Some((method, full_path, headers, _body)) =
+                        read_http_request_with_headers(&mut stream)
+                    else {
+                        continue;
+                    };
+                    let path = full_path.split('?').next().unwrap_or(&full_path);
+                    if method == "POST" && path == "/jellyfin/Users/AuthenticateByName" {
+                        send_json(
+                            &mut stream,
+                            "200 OK",
+                            r#"{"AccessToken":"tok-relative","User":{"Id":"u1","Name":"Marco"}}"#,
+                        );
+                    } else if method == "GET" && path == "/jellyfin/Users/u1/Views" {
+                        send_redirect(&mut stream, "302 Found", "../../redirected/views");
+                    } else if method == "GET" && path == "/jellyfin/redirected/views" {
+                        *followed_token_c.lock().unwrap() =
+                            raw_header_value(&headers, "x-emby-token");
+                        send_json(
+                            &mut stream,
+                            "200 OK",
+                            r#"{"Items":[{"Id":"v_movies","Name":"Film","CollectionType":"movies"}]}"#,
+                        );
+                    } else {
+                        send_json(&mut stream, "404 Not Found", r#"{"error":"not found"}"#);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let client = jellyfin_test_client(base);
+    let manifest = client.fetch_manifest().expect("manifest through relative redirect");
+    assert_eq!(manifest.catalogs.len(), 1);
+    assert_eq!(manifest.catalogs[0].id, "v_movies");
+    assert_eq!(
+        followed_token.lock().unwrap().as_deref(),
+        Some("tok-relative")
+    );
+
+    stop.store(true, Ordering::Relaxed);
+    handle.join().unwrap();
+}
+
+#[test]
+fn test_jellyfin_get_redirect_loop_stops_after_limit() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind redirect loop server");
+    let port = listener.local_addr().unwrap().port();
+    let base = format!("http://127.0.0.1:{port}/jellyfin");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_c = Arc::clone(&stop);
+    let views_requests = Arc::new(Mutex::new(0usize));
+    let views_requests_c = Arc::clone(&views_requests);
+    listener.set_nonblocking(true).unwrap();
+
+    let handle = thread::spawn(move || {
+        while !stop_c.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let Some((method, full_path, _body)) = read_http_request(&mut stream) else {
+                        continue;
+                    };
+                    let path = full_path.split('?').next().unwrap_or(&full_path);
+                    if method == "POST" && path == "/jellyfin/Users/AuthenticateByName" {
+                        send_json(
+                            &mut stream,
+                            "200 OK",
+                            r#"{"AccessToken":"tok-loop","User":{"Id":"u1","Name":"Marco"}}"#,
+                        );
+                    } else if method == "GET" && path == "/jellyfin/Users/u1/Views" {
+                        *views_requests_c.lock().unwrap() += 1;
+                        send_redirect(&mut stream, "302 Found", "/jellyfin/Users/u1/Views");
+                    } else {
+                        send_json(&mut stream, "404 Not Found", r#"{"error":"not found"}"#);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let client = jellyfin_test_client(base);
+    let err = client.fetch_manifest().expect_err("redirect loop must fail");
+    assert_eq!(*views_requests.lock().unwrap(), 6);
+    assert!(!err.contains(&port.to_string()), "error leaks the port: {err}");
+    assert!(!err.contains("tok-loop"), "error leaks the token: {err}");
+    assert!(!err.contains("demo_pass"), "error leaks the password: {err}");
+
+    stop.store(true, Ordering::Relaxed);
+    handle.join().unwrap();
+}
+
+#[test]
+fn test_jellyfin_post_does_not_follow_redirect() {
+    let trap = TcpListener::bind("127.0.0.1:0").expect("bind trap listener");
+    trap.set_nonblocking(true).unwrap();
+    let trap_addr = trap.local_addr().unwrap();
+    let target = format!("http://{trap_addr}/steal");
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind redirecting post server");
+    let port = listener.local_addr().unwrap().port();
+    let base = format!("http://127.0.0.1:{port}/jellyfin");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_c = Arc::clone(&stop);
+    listener.set_nonblocking(true).unwrap();
+
+    let handle = thread::spawn(move || {
+        while !stop_c.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let Some((method, full_path, _body)) = read_http_request(&mut stream) else {
+                        continue;
+                    };
+                    let path = full_path.split('?').next().unwrap_or(&full_path);
+                    if method == "POST" && path == "/jellyfin/Users/AuthenticateByName" {
+                        send_redirect(&mut stream, "302 Found", &target);
+                    } else {
+                        send_json(&mut stream, "404 Not Found", r#"{"error":"not found"}"#);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let client = jellyfin_test_client(base);
+    let err = client
+        .fetch_manifest()
+        .expect_err("redirected POST must fail");
+    assert!(err.contains("302"), "expected status error, got: {err}");
+    assert!(!err.contains(&port.to_string()), "error leaks the port: {err}");
+    assert!(!err.contains("demo_pass"), "error leaks the password: {err}");
+    assert!(
+        matches!(
+            trap.accept(),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock
+        ),
+        "second listener must receive no connection"
+    );
+
+    stop.store(true, Ordering::Relaxed);
+    handle.join().unwrap();
 }
