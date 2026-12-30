@@ -741,7 +741,7 @@ fn generate_asset_png(kind: &str, id: &str) -> Vec<u8> {
     encode_png_rgba(w, h, &rgba)
 }
 
-fn serve_ranged_mp4(stream: &mut TcpStream, data: &[u8], range_header: Option<&str>, is_head: bool) {
+pub(crate) fn serve_ranged_mp4(stream: &mut TcpStream, data: &[u8], range_header: Option<&str>, is_head: bool) {
     let total = data.len();
     let Some(range_hdr) = range_header else {
         write_response(
@@ -788,7 +788,7 @@ fn serve_ranged_mp4(stream: &mut TcpStream, data: &[u8], range_header: Option<&s
     }
 }
 
-fn parse_byte_range(header: &str, total: usize) -> Option<(usize, usize)> {
+pub(crate) fn parse_byte_range(header: &str, total: usize) -> Option<(usize, usize)> {
     if total == 0 {
         return None;
     }
@@ -821,7 +821,7 @@ fn parse_byte_range(header: &str, total: usize) -> Option<(usize, usize)> {
     }
 }
 
-fn write_response(
+pub(crate) fn write_response(
     stream: &mut TcpStream,
     status: &str,
     content_type: &str,

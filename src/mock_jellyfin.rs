@@ -1,0 +1,3171 @@
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+use crate::aiostreams::base64_encode;
+use crate::fixtures::{encode_png_rgba, generate_playable_h264_mp4};
+use crate::mock_server::{serve_ranged_mp4, write_response};
+use crate::types::AioConfig;
+
+pub const MOCK_TMDB_API_KEY: &str = "mock-tmdb-api-key";
+pub const MOCK_TMDB_ACCESS_TOKEN: &str = "mock-tmdb-access-token";
+
+/// Per-hop delay for item images (before the 302 and before the image file).
+pub const DEMO_IMAGE_DELAY: Duration = Duration::from_millis(150);
+
+pub const MOVIE_LOGO_WIDE: &str = "a1000000000000000000000000000001";
+pub const MOVIE_LOGO_TALL: &str = "a1000000000000000000000000000002";
+pub const MOVIE_LOGO_DARK: &str = "a1000000000000000000000000000003";
+pub const MOVIE_LOGO_PADDED: &str = "a1000000000000000000000000000004";
+pub const MOVIE_NO_LOGO: &str = "a1000000000000000000000000000005";
+pub const MOVIE_WITH_THUMB: &str = "a1000000000000000000000000000006";
+pub const MOVIE_ONLY_BACKDROP: &str = "a1000000000000000000000000000007";
+pub const MOVIE_NO_IMAGES: &str = "a1000000000000000000000000000008";
+pub const MOVIE_IMAGES_404: &str = "a1000000000000000000000000000009";
+pub const SERIES_WITH_LOGO: &str = "a2000000000000000000000000000001";
+pub const SERIES_NO_LOGO: &str = "a2000000000000000000000000000002";
+pub const EPISODE_WITH_IMAGE: &str = "a3000000000000000000000000000001";
+pub const EPISODE_WITHOUT_IMAGE: &str = "a3000000000000000000000000000002";
+
+const SPECIAL_MOVIE_IDS: [&str; 9] = [
+    MOVIE_LOGO_WIDE,
+    MOVIE_LOGO_TALL,
+    MOVIE_LOGO_DARK,
+    MOVIE_LOGO_PADDED,
+    MOVIE_NO_LOGO,
+    MOVIE_WITH_THUMB,
+    MOVIE_ONLY_BACKDROP,
+    MOVIE_NO_IMAGES,
+    MOVIE_IMAGES_404,
+];
+
+const SPECIAL_SERIES_IDS: [&str; 2] = [SERIES_WITH_LOGO, SERIES_NO_LOGO];
+
+const USER1_ID: &str = "b1000000000000000000000000000001";
+const USER2_ID: &str = "b1000000000000000000000000000002";
+
+struct UserDef {
+    id: &'static str,
+    name: &'static str,
+    uuid: &'static str,
+    pass: &'static str,
+    avatar_tag: &'static str,
+    auth_token: &'static str,
+    profile_token: &'static str,
+}
+
+const USERS: [UserDef; 2] = [
+    UserDef {
+        id: USER1_ID,
+        name: "Marco",
+        uuid: "mock-user-uuid-1",
+        pass: "mock-user-pass-1",
+        avatar_tag: "avatar-tag-1",
+        auth_token: "mock-auth-token-1",
+        profile_token: "mock-profile-token-1",
+    },
+    UserDef {
+        id: USER2_ID,
+        name: "Giulia",
+        uuid: "mock-user-uuid-2",
+        pass: "mock-user-pass-2",
+        avatar_tag: "avatar-tag-2",
+        auth_token: "mock-auth-token-2",
+        profile_token: "mock-profile-token-2",
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MockHost {
+    Instance,
+    Images,
+}
+
+#[derive(Debug, Clone)]
+pub struct RecordedRequest {
+    pub host: MockHost,
+    pub method: String,
+    pub target: String,
+    pub headers: Vec<(String, String)>,
+    pub received_at: Instant,
+    pub answered_at: Option<Instant>,
+}
+
+impl RecordedRequest {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TmdbKeys {
+    None,
+    ApiKey,
+    AccessToken,
+    Both,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ItemKind {
+    Movie,
+    Series,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ImageFlags {
+    primary: bool,
+    logo: bool,
+    thumb: bool,
+    backdrop: bool,
+}
+
+struct ItemInfo {
+    id: String,
+    name: String,
+    kind: ItemKind,
+    overview: String,
+    year: u32,
+    rating: f32,
+    genres: Vec<String>,
+    people: Vec<String>,
+    imdb_id: String,
+    tmdb_id: String,
+    has: ImageFlags,
+    always_404: bool,
+    logo_override: Option<&'static str>,
+    seed: usize,
+}
+
+struct EpisodeInfo {
+    id: String,
+    series_id: String,
+    season: u32,
+    episode: u32,
+    name: String,
+    overview: String,
+    runtime_ticks: u64,
+    premiere_date: String,
+    own_image: bool,
+}
+
+struct CatalogDef {
+    id: String,
+    name: String,
+    collection_type: &'static str,
+    genre_required: bool,
+}
+
+struct CatalogData {
+    id: String,
+    name: String,
+    collection_type: &'static str,
+    genre_required: bool,
+    item_ids: Vec<String>,
+}
+
+struct Dataset {
+    catalogs: Vec<CatalogData>,
+    items: HashMap<String, ItemInfo>,
+    episodes: HashMap<String, EpisodeInfo>,
+    episode_index: HashMap<(String, u32, u32), String>,
+    all_title_ids: Vec<String>,
+    by_imdb: HashMap<String, String>,
+    by_tmdb: HashMap<String, String>,
+}
+
+struct ImageAsset {
+    width: u32,
+    height: u32,
+    bytes: Vec<u8>,
+}
+
+struct Assets {
+    images: HashMap<String, ImageAsset>,
+    sample_mp4: Vec<u8>,
+    dataset: Dataset,
+}
+
+const ADJECTIVES: [&str; 40] = [
+    "Antico", "Brillante", "Celato", "Dorato", "Eterno", "Fuggente", "Gelido", "Impetuoso",
+    "Lontano", "Lucente", "Misterioso", "Nascosto", "Ombroso", "Perduto", "Quieto", "Radioso",
+    "Segreto", "Tenace", "Unico", "Vivido", "Zaffiro", "Ardente", "Calmo", "Deciso",
+    "Errante", "Fedele", "Gentile", "Inquieto", "Leggero", "Maestoso", "Nobile", "Oscuro",
+    "Pacifico", "Rapido", "Sereno", "Tranquillo", "Vetusto", "Selvaggio", "Prezioso", "Silenzioso",
+];
+
+const NOUNS: [&str; 25] = [
+    "Orizzonte", "Cristallo", "Sentiero", "Faro", "Giardino", "Palazzo", "Ponte", "Bosco",
+    "Fiume", "Deserto", "Castello", "Specchio", "Tamburo", "Giglio", "Corvo", "Cometa",
+    "Lanterna", "Radura", "Vela", "Campanile", "Mosaico", "Meridiano", "Rifugio", "Aurora",
+    "Vespro",
+];
+
+const GENRES: [&str; 10] = [
+    "Avventura", "Drammatico", "Commedia", "Fantascienza", "Thriller", "Mistero", "Storico",
+    "Azione", "Romantico", "Animazione",
+];
+
+const ACTORS: [&str; 10] = [
+    "Aurelio Castaldi",
+    "Beatrice Moretti",
+    "Corrado Lampredi",
+    "Dalia Ferretti",
+    "Elio Marchetti",
+    "Fiamma Rinaldi",
+    "Gaspare Orsini",
+    "Ilaria Bellandri",
+    "Lorenzo Vitale",
+    "Mirella Sanna",
+];
+
+const EPISODE_NOUNS: [&str; 8] = [
+    "Inizio", "Sospetto", "Incontro", "Silenzio", "Viaggio", "Segreto", "Ritorno", "Confine",
+];
+
+const MOVIE_CATALOG_NAMES: [&str; 18] = [
+    "Film d'Azione",
+    "Commedie Italiane",
+    "Fantascienza",
+    "Thriller Mozzafiato",
+    "Drammi Intensi",
+    "Cinema Classico",
+    "Avventure Epiche",
+    "Animazione per Tutti",
+    "Gialli da Brivido",
+    "Western Solitari",
+    "Musical Indimenticabili",
+    "Documentari di Viaggio",
+    "Storie Romantiche",
+    "Horror Notturno",
+    "Spionaggio Internazionale",
+    "Mondi Fantastici",
+    "Racconti di Guerra",
+    "Cinema e Cucina",
+];
+
+const SERIES_CATALOG_NAMES: [&str; 18] = [
+    "Serie Crime",
+    "Serie per la Famiglia",
+    "Polizieschi Classici",
+    "Grandi Eventi Storici",
+    "Commedie Brillanti",
+    "Misteri Irrisolti",
+    "Storie di Sport",
+    "Viaggi Straordinari",
+    "Arte e Cultura",
+    "Classici della Letteratura",
+    "Miti e Leggende",
+    "Satira Tagliente",
+    "Serie Drammatiche",
+    "Fantasy Epico",
+    "Serie Mediche",
+    "Avventure in Mare",
+    "Serie Storiche",
+    "Racconti del Brivido",
+];
+
+fn fnv1a64(bytes: &[u8], seed: u64) -> u64 {
+    let mut h = seed;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    h
+}
+
+fn generated_id(tag: &str, index: u64) -> String {
+    let key = format!("{tag}:{index}");
+    let hi = fnv1a64(key.as_bytes(), 0xcbf2_9ce4_8422_2325);
+    let lo = fnv1a64(key.as_bytes(), 0x8422_2325_cbf2_9ce4);
+    format!("{hi:016x}{lo:016x}")
+}
+
+fn season_id(series_id: &str, season: u32) -> String {
+    generated_id(&format!("season:{series_id}"), season as u64)
+}
+
+fn primary_tag(id: &str) -> String {
+    format!("{id}-primary")
+}
+
+fn logo_tag(id: &str) -> String {
+    format!("{id}-logo")
+}
+
+fn thumb_tag(id: &str) -> String {
+    format!("{id}-thumb")
+}
+
+fn backdrop_tag(id: &str) -> String {
+    format!("{id}-backdrop")
+}
+
+fn poster_file(seed: usize) -> String {
+    format!("poster_{:02}.png", seed % 12)
+}
+
+fn backdrop_file(seed: usize) -> String {
+    format!("backdrop_{:02}.png", seed % 6)
+}
+
+fn thumb_file(seed: usize) -> String {
+    format!("thumb_{:02}.png", seed % 4)
+}
+
+fn still_file_for_id(id: &str) -> String {
+    let idx = (fnv1a64(id.as_bytes(), 0x517c_c1b7_2722_0a95) % 4) as usize;
+    format!("still_{idx:02}.png")
+}
+
+fn logo_file(item: &ItemInfo) -> String {
+    match item.logo_override {
+        Some(name) => name.to_string(),
+        None => format!("logo_{:02}.png", item.seed % 8),
+    }
+}
+
+fn special_title(id: &str) -> Option<(&'static str, ImageFlags, Option<&'static str>, bool)> {
+    let all = ImageFlags {
+        primary: true,
+        logo: true,
+        thumb: true,
+        backdrop: true,
+    };
+    let primary_backdrop = ImageFlags {
+        primary: true,
+        logo: false,
+        thumb: false,
+        backdrop: true,
+    };
+    match id {
+        MOVIE_LOGO_WIDE => Some(("L'Orizzonte di Valdoro", all, Some("logo_wide.png"), false)),
+        MOVIE_LOGO_TALL => Some(("La Torre di Pietrasecca", all, Some("logo_tall.png"), false)),
+        MOVIE_LOGO_DARK => Some(("L'Ombra di Nottefonda", all, Some("logo_dark.png"), false)),
+        MOVIE_LOGO_PADDED => Some((
+            "Il Giardino di Villa Bruma",
+            all,
+            Some("logo_padded.png"),
+            false,
+        )),
+        MOVIE_NO_LOGO => Some((
+            "Il Viaggio verso Selvaluna",
+            primary_backdrop,
+            None,
+            false,
+        )),
+        MOVIE_WITH_THUMB => Some(("La Casa sul Lago di Vellora", all, None, false)),
+        MOVIE_ONLY_BACKDROP => Some((
+            "Il Silenzio di Marefreddo",
+            primary_backdrop,
+            None,
+            false,
+        )),
+        MOVIE_NO_IMAGES => Some((
+            "La Città di Ombravia",
+            ImageFlags {
+                primary: false,
+                logo: false,
+                thumb: false,
+                backdrop: false,
+            },
+            None,
+            false,
+        )),
+        MOVIE_IMAGES_404 => Some(("Il Ponte di Cristalsera", all, None, true)),
+        SERIES_WITH_LOGO => Some(("Le Cronache di Vallebruna", all, None, false)),
+        SERIES_NO_LOGO => Some((
+            "I Segreti di Villa Rosaspina",
+            primary_backdrop,
+            None,
+            false,
+        )),
+        _ => None,
+    }
+}
+
+fn catalog_defs() -> Vec<CatalogDef> {
+    let mut out = Vec::with_capacity(38);
+    for i in 0..18 {
+        out.push(CatalogDef {
+            id: format!("catalogo-film-{:02}", i + 1),
+            name: MOVIE_CATALOG_NAMES[i].to_string(),
+            collection_type: "movies",
+            genre_required: false,
+        });
+        out.push(CatalogDef {
+            id: format!("catalogo-serie-{:02}", i + 1),
+            name: SERIES_CATALOG_NAMES[i].to_string(),
+            collection_type: "tvshows",
+            genre_required: false,
+        });
+    }
+    out.push(CatalogDef {
+        id: "catalogo-tv-diretta".to_string(),
+        name: "Canali TV in Diretta".to_string(),
+        collection_type: "livetv",
+        genre_required: false,
+    });
+    out.push(CatalogDef {
+        id: "catalogo-genere-obbligatorio".to_string(),
+        name: "Genere Obbligatorio".to_string(),
+        collection_type: "movies",
+        genre_required: true,
+    });
+    out
+}
+
+fn build_dataset() -> Dataset {
+    let defs = catalog_defs();
+    let mut dataset = Dataset {
+        catalogs: Vec::with_capacity(defs.len()),
+        items: HashMap::new(),
+        episodes: HashMap::new(),
+        episode_index: HashMap::new(),
+        all_title_ids: Vec::new(),
+        by_imdb: HashMap::new(),
+        by_tmdb: HashMap::new(),
+    };
+    let mut ordinal: usize = 0;
+    let mut series_ids: Vec<String> = Vec::new();
+    for (c, def) in defs.iter().enumerate() {
+        let kind = if def.collection_type == "tvshows" {
+            ItemKind::Series
+        } else {
+            ItemKind::Movie
+        };
+        let mut item_ids = Vec::with_capacity(24);
+        for pos in 0..24 {
+            let (id, name, has, logo_override, always_404) =
+                if (c == 0 && pos < SPECIAL_MOVIE_IDS.len())
+                    || (c == 1 && pos < SPECIAL_SERIES_IDS.len())
+                {
+                    let special_id = if c == 0 {
+                        SPECIAL_MOVIE_IDS[pos]
+                    } else {
+                        SPECIAL_SERIES_IDS[pos]
+                    };
+                    let (name, has, logo_override, always_404) =
+                        special_title(special_id).expect("special title");
+                    (
+                        special_id.to_string(),
+                        name.to_string(),
+                        has,
+                        logo_override,
+                        always_404,
+                    )
+                } else {
+                    let word_index = c * 24 + pos;
+                    let name = format!(
+                        "{} {}",
+                        ADJECTIVES[word_index / NOUNS.len()],
+                        NOUNS[word_index % NOUNS.len()]
+                    );
+                    let id = generated_id(
+                        if kind == ItemKind::Series {
+                            "series"
+                        } else {
+                            "movie"
+                        },
+                        word_index as u64,
+                    );
+                    let has = ImageFlags {
+                        primary: true,
+                        logo: word_index % 2 == 0,
+                        thumb: (word_index / 2) % 2 == 0,
+                        backdrop: true,
+                    };
+                    (id, name, has, None, false)
+                };
+            let imdb = format!("tt{:08}", 70_000_000 + ordinal);
+            let tmdb = format!("{}", 500_000 + ordinal);
+            let info = ItemInfo {
+                id: id.clone(),
+                name: name.clone(),
+                kind,
+                overview: format!(
+                    "Una storia inventata per questa dimostrazione: {name}."
+                ),
+                year: 2000 + (ordinal % 25) as u32,
+                rating: 6.0 + (ordinal % 40) as f32 / 10.0,
+                genres: vec![
+                    GENRES[ordinal % GENRES.len()].to_string(),
+                    GENRES[(ordinal + 3) % GENRES.len()].to_string(),
+                ],
+                people: vec![
+                    ACTORS[ordinal % ACTORS.len()].to_string(),
+                    ACTORS[(ordinal + 4) % ACTORS.len()].to_string(),
+                ],
+                imdb_id: imdb.clone(),
+                tmdb_id: tmdb.clone(),
+                has,
+                always_404,
+                logo_override,
+                seed: ordinal,
+            };
+            dataset.by_imdb.insert(imdb, id.clone());
+            dataset.by_tmdb.insert(tmdb, id.clone());
+            dataset.items.insert(id.clone(), info);
+            dataset.all_title_ids.push(id.clone());
+            if kind == ItemKind::Series {
+                series_ids.push(id.clone());
+            }
+            item_ids.push(id);
+            ordinal += 1;
+        }
+        dataset.catalogs.push(CatalogData {
+            id: def.id.clone(),
+            name: def.name.clone(),
+            collection_type: def.collection_type,
+            genre_required: def.genre_required,
+            item_ids,
+        });
+    }
+
+    let mut episode_counter: u64 = 0;
+    for series_id in &series_ids {
+        let (series_name, series_seed) = {
+            let series = dataset.items.get(series_id).expect("series exists");
+            (series.name.clone(), series.seed)
+        };
+        for season in 1..=2u32 {
+            for ep in 1..=8u32 {
+                let (ep_id, own_image, ep_name) =
+                    if series_id == SERIES_WITH_LOGO && season == 1 && ep == 3 {
+                        (
+                            EPISODE_WITH_IMAGE.to_string(),
+                            true,
+                            "Il Primo Indizio".to_string(),
+                        )
+                    } else if series_id == SERIES_NO_LOGO && season == 1 && ep == 3 {
+                        (
+                            EPISODE_WITHOUT_IMAGE.to_string(),
+                            false,
+                            "La Porta Chiusa".to_string(),
+                        )
+                    } else {
+                        let id = generated_id("episode", episode_counter);
+                        let name = format!(
+                            "Capitolo {} - {}",
+                            ep,
+                            EPISODE_NOUNS[(series_seed + ep as usize) % EPISODE_NOUNS.len()]
+                        );
+                        (id, ep % 2 == 1, name)
+                    };
+                episode_counter += 1;
+                let year = 2018 + ((series_seed + season as usize) % 7) as u32;
+                let month = 1 + ((series_seed + ep as usize) % 12) as u32;
+                let day = 1 + ((series_seed + ep as usize * 3) % 28) as u32;
+                let episode = EpisodeInfo {
+                    id: ep_id.clone(),
+                    series_id: series_id.clone(),
+                    season,
+                    episode: ep,
+                    name: ep_name,
+                    overview: format!(
+                        "Episodio {} della stagione {} di {}.",
+                        ep, season, series_name
+                    ),
+                    runtime_ticks: (25 + ((series_seed + ep as usize) % 15)) as u64
+                        * 60
+                        * 10_000_000,
+                    premiere_date: format!(
+                        "{year:04}-{month:02}-{day:02}T00:00:00.0000000Z"
+                    ),
+                    own_image,
+                };
+                dataset
+                    .episode_index
+                    .insert((series_id.clone(), season, ep), ep_id.clone());
+                dataset.episodes.insert(ep_id, episode);
+            }
+        }
+    }
+    dataset
+}
+
+fn fill_rect(
+    rgba: &mut [u8],
+    width: u32,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    color: [u8; 4],
+) {
+    let w = width as i32;
+    if w <= 0 {
+        return;
+    }
+    let h = (rgba.len() / 4) as i32 / w;
+    let x0 = x0.clamp(0, w);
+    let x1 = x1.clamp(0, w);
+    let y0 = y0.clamp(0, h);
+    let y1 = y1.clamp(0, h);
+    for y in y0..y1 {
+        let row = (y * w) as usize * 4;
+        for x in x0..x1 {
+            let idx = row + x as usize * 4;
+            rgba[idx] = color[0];
+            rgba[idx + 1] = color[1];
+            rgba[idx + 2] = color[2];
+            rgba[idx + 3] = color[3];
+        }
+    }
+}
+
+fn make_background_png(width: u32, height: u32, base: [u8; 3], accent: [u8; 3]) -> Vec<u8> {
+    let mut rgba = vec![0u8; (width * height * 4) as usize];
+    fill_rect(
+        &mut rgba,
+        width,
+        0,
+        0,
+        width as i32,
+        height as i32,
+        [base[0], base[1], base[2], 255],
+    );
+    fill_rect(
+        &mut rgba,
+        width,
+        (width / 6) as i32,
+        (height / 4) as i32,
+        (width * 5 / 6) as i32,
+        (height * 3 / 4) as i32,
+        [accent[0], accent[1], accent[2], 255],
+    );
+    encode_png_rgba(width, height, &rgba)
+}
+
+fn make_logo_png(width: u32, height: u32, blocks: &[(i32, i32, i32, i32, [u8; 4])]) -> Vec<u8> {
+    let mut rgba = vec![0u8; (width * height * 4) as usize];
+    for &(x0, y0, x1, y1, color) in blocks {
+        fill_rect(&mut rgba, width, x0, y0, x1, y1, color);
+    }
+    encode_png_rgba(width, height, &rgba)
+}
+
+fn build_assets() -> Assets {
+    let mut images = HashMap::new();
+    let palette: [[u8; 3]; 12] = [
+        [58, 110, 165],
+        [165, 58, 58],
+        [58, 140, 90],
+        [170, 120, 40],
+        [120, 70, 150],
+        [40, 140, 150],
+        [160, 80, 110],
+        [90, 120, 50],
+        [100, 100, 180],
+        [150, 90, 50],
+        [60, 130, 120],
+        [130, 60, 60],
+    ];
+    for (i, base) in palette.iter().enumerate() {
+        let accent = [base[0] / 2 + 40, base[1] / 2 + 40, base[2] / 2 + 40];
+        let bytes = make_background_png(300, 450, *base, accent);
+        images.insert(
+            format!("poster_{i:02}.png"),
+            ImageAsset {
+                width: 300,
+                height: 450,
+                bytes,
+            },
+        );
+    }
+    for i in 0..6usize {
+        let base = palette[i];
+        let accent = [base[0] / 2 + 25, base[1] / 2 + 25, base[2] / 2 + 25];
+        let bytes = make_background_png(960, 540, base, accent);
+        images.insert(
+            format!("backdrop_{i:02}.png"),
+            ImageAsset {
+                width: 960,
+                height: 540,
+                bytes,
+            },
+        );
+    }
+    for i in 0..4usize {
+        let base = palette[(i * 3) % palette.len()];
+        let accent = [base[0] / 2 + 40, base[1] / 2 + 40, base[2] / 2 + 40];
+        let bytes = make_background_png(560, 315, base, accent);
+        images.insert(
+            format!("thumb_{i:02}.png"),
+            ImageAsset {
+                width: 560,
+                height: 315,
+                bytes,
+            },
+        );
+    }
+    for i in 0..4usize {
+        let base = palette[(i * 5 + 2) % palette.len()];
+        let accent = [base[0] / 2 + 35, base[1] / 2 + 35, base[2] / 2 + 35];
+        let bytes = make_background_png(360, 203, base, accent);
+        images.insert(
+            format!("still_{i:02}.png"),
+            ImageAsset {
+                width: 360,
+                height: 203,
+                bytes,
+            },
+        );
+    }
+    for i in 0..8usize {
+        let c1 = palette[i];
+        let c2 = palette[(i + 5) % palette.len()];
+        let blocks = [
+            (30, 25, 200, 75, [c1[0], c1[1], c1[2], 255]),
+            (220, 25, 390, 75, [c2[0], c2[1], c2[2], 255]),
+        ];
+        let bytes = make_logo_png(420, 100, &blocks);
+        images.insert(
+            format!("logo_{i:02}.png"),
+            ImageAsset {
+                width: 420,
+                height: 100,
+                bytes,
+            },
+        );
+    }
+    let wide = make_logo_png(
+        500,
+        100,
+        &[
+            (40, 25, 250, 75, [220, 80, 60, 255]),
+            (280, 25, 470, 75, [60, 150, 200, 255]),
+        ],
+    );
+    images.insert(
+        "logo_wide.png".to_string(),
+        ImageAsset {
+            width: 500,
+            height: 100,
+            bytes: wide,
+        },
+    );
+    let tall = make_logo_png(
+        120,
+        300,
+        &[
+            (25, 30, 95, 150, [70, 160, 110, 255]),
+            (25, 180, 95, 270, [190, 150, 50, 255]),
+        ],
+    );
+    images.insert(
+        "logo_tall.png".to_string(),
+        ImageAsset {
+            width: 120,
+            height: 300,
+            bytes: tall,
+        },
+    );
+    let dark = make_logo_png(
+        420,
+        84,
+        &[
+            (30, 20, 200, 64, [8, 8, 8, 255]),
+            (220, 20, 390, 64, [20, 20, 20, 255]),
+        ],
+    );
+    images.insert(
+        "logo_dark.png".to_string(),
+        ImageAsset {
+            width: 420,
+            height: 84,
+            bytes: dark,
+        },
+    );
+    let padded = make_logo_png(
+        500,
+        160,
+        &[
+            (150, 50, 245, 110, [70, 130, 180, 255]),
+            (255, 50, 350, 110, [200, 160, 60, 255]),
+        ],
+    );
+    images.insert(
+        "logo_padded.png".to_string(),
+        ImageAsset {
+            width: 500,
+            height: 160,
+            bytes: padded,
+        },
+    );
+    for i in 0..2usize {
+        let base = palette[i * 4];
+        let accent = [base[0] / 2 + 50, base[1] / 2 + 50, base[2] / 2 + 50];
+        let bytes = make_background_png(48, 48, base, accent);
+        images.insert(
+            format!("avatar_{}.png", i + 1),
+            ImageAsset {
+                width: 48,
+                height: 48,
+                bytes,
+            },
+        );
+    }
+    Assets {
+        images,
+        sample_mp4: generate_playable_h264_mp4(160, 96, 30, 15),
+        dataset: build_dataset(),
+    }
+}
+
+fn assets() -> &'static Assets {
+    static ASSETS: OnceLock<Assets> = OnceLock::new();
+    ASSETS.get_or_init(build_assets)
+}
+
+struct ServerState {
+    assets: &'static Assets,
+    images_origin: String,
+    requests: Mutex<Vec<RecordedRequest>>,
+    open_image_requests: AtomicUsize,
+    max_open_image_requests: AtomicUsize,
+    image_delay_nanos: AtomicU64,
+    tmdb_keys: Mutex<TmdbKeys>,
+}
+
+impl ServerState {
+    fn record(&self, req: RecordedRequest) -> usize {
+        let mut guard = self.requests.lock().unwrap();
+        let idx = guard.len();
+        guard.push(req);
+        idx
+    }
+
+    fn mark_answered(&self, idx: usize) {
+        let mut guard = self.requests.lock().unwrap();
+        if let Some(req) = guard.get_mut(idx) {
+            req.answered_at = Some(Instant::now());
+        }
+    }
+
+    fn image_delay(&self) -> Duration {
+        Duration::from_nanos(self.image_delay_nanos.load(Ordering::Acquire))
+    }
+}
+
+pub struct MockJellyfinServer {
+    origin: String,
+    base_url: String,
+    images_origin: String,
+    stop: Arc<AtomicBool>,
+    state: Arc<ServerState>,
+    instance_addr: SocketAddr,
+    images_addr: SocketAddr,
+    instance_handle: Option<JoinHandle<()>>,
+    images_handle: Option<JoinHandle<()>>,
+}
+
+impl MockJellyfinServer {
+    pub fn start() -> Result<Self, String> {
+        let assets = assets();
+        let instance_listener = TcpListener::bind("127.0.0.1:0")
+            .map_err(|e| format!("failed to bind mock jellyfin server: {e}"))?;
+        let images_listener = TcpListener::bind("127.0.0.1:0")
+            .map_err(|e| format!("failed to bind mock jellyfin images server: {e}"))?;
+        let instance_addr = instance_listener
+            .local_addr()
+            .map_err(|e| format!("failed to get mock jellyfin local addr: {e}"))?;
+        let images_addr = images_listener
+            .local_addr()
+            .map_err(|e| format!("failed to get mock jellyfin images local addr: {e}"))?;
+        let origin = format!("http://{instance_addr}");
+        let base_url = format!("{origin}/jellyfin");
+        let images_origin = format!("http://{images_addr}");
+        let stop = Arc::new(AtomicBool::new(false));
+        let state = Arc::new(ServerState {
+            assets,
+            images_origin: images_origin.clone(),
+            requests: Mutex::new(Vec::new()),
+            open_image_requests: AtomicUsize::new(0),
+            max_open_image_requests: AtomicUsize::new(0),
+            image_delay_nanos: AtomicU64::new(0),
+            tmdb_keys: Mutex::new(TmdbKeys::Both),
+        });
+        let instance_stop = Arc::clone(&stop);
+        let instance_state = Arc::clone(&state);
+        let instance_handle = thread::spawn(move || {
+            accept_loop(
+                instance_listener,
+                instance_stop,
+                instance_state,
+                MockHost::Instance,
+            )
+        });
+        let images_stop = Arc::clone(&stop);
+        let images_state = Arc::clone(&state);
+        let images_handle = thread::spawn(move || {
+            accept_loop(
+                images_listener,
+                images_stop,
+                images_state,
+                MockHost::Images,
+            )
+        });
+        Ok(Self {
+            origin,
+            base_url,
+            images_origin,
+            stop,
+            state,
+            instance_addr,
+            images_addr,
+            instance_handle: Some(instance_handle),
+            images_handle: Some(images_handle),
+        })
+    }
+
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+
+    pub fn images_origin(&self) -> &str {
+        &self.images_origin
+    }
+
+    pub fn default_config(&self) -> AioConfig {
+        AioConfig {
+            base_url: self.base_url.clone(),
+            uuid: USERS[0].uuid.to_string(),
+            password: USERS[0].pass.to_string(),
+            active_profile_id: Some(USERS[0].id.to_string()),
+            default_audio_lang: None,
+            default_sub_lang: None,
+            auto_play_first_stream: false,
+            top10_mode: None,
+            top10_catalog_ids: Vec::new(),
+            tmdb_api_key: None,
+            default_volume: None,
+            poster_labels_enabled: None,
+        }
+    }
+
+    pub fn set_image_delay(&self, delay: Duration) {
+        let nanos = delay.as_nanos().min(u64::MAX as u128) as u64;
+        self.state
+            .image_delay_nanos
+            .store(nanos, Ordering::Release);
+    }
+
+    pub fn requests(&self) -> Vec<RecordedRequest> {
+        self.state.requests.lock().unwrap().clone()
+    }
+
+    pub fn clear_requests(&self) {
+        self.state.requests.lock().unwrap().clear();
+        self.state
+            .max_open_image_requests
+            .store(0, Ordering::SeqCst);
+    }
+
+    pub fn max_open_image_requests(&self) -> usize {
+        self.state
+            .max_open_image_requests
+            .load(Ordering::SeqCst)
+    }
+
+    pub fn set_tmdb_keys(&self, keys: TmdbKeys) {
+        *self.state.tmdb_keys.lock().unwrap() = keys;
+    }
+}
+
+impl Drop for MockJellyfinServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let _ = TcpStream::connect_timeout(&self.instance_addr, Duration::from_millis(200));
+        let _ = TcpStream::connect_timeout(&self.images_addr, Duration::from_millis(200));
+        if let Some(handle) = self.instance_handle.take() {
+            let _ = handle.join();
+        }
+        if let Some(handle) = self.images_handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn accept_loop(
+    listener: TcpListener,
+    stop: Arc<AtomicBool>,
+    state: Arc<ServerState>,
+    host: MockHost,
+) {
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                let state = Arc::clone(&state);
+                thread::spawn(move || handle_connection(stream, state, host));
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+fn header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.as_str())
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn decode_query(input: &str) -> String {
+    percent_decode(input).replace('+', " ")
+}
+
+fn query_param(target: &str, name: &str) -> Option<String> {
+    let (_, query) = target.split_once('?')?;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = match pair.split_once('=') {
+            Some((k, v)) => (k, v),
+            None => (pair, ""),
+        };
+        if decode_query(k) == name {
+            return Some(decode_query(v));
+        }
+    }
+    None
+}
+
+fn path_segments(rest: &str) -> Option<Vec<String>> {
+    let trimmed = rest.strip_prefix('/')?;
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parts: Vec<String> = trimmed.split('/').map(percent_decode).collect();
+    if parts.iter().any(|p| p.is_empty()) {
+        return None;
+    }
+    Some(parts)
+}
+
+fn parse_item_image_from_segs(segs: &[String]) -> Option<(String, String)> {
+    if (segs.len() == 4 || segs.len() == 5) && segs[0] == "Items" && segs[2] == "Images" {
+        return Some((segs[1].clone(), segs[3].clone()));
+    }
+    None
+}
+
+fn user_avatar_id(segs: &[String]) -> Option<String> {
+    if segs.len() == 4 && segs[0] == "Users" && segs[2] == "Images" && segs[3] == "Primary"
+    {
+        return Some(segs[1].clone());
+    }
+    None
+}
+
+fn user_exists(id: &str) -> bool {
+    USERS.iter().any(|u| u.id == id)
+}
+
+fn is_valid_emby_token(tok: &str) -> bool {
+    USERS.iter().any(|u| tok == u.auth_token || tok == u.profile_token)
+}
+
+fn is_authorized(target: &str, headers: &[(String, String)]) -> bool {
+    if let Some(tok) = header_value(headers, "X-Emby-Token") {
+        if is_valid_emby_token(tok) {
+            return true;
+        }
+    }
+    if let Some(key) = query_param(target, "api_key") {
+        if is_valid_emby_token(&key) {
+            return true;
+        }
+    }
+    false
+}
+
+fn basic_auth_user(headers: &[(String, String)]) -> Option<&'static UserDef> {
+    let raw = header_value(headers, "Authorization")?.trim();
+    let encoded = raw.strip_prefix("Basic ")?.trim();
+    USERS.iter().find(|u| {
+        let expected = base64_encode(format!("{}:{}", u.uuid, u.pass).as_bytes());
+        encoded == expected
+    })
+}
+
+fn tmdb_authorized(target: &str, headers: &[(String, String)]) -> bool {
+    if let Some(auth) = header_value(headers, "Authorization") {
+        let trimmed = auth.trim();
+        if let Some(tok) = trimmed
+            .strip_prefix("Bearer ")
+            .or_else(|| trimmed.strip_prefix("bearer "))
+        {
+            if tok.trim() == MOCK_TMDB_ACCESS_TOKEN {
+                return true;
+            }
+        }
+    }
+    if let Some(key) = query_param(target, "api_key") {
+        if key == MOCK_TMDB_API_KEY {
+            return true;
+        }
+    }
+    false
+}
+
+enum BodyBytes {
+    Owned(Vec<u8>),
+    Static(&'static [u8]),
+}
+
+impl BodyBytes {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            BodyBytes::Owned(v) => v.as_slice(),
+            BodyBytes::Static(s) => s,
+        }
+    }
+}
+
+struct HttpResponse {
+    status: &'static str,
+    content_type: &'static str,
+    body: BodyBytes,
+    headers: Vec<(String, String)>,
+}
+
+impl HttpResponse {
+    fn json(status: &'static str, value: Value) -> Self {
+        let body = serde_json::to_vec(&value).unwrap_or_default();
+        Self {
+            status,
+            content_type: "application/json",
+            body: BodyBytes::Owned(body),
+            headers: Vec::new(),
+        }
+    }
+
+    fn empty(status: &'static str, content_type: &'static str) -> Self {
+        Self {
+            status,
+            content_type,
+            body: BodyBytes::Owned(Vec::new()),
+            headers: Vec::new(),
+        }
+    }
+
+    fn static_bytes(status: &'static str, content_type: &'static str, bytes: &'static [u8]) -> Self {
+        Self {
+            status,
+            content_type,
+            body: BodyBytes::Static(bytes),
+            headers: Vec::new(),
+        }
+    }
+
+    fn with_header(mut self, name: &str, value: String) -> Self {
+        self.headers.push((name.to_string(), value));
+        self
+    }
+}
+
+enum Action {
+    Response(HttpResponse),
+    Mp4 { range: Option<String> },
+}
+
+fn unauthorized() -> HttpResponse {
+    HttpResponse::json(
+        "401 Unauthorized",
+        json!({"success": false, "error": "Unauthorized"}),
+    )
+}
+
+fn not_found() -> HttpResponse {
+    HttpResponse::empty("404 Not Found", "text/plain")
+}
+
+fn tmdb_unauthorized() -> HttpResponse {
+    HttpResponse::json(
+        "401 Unauthorized",
+        json!({"success": false, "status_code": 7, "status_message": "Invalid API key"}),
+    )
+}
+
+fn tmdb_not_found() -> HttpResponse {
+    HttpResponse::json(
+        "404 Not Found",
+        json!({
+            "success": false,
+            "status_code": 34,
+            "status_message": "The resource you requested could not be found."
+        }),
+    )
+}
+
+fn auth_response(user: &UserDef, token: &str) -> Value {
+    json!({
+        "AccessToken": token,
+        "User": {
+            "Id": user.id,
+            "Name": user.name,
+            "PrimaryImageTag": user.avatar_tag,
+        }
+    })
+}
+
+fn users_json() -> Value {
+    Value::Array(
+        USERS
+            .iter()
+            .map(|u| {
+                json!({
+                    "Id": u.id,
+                    "Name": u.name,
+                    "PrimaryImageTag": u.avatar_tag,
+                })
+            })
+            .collect(),
+    )
+}
+
+fn api_user_json(state: &ServerState, user: &UserDef) -> Value {
+    let keys = *state.tmdb_keys.lock().unwrap();
+    let mut user_data = serde_json::Map::new();
+    user_data.insert("uuid".to_string(), json!(user.uuid));
+    user_data.insert("name".to_string(), json!(user.name));
+    match keys {
+        TmdbKeys::None => {}
+        TmdbKeys::ApiKey => {
+            user_data.insert("tmdbApiKey".to_string(), json!(MOCK_TMDB_API_KEY));
+        }
+        TmdbKeys::AccessToken => {
+            user_data.insert(
+                "tmdbAccessToken".to_string(),
+                json!(MOCK_TMDB_ACCESS_TOKEN),
+            );
+        }
+        TmdbKeys::Both => {
+            user_data.insert("tmdbApiKey".to_string(), json!(MOCK_TMDB_API_KEY));
+            user_data.insert(
+                "tmdbAccessToken".to_string(),
+                json!(MOCK_TMDB_ACCESS_TOKEN),
+            );
+        }
+    }
+    json!({
+        "success": true,
+        "detail": Value::Null,
+        "data": {
+            "userData": Value::Object(user_data),
+            "encryptedPassword": "mock-encrypted-password",
+        }
+    })
+}
+
+fn views_json(dataset: &Dataset) -> Value {
+    let items: Vec<Value> = dataset
+        .catalogs
+        .iter()
+        .map(|c| {
+            let mut obj = json!({
+                "Id": c.id,
+                "Name": c.name,
+                "CollectionType": c.collection_type,
+                "Type": "CollectionFolder",
+            });
+            if c.genre_required {
+                obj["aiostreams"] = json!({"genreRequired": true});
+            }
+            obj
+        })
+        .collect();
+    json!({"Items": items})
+}
+
+fn movie_series_json(item: &ItemInfo) -> Value {
+    let mut tags = serde_json::Map::new();
+    if item.has.primary {
+        tags.insert("Primary".to_string(), json!(primary_tag(&item.id)));
+    }
+    if item.has.logo {
+        tags.insert("Logo".to_string(), json!(logo_tag(&item.id)));
+    }
+    if item.has.thumb {
+        tags.insert("Thumb".to_string(), json!(thumb_tag(&item.id)));
+    }
+    let backdrop_tags = if item.has.backdrop {
+        vec![backdrop_tag(&item.id)]
+    } else {
+        Vec::new()
+    };
+    let item_type = match item.kind {
+        ItemKind::Movie => "Movie",
+        ItemKind::Series => "Series",
+    };
+    let people: Vec<Value> = item
+        .people
+        .iter()
+        .map(|n| json!({"Name": n, "Type": "Actor"}))
+        .collect();
+    json!({
+        "Id": item.id,
+        "Name": item.name,
+        "Type": item_type,
+        "Overview": item.overview,
+        "ProductionYear": item.year,
+        "CommunityRating": item.rating,
+        "Genres": item.genres,
+        "People": people,
+        "ProviderIds": {"Imdb": item.imdb_id, "Tmdb": item.tmdb_id},
+        "ImageTags": Value::Object(tags),
+        "BackdropImageTags": backdrop_tags,
+    })
+}
+
+fn episode_json(dataset: &Dataset, ep: &EpisodeInfo) -> Value {
+    let series = dataset
+        .items
+        .get(&ep.series_id)
+        .expect("episode series exists");
+    let mut tags = serde_json::Map::new();
+    if ep.own_image {
+        tags.insert("Primary".to_string(), json!(primary_tag(&ep.id)));
+    }
+    let mut obj = json!({
+        "Id": ep.id,
+        "Name": ep.name,
+        "Type": "Episode",
+        "Overview": ep.overview,
+        "RunTimeTicks": ep.runtime_ticks,
+        "PremiereDate": ep.premiere_date,
+        "IndexNumber": ep.episode,
+        "ParentIndexNumber": ep.season,
+        "SeriesId": series.id,
+        "SeriesName": series.name,
+        "ImageTags": Value::Object(tags),
+        "BackdropImageTags": [],
+    });
+    if series.has.logo {
+        obj["ParentLogoItemId"] = json!(series.id);
+        obj["ParentLogoImageTag"] = json!(logo_tag(&series.id));
+    }
+    if series.has.thumb {
+        obj["ParentThumbItemId"] = json!(series.id);
+        obj["ParentThumbImageTag"] = json!(thumb_tag(&series.id));
+    }
+    if series.has.backdrop {
+        obj["ParentBackdropItemId"] = json!(series.id);
+        obj["ParentBackdropImageTags"] = json!([backdrop_tag(&series.id)]);
+    }
+    if series.has.primary {
+        obj["SeriesPrimaryImageTag"] = json!(primary_tag(&series.id));
+    }
+    obj
+}
+
+fn resume_json(dataset: &Dataset) -> Value {
+    let entries: [(&str, f32, u64); 5] = [
+        (EPISODE_WITH_IMAGE, 42.0, 12_000_000_000),
+        (MOVIE_WITH_THUMB, 65.5, 30_000_000_000),
+        (EPISODE_WITHOUT_IMAGE, 18.0, 3_000_000_000),
+        (MOVIE_ONLY_BACKDROP, 55.0, 24_000_000_000),
+        (MOVIE_NO_IMAGES, 25.0, 9_000_000_000),
+    ];
+    let items: Vec<Value> = entries
+        .iter()
+        .filter_map(|&(id, pct, ticks)| {
+            let mut obj = if let Some(item) = dataset.items.get(id) {
+                movie_series_json(item)
+            } else {
+                episode_json(dataset, dataset.episodes.get(id)?)
+            };
+            obj["UserData"] = json!({
+                "PlayedPercentage": pct,
+                "PlaybackPositionTicks": ticks,
+            });
+            Some(obj)
+        })
+        .collect();
+    json!({"Items": items})
+}
+
+fn playback_info_json() -> Value {
+    json!({
+        "MediaSources": [
+            {
+                "Id": "ms-remux-4k",
+                "Name": "Versione 4K Remux (inventata)",
+                "Container": "mkv",
+                "Size": 21_474_836_480u64,
+                "DirectStreamUrl": "/media/sample.mp4",
+                "MediaStreams": [
+                    {"Type": "Video", "Codec": "hevc", "Width": 3840, "Height": 2160, "VideoRange": "HDR", "VideoRangeType": "DOVIWithHDR10"},
+                    {"Type": "Audio", "Codec": "aac", "Language": "eng", "Channels": 2, "IsDefault": false},
+                    {"Type": "Audio", "Codec": "truehd", "Language": "ita", "Channels": 8, "IsDefault": true, "AudioSpatialFormat": "DolbyAtmos", "DisplayTitle": "Italiano TrueHD 7.1 Atmos"},
+                    {"Type": "Subtitle", "Language": "eng"},
+                    {"Type": "Subtitle", "Language": "ita"}
+                ]
+            },
+            {
+                "Id": "ms-1080p",
+                "Name": "Versione 1080p (inventata)",
+                "Container": "mkv",
+                "Size": 3_221_225_472u64,
+                "DirectStreamUrl": "/media/sample.mp4",
+                "MediaStreams": [
+                    {"Type": "Video", "Codec": "h264", "Width": 1920, "Height": 1080, "VideoRange": "SDR", "VideoRangeType": "SDR"},
+                    {"Type": "Audio", "Codec": "eac3", "Language": "eng", "Channels": 6}
+                ]
+            }
+        ]
+    })
+}
+
+fn item_image_file(dataset: &Dataset, item_id: &str, img_type: &str) -> Option<(String, &'static str)> {
+    let lower = img_type.to_ascii_lowercase();
+    if let Some(item) = dataset.items.get(item_id) {
+        if item.always_404 {
+            return None;
+        }
+        return match lower.as_str() {
+            "primary" if item.has.primary => Some((poster_file(item.seed), "w300")),
+            "logo" if item.has.logo => Some((logo_file(item), "w500")),
+            "thumb" if item.has.thumb => Some((thumb_file(item.seed), "w560")),
+            "backdrop" if item.has.backdrop => Some((backdrop_file(item.seed), "w960")),
+            _ => None,
+        };
+    }
+    if let Some(ep) = dataset.episodes.get(item_id) {
+        if lower == "primary" && ep.own_image {
+            return Some((still_file_for_id(&ep.id), "w360"));
+        }
+    }
+    None
+}
+
+struct LogoSpec {
+    iso: Option<&'static str>,
+    file: String,
+}
+
+fn tmdb_logo_specs(item: &ItemInfo) -> Vec<LogoSpec> {
+    match item.id.as_str() {
+        MOVIE_NO_LOGO => vec![
+            LogoSpec {
+                iso: Some("it"),
+                file: "logo_00.png".to_string(),
+            },
+            LogoSpec {
+                iso: Some("en"),
+                file: "logo_01.png".to_string(),
+            },
+            LogoSpec {
+                iso: None,
+                file: "logo_02.png".to_string(),
+            },
+        ],
+        MOVIE_ONLY_BACKDROP => vec![LogoSpec {
+            iso: Some("en"),
+            file: "logo_03.png".to_string(),
+        }],
+        SERIES_NO_LOGO => vec![LogoSpec {
+            iso: Some("it"),
+            file: "logo_04.png".to_string(),
+        }],
+        _ if item.has.logo => vec![LogoSpec {
+            iso: Some("it"),
+            file: logo_file(item),
+        }],
+        _ => Vec::new(),
+    }
+}
+
+fn language_allowed(iso: Option<&str>, filter: Option<&str>) -> bool {
+    let Some(filter) = filter else {
+        return true;
+    };
+    if filter.trim().is_empty() {
+        return true;
+    }
+    filter.split(',').map(str::trim).any(|tok| {
+        if tok == "null" {
+            iso.is_none()
+        } else {
+            iso == Some(tok)
+        }
+    })
+}
+
+fn vote_average(seed: usize) -> f64 {
+    5.0 + ((seed % 45) as f64) / 10.0
+}
+
+fn tmdb_element(
+    assets: &'static Assets,
+    file: &str,
+    iso: Option<&'static str>,
+    vote: f64,
+) -> Value {
+    let (width, height) = assets
+        .images
+        .get(file)
+        .map(|a| (a.width, a.height))
+        .unwrap_or((0, 0));
+    json!({
+        "file_path": format!("/{file}"),
+        "iso_639_1": iso,
+        "width": width,
+        "height": height,
+        "vote_average": vote,
+    })
+}
+
+fn tmdb_id_value(tmdb_id: &str) -> Value {
+    match tmdb_id.parse::<u64>() {
+        Ok(n) => Value::from(n),
+        Err(_) => Value::String(tmdb_id.to_string()),
+    }
+}
+
+fn tmdb_item_images_json(
+    assets: &'static Assets,
+    item: &ItemInfo,
+    filter: Option<&str>,
+) -> Value {
+    let logos: Vec<Value> = tmdb_logo_specs(item)
+        .into_iter()
+        .filter(|s| language_allowed(s.iso, filter))
+        .map(|s| tmdb_element(assets, &s.file, s.iso, vote_average(item.seed)))
+        .collect();
+    let mut backdrops = Vec::new();
+    if item.has.backdrop && language_allowed(None, filter) {
+        backdrops.push(tmdb_element(
+            assets,
+            &backdrop_file(item.seed),
+            None,
+            vote_average(item.seed + 7),
+        ));
+    }
+    let mut posters = Vec::new();
+    if item.has.primary && language_allowed(Some("it"), filter) {
+        posters.push(tmdb_element(
+            assets,
+            &poster_file(item.seed),
+            Some("it"),
+            vote_average(item.seed + 13),
+        ));
+    }
+    json!({
+        "id": tmdb_id_value(&item.tmdb_id),
+        "logos": logos,
+        "backdrops": backdrops,
+        "posters": posters,
+    })
+}
+
+fn counts_as_open_image(host: MockHost, method: &str, path: &str) -> bool {
+    if method != "GET" && method != "HEAD" {
+        return false;
+    }
+    match host {
+        MockHost::Instance => {
+            let Some(rest) = path.strip_prefix("/jellyfin") else {
+                return false;
+            };
+            let Some(segs) = path_segments(rest) else {
+                return false;
+            };
+            parse_item_image_from_segs(&segs).is_some()
+        }
+        MockHost::Images => {
+            let Some(rest) = path.strip_prefix("/t/p/") else {
+                return false;
+            };
+            match rest.split_once('/') {
+                Some((size, file)) => !size.is_empty() && !file.is_empty() && !file.contains('/'),
+                None => false,
+            }
+        }
+    }
+}
+
+fn read_request(
+    stream: &TcpStream,
+    state: &ServerState,
+    host: MockHost,
+) -> Option<(String, String, Vec<(String, String)>, Vec<u8>, usize)> {
+    let mut reader = BufReader::new(stream);
+    let mut request_line = String::new();
+    if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+        return None;
+    }
+    let line = request_line.trim_end_matches(['\r', '\n']);
+    let mut parts = line.split_whitespace();
+    let method = parts.next().unwrap_or("").to_string();
+    let target = parts.next().unwrap_or("/").to_string();
+    if method.is_empty() {
+        return None;
+    }
+    let mut headers: Vec<(String, String)> = Vec::new();
+    for _ in 0..200 {
+        let mut header_line = String::new();
+        match reader.read_line(&mut header_line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                let trimmed = header_line.trim_end_matches(['\r', '\n']);
+                if trimmed.is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = trimmed.split_once(':') {
+                    headers.push((k.trim().to_string(), v.trim().to_string()));
+                }
+            }
+        }
+    }
+    let received_at = Instant::now();
+    let record_index = state.record(RecordedRequest {
+        host,
+        method: method.clone(),
+        target: target.clone(),
+        headers: headers.clone(),
+        received_at,
+        answered_at: None,
+    });
+    let content_length = header_value(&headers, "Content-Length")
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(0)
+        .min(16 * 1024 * 1024);
+    let mut body = vec![0u8; content_length];
+    if !body.is_empty() && reader.read_exact(&mut body).is_err() {
+        return None;
+    }
+    Some((method, target, headers, body, record_index))
+}
+
+fn handle_connection(stream: TcpStream, state: Arc<ServerState>, host: MockHost) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let Some((method, target, headers, body, record_index)) =
+        read_request(&stream, &state, host)
+    else {
+        return;
+    };
+    let path = target.split('?').next().unwrap_or("/").to_string();
+    let is_head = method == "HEAD";
+    let counted_image = counts_as_open_image(host, &method, &path);
+    if counted_image {
+        let open = state.open_image_requests.fetch_add(1, Ordering::SeqCst) + 1;
+        state.max_open_image_requests.fetch_max(open, Ordering::SeqCst);
+    }
+    let action = match host {
+        MockHost::Instance => dispatch_instance(&state, &method, &target, &path, &headers, &body),
+        MockHost::Images => dispatch_images(&state, &method, &target, &path, &headers),
+    };
+    state.mark_answered(record_index);
+    if counted_image {
+        state.open_image_requests.fetch_sub(1, Ordering::SeqCst);
+    }
+    let mut stream = stream;
+    match action {
+        Action::Response(resp) => {
+            let extra: Vec<(&str, &str)> = resp
+                .headers
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            write_response(
+                &mut stream,
+                resp.status,
+                resp.content_type,
+                resp.body.as_slice(),
+                is_head,
+                &extra,
+            );
+        }
+        Action::Mp4 { range } => {
+            serve_ranged_mp4(
+                &mut stream,
+                &state.assets.sample_mp4,
+                range.as_deref(),
+                is_head,
+            );
+        }
+    }
+}
+
+fn dispatch_instance(
+    state: &ServerState,
+    method: &str,
+    target: &str,
+    path: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+) -> Action {
+    let is_head = method == "HEAD";
+    let is_get = method == "GET" || is_head;
+
+    if path == "/api/v1/user" {
+        if !is_get {
+            return Action::Response(not_found());
+        }
+        return match basic_auth_user(headers) {
+            Some(user) => Action::Response(HttpResponse::json(
+                "200 OK",
+                api_user_json(state, user),
+            )),
+            None => Action::Response(HttpResponse::json(
+                "401 Unauthorized",
+                json!({"success": false, "detail": "Unauthorized", "data": null}),
+            )),
+        };
+    }
+
+    let Some(rest) = path.strip_prefix("/jellyfin") else {
+        return Action::Response(not_found());
+    };
+    let Some(segs) = path_segments(rest) else {
+        return Action::Response(not_found());
+    };
+
+    if method == "POST" && segs.len() == 2 && segs[0] == "Users" && segs[1] == "AuthenticateByName"
+    {
+        let parsed = serde_json::from_slice::<Value>(body).ok();
+        let username = parsed
+            .as_ref()
+            .and_then(|v| v.get("Username"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let pw = parsed
+            .as_ref()
+            .and_then(|v| v.get("Pw"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if let Some(user) = USERS
+            .iter()
+            .find(|u| u.uuid == username && u.pass == pw)
+        {
+            return Action::Response(HttpResponse::json(
+                "200 OK",
+                auth_response(user, user.auth_token),
+            ));
+        }
+        return Action::Response(HttpResponse::json(
+            "401 Unauthorized",
+            json!({"success": false, "error": "Unauthorized"}),
+        ));
+    }
+
+    if is_get {
+        if let Some((item_id, img_type)) = parse_item_image_from_segs(&segs) {
+            if let Some((file, size)) = item_image_file(&state.assets.dataset, &item_id, &img_type)
+            {
+                let delay = state.image_delay();
+                if !delay.is_zero() {
+                    thread::sleep(delay);
+                }
+                let location = format!("{}/t/p/{}/{}", state.images_origin, size, file);
+                return Action::Response(
+                    HttpResponse::empty("302 Found", "text/plain")
+                        .with_header("Location", location),
+                );
+            }
+            return Action::Response(HttpResponse::empty("404 Not Found", "text/plain"));
+        }
+        if let Some(uid) = user_avatar_id(&segs) {
+            if let Some(idx) = USERS.iter().position(|u| u.id == uid) {
+                let name = format!("avatar_{}.png", idx + 1);
+                if let Some(asset) = state.assets.images.get(&name) {
+                    return Action::Response(HttpResponse::static_bytes(
+                        "200 OK",
+                        "image/png",
+                        asset.bytes.as_slice(),
+                    ));
+                }
+            }
+            return Action::Response(HttpResponse::empty("404 Not Found", "text/plain"));
+        }
+        if segs.len() == 2 && segs[0] == "media" && segs[1] == "sample.mp4" {
+            return Action::Mp4 {
+                range: header_value(headers, "Range").map(str::to_string),
+            };
+        }
+    }
+
+    if method == "POST" && segs.len() == 2 && segs[0] == "AIOStreams" && segs[1] == "Token" {
+        if !is_authorized(target, headers) {
+            return Action::Response(unauthorized());
+        }
+        let parsed = serde_json::from_slice::<Value>(body).ok();
+        let user_id = parsed
+            .as_ref()
+            .and_then(|v| v.get("UserId"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if let Some(user) = USERS.iter().find(|u| u.id == user_id) {
+            return Action::Response(HttpResponse::json(
+                "200 OK",
+                auth_response(user, user.profile_token),
+            ));
+        }
+        return Action::Response(HttpResponse::empty("404 Not Found", "text/plain"));
+    }
+
+    if is_get {
+        if segs.len() == 1 && segs[0] == "Users" {
+            if !is_authorized(target, headers) {
+                return Action::Response(unauthorized());
+            }
+            return Action::Response(HttpResponse::json("200 OK", users_json()));
+        }
+        if segs.len() == 3 && segs[0] == "Users" && segs[2] == "Views" {
+            if !is_authorized(target, headers) {
+                return Action::Response(unauthorized());
+            }
+            if !user_exists(&segs[1]) {
+                return Action::Response(HttpResponse::empty("404 Not Found", "text/plain"));
+            }
+            return Action::Response(HttpResponse::json(
+                "200 OK",
+                views_json(&state.assets.dataset),
+            ));
+        }
+        if segs.len() == 4
+            && segs[0] == "Users"
+            && segs[2] == "Items"
+            && segs[3] == "Resume"
+        {
+            if !is_authorized(target, headers) {
+                return Action::Response(unauthorized());
+            }
+            if !user_exists(&segs[1]) {
+                return Action::Response(HttpResponse::empty("404 Not Found", "text/plain"));
+            }
+            return Action::Response(HttpResponse::json(
+                "200 OK",
+                resume_json(&state.assets.dataset),
+            ));
+        }
+        if segs.len() == 3 && segs[0] == "Users" && segs[2] == "Items" {
+            if !is_authorized(target, headers) {
+                return Action::Response(unauthorized());
+            }
+            if !user_exists(&segs[1]) {
+                return Action::Response(HttpResponse::empty("404 Not Found", "text/plain"));
+            }
+            return handle_items_query(state, target);
+        }
+        if segs.len() == 3 && segs[0] == "Shows" && segs[2] == "Seasons" {
+            if !is_authorized(target, headers) {
+                return Action::Response(unauthorized());
+            }
+            let dataset = &state.assets.dataset;
+            if let Some(series) = dataset
+                .items
+                .get(&segs[1])
+                .filter(|it| it.kind == ItemKind::Series)
+            {
+                let items = [1u32, 2u32]
+                    .iter()
+                    .map(|&n| {
+                        json!({
+                            "Id": season_id(&series.id, n),
+                            "Name": format!("Stagione {n}"),
+                            "Type": "Season",
+                            "IndexNumber": n,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                return Action::Response(HttpResponse::json(
+                    "200 OK",
+                    json!({"Items": items}),
+                ));
+            }
+            return Action::Response(HttpResponse::empty("404 Not Found", "text/plain"));
+        }
+        if segs.len() == 3 && segs[0] == "Shows" && segs[2] == "Episodes" {
+            if !is_authorized(target, headers) {
+                return Action::Response(unauthorized());
+            }
+            let dataset = &state.assets.dataset;
+            let Some(series) = dataset
+                .items
+                .get(&segs[1])
+                .filter(|it| it.kind == ItemKind::Series)
+            else {
+                return Action::Response(HttpResponse::empty("404 Not Found", "text/plain"));
+            };
+            let season_param = query_param(target, "SeasonId").unwrap_or_default();
+            let Some(season_num) = [1u32, 2u32]
+                .into_iter()
+                .find(|&n| season_id(&series.id, n) == season_param)
+            else {
+                return Action::Response(HttpResponse::empty("404 Not Found", "text/plain"));
+            };
+            let mut items = Vec::with_capacity(8);
+            for ep in 1..=8u32 {
+                if let Some(ep_id) = dataset
+                    .episode_index
+                    .get(&(series.id.clone(), season_num, ep))
+                    .and_then(|id| dataset.episodes.get(id))
+                {
+                    items.push(episode_json(dataset, ep_id));
+                }
+            }
+            return Action::Response(HttpResponse::json("200 OK", json!({"Items": items})));
+        }
+    }
+
+    if method == "POST" && segs.len() == 3 && segs[0] == "Items" && segs[2] == "PlaybackInfo" {
+        if !is_authorized(target, headers) {
+            return Action::Response(unauthorized());
+        }
+        let dataset = &state.assets.dataset;
+        if dataset.items.contains_key(&segs[1]) || dataset.episodes.contains_key(&segs[1]) {
+            return Action::Response(HttpResponse::json("200 OK", playback_info_json()));
+        }
+        return Action::Response(HttpResponse::empty("404 Not Found", "text/plain"));
+    }
+
+    if method == "POST"
+        && segs.len() >= 2
+        && segs[0] == "Sessions"
+        && segs[1] == "Playing"
+        && (segs.len() == 2 || (segs.len() == 3 && (segs[2] == "Progress" || segs[2] == "Stopped")))
+    {
+        if !is_authorized(target, headers) {
+            return Action::Response(unauthorized());
+        }
+        return Action::Response(HttpResponse::empty("204 No Content", "text/plain"));
+    }
+
+    if method == "POST" || method == "DELETE" {
+        let matches_action = (segs.len() == 2
+            && (segs[0] == "UserFavoriteItems" || segs[0] == "UserPlayedItems"))
+            || (segs.len() == 3
+                && segs[0] == "UserItems"
+                && (segs[2] == "Rating" || segs[2] == "UserData"));
+        if matches_action {
+            if !is_authorized(target, headers) {
+                return Action::Response(unauthorized());
+            }
+            return Action::Response(HttpResponse::empty("204 No Content", "text/plain"));
+        }
+    }
+
+    Action::Response(HttpResponse::empty("404 Not Found", "text/plain"))
+}
+
+fn handle_items_query(state: &ServerState, target: &str) -> Action {
+    let dataset = &state.assets.dataset;
+    let limit = query_param(target, "Limit").and_then(|v| v.parse::<usize>().ok());
+    let mut ids: Vec<String> = if let Some(term) = query_param(target, "SearchTerm") {
+        let needle = term.to_lowercase();
+        dataset
+            .all_title_ids
+            .iter()
+            .filter(|id| {
+                dataset
+                    .items
+                    .get(*id)
+                    .map(|it| it.name.to_lowercase().contains(&needle))
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect()
+    } else if let Some(parent) = query_param(target, "ParentId") {
+        dataset
+            .catalogs
+            .iter()
+            .find(|c| c.id == parent)
+            .map(|c| c.item_ids.clone())
+            .unwrap_or_default()
+    } else {
+        dataset.all_title_ids.clone()
+    };
+    if let Some(limit) = limit {
+        ids.truncate(limit);
+    }
+    let items: Vec<Value> = ids
+        .iter()
+        .filter_map(|id| dataset.items.get(id))
+        .map(movie_series_json)
+        .collect();
+    Action::Response(HttpResponse::json("200 OK", json!({"Items": items})))
+}
+
+fn dispatch_images(
+    state: &ServerState,
+    method: &str,
+    target: &str,
+    path: &str,
+    headers: &[(String, String)],
+) -> Action {
+    let is_get = method == "GET" || method == "HEAD";
+    if is_get {
+        if let Some(rest) = path.strip_prefix("/t/p/") {
+            if let Some((_size, file)) = rest.split_once('/') {
+                if !file.contains('/') {
+                    if let Some(asset) = state.assets.images.get(file) {
+                        let delay = state.image_delay();
+                        if !delay.is_zero() {
+                            thread::sleep(delay);
+                        }
+                        return Action::Response(HttpResponse::static_bytes(
+                            "200 OK",
+                            "image/png",
+                            asset.bytes.as_slice(),
+                        ));
+                    }
+                    return Action::Response(HttpResponse::empty("404 Not Found", "text/plain"));
+                }
+            }
+            return Action::Response(HttpResponse::empty("404 Not Found", "text/plain"));
+        }
+    }
+    if path.starts_with("/3/") {
+        if !is_get {
+            return Action::Response(tmdb_not_found());
+        }
+        if !tmdb_authorized(target, headers) {
+            return Action::Response(tmdb_unauthorized());
+        }
+        return dispatch_tmdb(state, target, path);
+    }
+    Action::Response(HttpResponse::empty("404 Not Found", "text/plain"))
+}
+
+fn dispatch_tmdb(state: &ServerState, target: &str, path: &str) -> Action {
+    let dataset = &state.assets.dataset;
+    let assets = state.assets;
+    let filter = query_param(target, "include_image_language");
+    let Some(segs) = path_segments(path) else {
+        return Action::Response(tmdb_not_found());
+    };
+    let parts: Vec<&str> = segs.iter().map(String::as_str).collect();
+
+    if parts.len() == 4
+        && parts[0] == "3"
+        && parts[3] == "images"
+        && (parts[1] == "movie" || parts[1] == "tv")
+    {
+        let wanted = if parts[1] == "movie" {
+            ItemKind::Movie
+        } else {
+            ItemKind::Series
+        };
+        let id = parts[2];
+        return match dataset
+            .by_tmdb
+            .get(id)
+            .and_then(|item_id| dataset.items.get(item_id))
+            .filter(|it| it.kind == wanted)
+        {
+            Some(item) => Action::Response(HttpResponse::json(
+                "200 OK",
+                tmdb_item_images_json(assets, item, filter.as_deref()),
+            )),
+            None => Action::Response(tmdb_not_found()),
+        };
+    }
+
+    if parts.len() == 8
+        && parts[0] == "3"
+        && parts[1] == "tv"
+        && parts[3] == "season"
+        && parts[5] == "episode"
+        && parts[7] == "images"
+    {
+        let Some(series) = dataset
+            .by_tmdb
+            .get(parts[2])
+            .and_then(|item_id| dataset.items.get(item_id))
+            .filter(|it| it.kind == ItemKind::Series)
+        else {
+            return Action::Response(tmdb_not_found());
+        };
+        let (Ok(season), Ok(episode)) = (parts[4].parse::<u32>(), parts[6].parse::<u32>())
+        else {
+            return Action::Response(tmdb_not_found());
+        };
+        if !(1..=2).contains(&season) || !(1..=8).contains(&episode) {
+            return Action::Response(tmdb_not_found());
+        }
+        let Some(ep) = dataset
+            .episode_index
+            .get(&(series.id.clone(), season, episode))
+            .and_then(|id| dataset.episodes.get(id))
+        else {
+            return Action::Response(tmdb_not_found());
+        };
+        let mut stills = Vec::new();
+        if !ep.own_image && language_allowed(None, filter.as_deref()) {
+            let file = still_file_for_id(&ep.id);
+            stills.push(tmdb_element(
+                assets,
+                &file,
+                None,
+                vote_average(series.seed + episode as usize),
+            ));
+        }
+        return Action::Response(HttpResponse::json(
+            "200 OK",
+            json!({
+                "id": tmdb_id_value(&series.tmdb_id),
+                "stills": stills,
+            }),
+        ));
+    }
+
+    if parts.len() == 3 && parts[0] == "3" && parts[1] == "find" {
+        if let Some(item) = dataset
+            .by_imdb
+            .get(parts[2])
+            .and_then(|item_id| dataset.items.get(item_id))
+        {
+            let id_value = tmdb_id_value(&item.tmdb_id);
+            let body = match item.kind {
+                ItemKind::Movie => json!({
+                    "movie_results": [{"id": id_value}],
+                    "tv_results": [],
+                }),
+                ItemKind::Series => json!({
+                    "movie_results": [],
+                    "tv_results": [{"id": id_value}],
+                }),
+            };
+            return Action::Response(HttpResponse::json("200 OK", body));
+        }
+        return Action::Response(tmdb_not_found());
+    }
+
+    Action::Response(tmdb_not_found())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::aiostreams::AioStreamsClient;
+    use crate::types::ImageRgba;
+    use std::io::Write;
+    use std::sync::Barrier;
+
+    fn authority(url: &str) -> &str {
+        url.strip_prefix("http://").unwrap_or(url)
+    }
+
+    fn raw_http(
+        authority: &str,
+        method: &str,
+        target: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> (u16, HashMap<String, String>, Vec<u8>) {
+        let mut stream = TcpStream::connect(authority).expect("connect mock server");
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+        let mut req = format!("{method} {target} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n");
+        for (k, v) in headers {
+            req.push_str(&format!("{k}: {v}\r\n"));
+        }
+        if !body.is_empty() || method == "POST" || method == "DELETE" || method == "PUT" {
+            req.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        }
+        req.push_str("\r\n");
+        stream.write_all(req.as_bytes()).expect("write request");
+        if !body.is_empty() {
+            stream.write_all(body).expect("write body");
+        }
+        stream.flush().expect("flush request");
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).expect("read response");
+        let head_end = raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("response header terminator");
+        let head = String::from_utf8_lossy(&raw[..head_end]);
+        let body_bytes = raw[head_end + 4..].to_vec();
+        let mut lines = head.split("\r\n");
+        let status_line = lines.next().unwrap_or("");
+        let status = status_line
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(0);
+        let mut hdr_map = HashMap::new();
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+                hdr_map.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+            }
+        }
+        (status, hdr_map, body_bytes)
+    }
+
+    fn login_token(server: &MockJellyfinServer) -> String {
+        let cfg = server.default_config();
+        let payload = json!({"Username": cfg.uuid, "Pw": cfg.password}).to_string();
+        let (status, _headers, body) = raw_http(
+            authority(server.origin()),
+            "POST",
+            "/jellyfin/Users/AuthenticateByName",
+            &[],
+            payload.as_bytes(),
+        );
+        assert_eq!(status, 200);
+        let v: Value = serde_json::from_slice(&body).expect("auth json");
+        v["AccessToken"].as_str().expect("token").to_string()
+    }
+
+    fn item_for(id: &str) -> &'static ItemInfo {
+        assets().dataset.items.get(id).expect("known mock item")
+    }
+
+    fn pixel(img: &ImageRgba, x: u32, y: u32) -> [u8; 4] {
+        let idx = ((y * img.width + x) * 4) as usize;
+        [
+            img.pixels[idx],
+            img.pixels[idx + 1],
+            img.pixels[idx + 2],
+            img.pixels[idx + 3],
+        ]
+    }
+
+    fn opaque_count(img: &ImageRgba) -> usize {
+        img.pixels.chunks_exact(4).filter(|p| p[3] > 0).count()
+    }
+
+    fn fetch_item_image(
+        server: &MockJellyfinServer,
+        client: &AioStreamsClient,
+        id: &str,
+        img_type: &str,
+    ) -> ImageRgba {
+        let url = format!(
+            "{}/Items/{}/Images/{}?maxWidth=300&quality=78",
+            server.base_url(),
+            id,
+            img_type
+        );
+        client.fetch_image(&url).expect("image fetch")
+    }
+
+    #[test]
+    fn client_gets_36_catalogs_hero_resume_episodes_and_two_stream_versions() {
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        let client = AioStreamsClient::new(server.default_config());
+
+        let manifest = client.fetch_manifest().expect("manifest");
+        assert_eq!(manifest.catalogs.len(), 36);
+        assert_eq!(manifest.catalogs[0].media_type, "movie");
+        assert_eq!(manifest.catalogs[1].media_type, "series");
+        assert!(manifest
+            .catalogs
+            .iter()
+            .all(|c| c.name != "Genere Obbligatorio" && c.name != "Canali TV in Diretta"));
+
+        let first = &manifest.catalogs[0];
+        let hero_items = client
+            .fetch_catalog(&first.media_type, &first.id)
+            .expect("first catalog");
+        assert_eq!(hero_items.len(), 24);
+        assert_eq!(hero_items[0].id, MOVIE_LOGO_WIDE);
+        let hero_ids: Vec<&str> = hero_items[..9].iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(hero_ids, SPECIAL_MOVIE_IDS.to_vec());
+        assert!(hero_items[0].poster.is_some() && hero_items[0].backdrop.is_some());
+
+        let second = &manifest.catalogs[1];
+        let series_items = client
+            .fetch_catalog(&second.media_type, &second.id)
+            .expect("second catalog");
+        assert_eq!(series_items.len(), 24);
+        assert_eq!(series_items[0].id, SERIES_WITH_LOGO);
+        assert_eq!(series_items[1].id, SERIES_NO_LOGO);
+
+        let resume = client.fetch_resume_list(None).expect("resume list");
+        let resume_ids: Vec<&str> = resume.items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(
+            resume_ids,
+            vec![
+                EPISODE_WITH_IMAGE,
+                MOVIE_WITH_THUMB,
+                EPISODE_WITHOUT_IMAGE,
+                MOVIE_ONLY_BACKDROP,
+                MOVIE_NO_IMAGES
+            ]
+        );
+        let pos = resume
+            .positions
+            .get(EPISODE_WITH_IMAGE)
+            .copied()
+            .unwrap_or(0.0);
+        assert!((pos - 1200.0).abs() < 1.0);
+
+        let seasons = client.fetch_seasons(SERIES_WITH_LOGO).expect("seasons");
+        assert_eq!(
+            seasons.iter().map(|s| s.number).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        let eps_s1 = client
+            .fetch_episodes(SERIES_WITH_LOGO, &seasons[0])
+            .expect("episodes");
+        assert_eq!(eps_s1.len(), 8);
+        assert_eq!(eps_s1[2].id, EPISODE_WITH_IMAGE);
+        assert_eq!(eps_s1[2].season_number, 1);
+        assert_eq!(eps_s1[2].episode_number, 3);
+        assert!(eps_s1[2]
+            .description
+            .as_deref()
+            .is_some_and(|d| !d.is_empty()));
+        assert!(eps_s1[2].runtime_minutes.is_some());
+        assert!(eps_s1[2].premiere_date.is_some());
+        let seasons_no_logo = client.fetch_seasons(SERIES_NO_LOGO).expect("seasons 2");
+        let eps_no_logo = client
+            .fetch_episodes(SERIES_NO_LOGO, &seasons_no_logo[0])
+            .expect("episodes 2");
+        assert_eq!(eps_no_logo.len(), 8);
+        assert_eq!(eps_no_logo[2].id, EPISODE_WITHOUT_IMAGE);
+
+        let streams = client
+            .fetch_streams("movie", MOVIE_LOGO_WIDE)
+            .expect("streams");
+        assert_eq!(streams.len(), 2);
+        for s in &streams {
+            assert_eq!(s.url, format!("{}/media/sample.mp4", server.base_url()));
+        }
+
+        let auth = authority(server.origin());
+        let (status, headers, body) = raw_http(
+            auth,
+            "GET",
+            "/jellyfin/media/sample.mp4",
+            &[("Range", "bytes=0-99")],
+            b"",
+        );
+        assert_eq!(status, 206);
+        assert_eq!(body.len(), 100);
+        let cr = headers.get("content-range").cloned().unwrap_or_default();
+        assert!(cr.starts_with("bytes 0-99/"));
+        let (full_status, _headers, full_body) =
+            raw_http(auth, "GET", "/jellyfin/media/sample.mp4", &[], b"");
+        assert_eq!(full_status, 200);
+        assert!(full_body.len() > 100);
+    }
+
+    #[test]
+    fn item_image_redirects_to_images_origin_and_fetch_image_decodes() {
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        server.clear_requests();
+        let auth = authority(server.origin());
+        let target = format!(
+            "/jellyfin/Items/{}/Images/Primary?tag=abc&maxWidth=300&quality=78&api_key=secret-key",
+            MOVIE_LOGO_WIDE
+        );
+        let (status, headers, body) = raw_http(auth, "GET", &target, &[], b"");
+        assert_eq!(status, 302);
+        let location = headers.get("location").cloned().expect("location header");
+        assert!(location.starts_with(&format!("{}/t/p/", server.images_origin())));
+        assert!(!location.contains("api_key"));
+        assert!(!location.contains("tag="));
+        assert!(!location.contains("maxWidth"));
+        assert!(!location.contains("quality"));
+        assert!(body.is_empty());
+        let records = server.requests();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].host, MockHost::Instance);
+        assert_eq!(records[0].method, "GET");
+        assert!(records[0]
+            .target
+            .starts_with(&format!("/jellyfin/Items/{MOVIE_LOGO_WIDE}/Images/Primary?")));
+        assert_eq!(records[0].header("x-emby-token"), None);
+        assert!(records[0].answered_at.is_some());
+
+        server.clear_requests();
+        let client = AioStreamsClient::new(server.default_config());
+        let url = format!(
+            "{}/Items/{}/Images/Primary?maxWidth=300&quality=78&api_key=ignored",
+            server.base_url(),
+            MOVIE_LOGO_WIDE
+        );
+        let img = client
+            .fetch_image(&url)
+            .expect("image decodes through redirect");
+        assert!(img.width > 0 && img.height > 0);
+        assert_eq!(img.pixels.len(), (img.width * img.height * 4) as usize);
+        let records = server.requests();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].host, MockHost::Instance);
+        assert_eq!(records[1].host, MockHost::Images);
+        assert_eq!(records[0].method, "GET");
+        assert_eq!(records[1].method, "GET");
+        assert!(records[0]
+            .target
+            .starts_with(&format!("/jellyfin/Items/{MOVIE_LOGO_WIDE}/Images/Primary")));
+        assert!(records[1].target.starts_with("/t/p/"));
+        assert!(records[0].header("Authorization").is_some());
+        assert!(!records[1].headers.is_empty());
+        assert!(records[0].answered_at.is_some() && records[1].answered_at.is_some());
+    }
+
+    #[test]
+    fn missing_and_failing_item_images_answer_404_with_empty_body() {
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        let auth = authority(server.origin());
+        for id in [MOVIE_IMAGES_404, MOVIE_NO_IMAGES] {
+            for img_type in ["Primary", "Backdrop", "Logo", "Thumb"] {
+                let (status, _headers, body) = raw_http(
+                    auth,
+                    "GET",
+                    &format!("/jellyfin/Items/{id}/Images/{img_type}"),
+                    &[],
+                    b"",
+                );
+                assert_eq!(status, 404, "expected 404 for {id} {img_type}");
+                assert!(body.is_empty(), "expected empty 404 body for {id} {img_type}");
+            }
+        }
+        let client = AioStreamsClient::new(server.default_config());
+        assert!(client
+            .fetch_image(&format!(
+                "{}/Items/{}/Images/Primary",
+                server.base_url(),
+                MOVIE_IMAGES_404
+            ))
+            .is_err());
+        assert!(client
+            .fetch_image(&format!(
+                "{}/Items/{}/Images/Primary",
+                server.base_url(),
+                MOVIE_NO_IMAGES
+            ))
+            .is_err());
+    }
+
+    #[test]
+    fn episode_json_reports_own_image_and_parent_fields() {
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        let auth = authority(server.origin());
+        let token = login_token(&server);
+        let uid = USERS[0].id;
+
+        let (status, _h, seasons_body) = raw_http(
+            auth,
+            "GET",
+            &format!("/jellyfin/Shows/{SERIES_WITH_LOGO}/Seasons?UserId={uid}"),
+            &[("X-Emby-Token", &token)],
+            b"",
+        );
+        assert_eq!(status, 200);
+        let seasons: Value = serde_json::from_slice(&seasons_body).expect("seasons json");
+        let slist = seasons["Items"].as_array().expect("seasons items");
+        assert_eq!(slist.len(), 2);
+        let season1 = slist[0]["Id"].as_str().expect("season id").to_string();
+
+        let (status, _h, body) = raw_http(
+            auth,
+            "GET",
+            &format!(
+                "/jellyfin/Shows/{SERIES_WITH_LOGO}/Episodes?SeasonId={season1}&UserId={uid}"
+            ),
+            &[("X-Emby-Token", &token)],
+            b"",
+        );
+        assert_eq!(status, 200);
+        let eps: Value = serde_json::from_slice(&body).expect("episodes json");
+        let list = eps["Items"].as_array().expect("episode items");
+        assert_eq!(list.len(), 8);
+        let ep3 = list
+            .iter()
+            .find(|e| e["IndexNumber"].as_u64() == Some(3))
+            .expect("episode 3");
+        assert_eq!(ep3["Id"].as_str(), Some(EPISODE_WITH_IMAGE));
+        let tags = ep3["ImageTags"].as_object().expect("image tags");
+        assert!(tags.contains_key("Primary"));
+        assert!(!tags.contains_key("Logo"));
+        assert!(!tags.contains_key("Thumb"));
+        assert_eq!(ep3["SeriesId"].as_str(), Some(SERIES_WITH_LOGO));
+        assert_eq!(ep3["ParentIndexNumber"].as_u64(), Some(1));
+        assert_eq!(ep3["ParentLogoItemId"].as_str(), Some(SERIES_WITH_LOGO));
+        assert!(ep3["ParentLogoImageTag"].as_str().is_some());
+        assert_eq!(ep3["ParentThumbItemId"].as_str(), Some(SERIES_WITH_LOGO));
+        assert!(ep3["ParentThumbImageTag"].as_str().is_some());
+        assert_eq!(
+            ep3["ParentBackdropItemId"].as_str(),
+            Some(SERIES_WITH_LOGO)
+        );
+        assert!(ep3["ParentBackdropImageTags"]
+            .as_array()
+            .is_some_and(|a| a.len() == 1));
+        assert!(ep3["SeriesPrimaryImageTag"].as_str().is_some());
+        assert!(ep3["SeriesName"].as_str().is_some_and(|s| !s.is_empty()));
+        assert!(ep3["Overview"].as_str().is_some_and(|s| !s.is_empty()));
+        assert!(ep3["RunTimeTicks"].as_u64().is_some_and(|t| t > 0));
+        assert!(ep3["PremiereDate"].as_str().is_some_and(|d| d.len() >= 10));
+        let own_presence: Vec<bool> = list
+            .iter()
+            .map(|e| e["ImageTags"].get("Primary").is_some())
+            .collect();
+        assert!(own_presence.iter().any(|&b| b));
+        assert!(own_presence.iter().any(|&b| !b));
+
+        let (status, _h, seasons2_body) = raw_http(
+            auth,
+            "GET",
+            &format!("/jellyfin/Shows/{SERIES_NO_LOGO}/Seasons?UserId={uid}"),
+            &[("X-Emby-Token", &token)],
+            b"",
+        );
+        assert_eq!(status, 200);
+        let s2: Value = serde_json::from_slice(&seasons2_body).expect("seasons json 2");
+        let season1_no_logo = s2["Items"][0]["Id"]
+            .as_str()
+            .expect("season id 2")
+            .to_string();
+        let (status, _h, body2) = raw_http(
+            auth,
+            "GET",
+            &format!(
+                "/jellyfin/Shows/{SERIES_NO_LOGO}/Episodes?SeasonId={season1_no_logo}&UserId={uid}"
+            ),
+            &[("X-Emby-Token", &token)],
+            b"",
+        );
+        assert_eq!(status, 200);
+        let eps2: Value = serde_json::from_slice(&body2).expect("episodes json 2");
+        let list2 = eps2["Items"].as_array().expect("episode items 2");
+        let ep3b = list2
+            .iter()
+            .find(|e| e["IndexNumber"].as_u64() == Some(3))
+            .expect("episode 3 no logo");
+        assert_eq!(ep3b["Id"].as_str(), Some(EPISODE_WITHOUT_IMAGE));
+        assert!(ep3b["ImageTags"].get("Primary").is_none());
+        assert!(ep3b["ParentLogoItemId"].is_null());
+        assert!(ep3b["ParentThumbItemId"].is_null());
+        assert_eq!(ep3b["ParentBackdropItemId"].as_str(), Some(SERIES_NO_LOGO));
+        assert!(ep3b["ParentBackdropImageTags"]
+            .as_array()
+            .is_some_and(|a| a.len() == 1));
+        assert!(ep3b["SeriesPrimaryImageTag"].as_str().is_some());
+        let own2: Vec<bool> = list2
+            .iter()
+            .map(|e| e["ImageTags"].get("Primary").is_some())
+            .collect();
+        assert!(own2.iter().any(|&b| b));
+        assert!(own2.iter().any(|&b| !b));
+
+        let (status, _h, resume_body) = raw_http(
+            auth,
+            "GET",
+            &format!("/jellyfin/Users/{uid}/Items/Resume"),
+            &[("X-Emby-Token", &token)],
+            b"",
+        );
+        assert_eq!(status, 200);
+        let resume: Value = serde_json::from_slice(&resume_body).expect("resume json");
+        let ritems = resume["Items"].as_array().expect("resume items");
+        assert_eq!(ritems.len(), 5);
+        assert_eq!(ritems[0]["Id"].as_str(), Some(EPISODE_WITH_IMAGE));
+        assert_eq!(
+            ritems[0]["ParentLogoItemId"].as_str(),
+            Some(SERIES_WITH_LOGO)
+        );
+        assert!(ritems[0]["UserData"]["PlayedPercentage"].is_number());
+        assert!(ritems[0]["UserData"]["PlaybackPositionTicks"].is_number());
+        assert_eq!(ritems[2]["Id"].as_str(), Some(EPISODE_WITHOUT_IMAGE));
+        assert!(ritems[2]["ImageTags"].get("Primary").is_none());
+        assert_eq!(
+            ritems[2]["ParentBackdropItemId"].as_str(),
+            Some(SERIES_NO_LOGO)
+        );
+    }
+
+    #[test]
+    fn image_delay_applies_to_each_hop_and_max_open_counts_barrier_clients() {
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        server.set_image_delay(DEMO_IMAGE_DELAY);
+        let client = AioStreamsClient::new(server.default_config());
+        let url = format!(
+            "{}/Items/{}/Images/Primary?maxWidth=300&quality=78",
+            server.base_url(),
+            MOVIE_LOGO_WIDE
+        );
+        let started = Instant::now();
+        let img = client.fetch_image(&url).expect("delayed image");
+        let elapsed = started.elapsed();
+        assert!(img.width > 0);
+        assert!(
+            elapsed >= DEMO_IMAGE_DELAY * 2,
+            "expected both hops to sleep, took {elapsed:?}"
+        );
+        let records = server.requests();
+        assert_eq!(records.len(), 2);
+        for record in &records {
+            let duration = record.answered_at.expect("answered_at") - record.received_at;
+            assert!(
+                duration >= DEMO_IMAGE_DELAY,
+                "hop slept too little: {duration:?}"
+            );
+        }
+
+        let n = 3usize;
+        server.clear_requests();
+        let barrier = Barrier::new(n);
+        thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for _ in 0..n {
+                let cfg = server.default_config();
+                let url = url.clone();
+                let barrier = &barrier;
+                handles.push(scope.spawn(move || {
+                    let client = AioStreamsClient::new(cfg);
+                    barrier.wait();
+                    client.fetch_image(&url).expect("parallel image")
+                }));
+            }
+            for handle in handles {
+                let img = handle.join().expect("thread");
+                assert!(img.width > 0);
+            }
+        });
+        assert_eq!(server.max_open_image_requests(), n);
+    }
+
+    #[test]
+    fn api_user_returns_tmdb_keys_per_setting_and_rejects_bad_credentials() {
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        let auth = authority(server.origin());
+        let cfg = server.default_config();
+        let good = format!(
+            "Basic {}",
+            base64_encode(format!("{}:{}", cfg.uuid, cfg.password).as_bytes())
+        );
+        let cases = [
+            (TmdbKeys::None, false, false),
+            (TmdbKeys::ApiKey, true, false),
+            (TmdbKeys::AccessToken, false, true),
+            (TmdbKeys::Both, true, true),
+        ];
+        for (keys, has_key, has_token) in cases {
+            server.set_tmdb_keys(keys);
+            let (status, headers, body) =
+                raw_http(auth, "GET", "/api/v1/user", &[("Authorization", &good)], b"");
+            assert_eq!(status, 200, "keys {keys:?}");
+            assert!(headers
+                .get("content-type")
+                .is_some_and(|v| v.contains("application/json")));
+            let v: Value = serde_json::from_slice(&body).expect("api user json");
+            assert_eq!(v["success"].as_bool(), Some(true));
+            assert!(v["detail"].is_null());
+            let data = v["data"].as_object().expect("data object");
+            assert!(data
+                .get("encryptedPassword")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty()));
+            let user_data = data
+                .get("userData")
+                .and_then(Value::as_object)
+                .expect("userData object");
+            assert_eq!(
+                user_data.get("tmdbApiKey").and_then(Value::as_str),
+                if has_key { Some(MOCK_TMDB_API_KEY) } else { None }
+            );
+            assert_eq!(
+                user_data.get("tmdbAccessToken").and_then(Value::as_str),
+                if has_token {
+                    Some(MOCK_TMDB_ACCESS_TOKEN)
+                } else {
+                    None
+                }
+            );
+            if !has_key {
+                assert!(!user_data.contains_key("tmdbApiKey"));
+            }
+            if !has_token {
+                assert!(!user_data.contains_key("tmdbAccessToken"));
+            }
+        }
+        let (status, _h, _b) = raw_http(auth, "GET", "/api/v1/user", &[], b"");
+        assert_eq!(status, 401);
+        let bad = format!(
+            "Basic {}",
+            base64_encode(format!("{}:wrong", cfg.uuid).as_bytes())
+        );
+        let (status, _h, _b) =
+            raw_http(auth, "GET", "/api/v1/user", &[("Authorization", &bad)], b"");
+        assert_eq!(status, 401);
+        let user2_auth = format!(
+            "Basic {}",
+            base64_encode(format!("{}:{}", USERS[1].uuid, USERS[1].pass).as_bytes())
+        );
+        let (status, _h, _b) = raw_http(
+            auth,
+            "GET",
+            "/api/v1/user",
+            &[("Authorization", &user2_auth)],
+            b"",
+        );
+        assert_eq!(status, 200);
+    }
+
+    #[test]
+    fn tmdb_routes_filter_logos_by_language_find_stills_and_require_key() {
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        let auth = authority(server.images_origin());
+        let movie = item_for(MOVIE_NO_LOGO);
+        let movie_key = format!("/3/movie/{}/images", movie.tmdb_id);
+
+        let (status, _h, _b) = raw_http(auth, "GET", &movie_key, &[], b"");
+        assert_eq!(status, 401);
+        let (status, _h, _b) =
+            raw_http(auth, "GET", &format!("{movie_key}?api_key=wrong"), &[], b"");
+        assert_eq!(status, 401);
+        let (status, _h, _b) = raw_http(
+            auth,
+            "GET",
+            &movie_key,
+            &[("Authorization", "Bearer wrong")],
+            b"",
+        );
+        assert_eq!(status, 401);
+
+        let (status, _h, body) = raw_http(
+            auth,
+            "GET",
+            &format!("{movie_key}?api_key={MOCK_TMDB_API_KEY}"),
+            &[],
+            b"",
+        );
+        assert_eq!(status, 200);
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["id"].as_u64(), movie.tmdb_id.parse::<u64>().ok());
+        let logos = v["logos"].as_array().unwrap();
+        assert_eq!(logos.len(), 3);
+        let languages: Vec<Option<&str>> = logos
+            .iter()
+            .map(|l| l["iso_639_1"].as_str())
+            .collect();
+        assert!(languages.contains(&Some("it")));
+        assert!(languages.contains(&Some("en")));
+        assert!(languages.contains(&None));
+        for logo in logos {
+            assert!(logo["file_path"]
+                .as_str()
+                .is_some_and(|p| p.starts_with('/')));
+            assert!(logo["width"].as_u64().is_some());
+            assert!(logo["height"].as_u64().is_some());
+            assert!(logo["vote_average"].is_number());
+        }
+        let file_path = logos[0]["file_path"].as_str().unwrap();
+        let (status, headers, png) =
+            raw_http(auth, "GET", &format!("/t/p/w500{file_path}"), &[], b"");
+        assert_eq!(status, 200);
+        assert!(headers
+            .get("content-type")
+            .is_some_and(|v| v == "image/png"));
+        assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
+
+        let (status, _h, body) = raw_http(
+            auth,
+            "GET",
+            &format!("{movie_key}?api_key={MOCK_TMDB_API_KEY}&include_image_language=it"),
+            &[],
+            b"",
+        );
+        assert_eq!(status, 200);
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        let logos = v["logos"].as_array().unwrap();
+        assert_eq!(logos.len(), 1);
+        assert_eq!(logos[0]["iso_639_1"].as_str(), Some("it"));
+
+        let (status, _h, body) = raw_http(
+            auth,
+            "GET",
+            &format!("{movie_key}?api_key={MOCK_TMDB_API_KEY}&include_image_language=en,null"),
+            &[],
+            b"",
+        );
+        assert_eq!(status, 200);
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        let logos = v["logos"].as_array().unwrap();
+        assert_eq!(logos.len(), 2);
+        assert!(logos.iter().any(|l| l["iso_639_1"].as_str() == Some("en")));
+        assert!(logos.iter().any(|l| l["iso_639_1"].is_null()));
+
+        let (status, _h, body) = raw_http(
+            auth,
+            "GET",
+            &format!("{movie_key}?api_key={MOCK_TMDB_API_KEY}&include_image_language=null"),
+            &[],
+            b"",
+        );
+        assert_eq!(status, 200);
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        let logos = v["logos"].as_array().unwrap();
+        assert_eq!(logos.len(), 1);
+        assert!(logos[0]["iso_639_1"].is_null());
+
+        let (status, _h, body) = raw_http(
+            auth,
+            "GET",
+            &format!(
+                "/3/movie/{}/images?api_key={MOCK_TMDB_API_KEY}",
+                item_for(MOVIE_ONLY_BACKDROP).tmdb_id
+            ),
+            &[],
+            b"",
+        );
+        assert_eq!(status, 200);
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        let logos = v["logos"].as_array().unwrap();
+        assert_eq!(logos.len(), 1);
+        assert_eq!(logos[0]["iso_639_1"].as_str(), Some("en"));
+
+        let series_no_logo = item_for(SERIES_NO_LOGO);
+        let (status, _h, body) = raw_http(
+            auth,
+            "GET",
+            &format!(
+                "/3/tv/{}/images?api_key={MOCK_TMDB_API_KEY}",
+                series_no_logo.tmdb_id
+            ),
+            &[],
+            b"",
+        );
+        assert_eq!(status, 200);
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        let logos = v["logos"].as_array().unwrap();
+        assert_eq!(logos.len(), 1);
+        assert_eq!(logos[0]["iso_639_1"].as_str(), Some("it"));
+
+        let no_images = item_for(MOVIE_NO_IMAGES);
+        let (status, _h, body) = raw_http(
+            auth,
+            "GET",
+            &format!(
+                "/3/movie/{}/images?api_key={MOCK_TMDB_API_KEY}",
+                no_images.tmdb_id
+            ),
+            &[],
+            b"",
+        );
+        assert_eq!(status, 200);
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert!(v["logos"].as_array().unwrap().is_empty());
+        assert!(v["backdrops"].as_array().unwrap().is_empty());
+        assert!(v["posters"].as_array().unwrap().is_empty());
+
+        let (status, headers, body) = raw_http(
+            auth,
+            "GET",
+            &format!("/3/movie/999999999/images?api_key={MOCK_TMDB_API_KEY}"),
+            &[],
+            b"",
+        );
+        assert_eq!(status, 404);
+        assert!(headers
+            .get("content-type")
+            .is_some_and(|v| v.contains("application/json")));
+        let _unknown: Value = serde_json::from_slice(&body).expect("404 body is JSON");
+
+        let movie_wide = item_for(MOVIE_LOGO_WIDE);
+        let (status, _h, body) = raw_http(
+            auth,
+            "GET",
+            &format!(
+                "/3/find/{}?external_source=imdb_id&api_key={MOCK_TMDB_API_KEY}",
+                movie_wide.imdb_id
+            ),
+            &[],
+            b"",
+        );
+        assert_eq!(status, 200);
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        let results = v["movie_results"].as_array().unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0]["id"].as_u64(), movie_wide.tmdb_id.parse::<u64>().ok());
+        assert!(v["tv_results"].as_array().unwrap().is_empty());
+
+        let series_with_logo = item_for(SERIES_WITH_LOGO);
+        let (status, _h, body) = raw_http(
+            auth,
+            "GET",
+            &format!(
+                "/3/find/{}?external_source=imdb_id&api_key={MOCK_TMDB_API_KEY}",
+                series_with_logo.imdb_id
+            ),
+            &[],
+            b"",
+        );
+        assert_eq!(status, 200);
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert!(v["movie_results"].as_array().unwrap().is_empty());
+        let results = v["tv_results"].as_array().unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            results[0]["id"].as_u64(),
+            series_with_logo.tmdb_id.parse::<u64>().ok()
+        );
+
+        let (status, _h, body) = raw_http(
+            auth,
+            "GET",
+            &format!(
+                "/3/tv/{}/season/1/episode/3/images?api_key={MOCK_TMDB_API_KEY}",
+                series_no_logo.tmdb_id
+            ),
+            &[],
+            b"",
+        );
+        assert_eq!(status, 200);
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            v["id"].as_u64(),
+            series_no_logo.tmdb_id.parse::<u64>().ok()
+        );
+        let stills = v["stills"].as_array().unwrap();
+        assert_eq!(stills.len(), 1);
+        let still_path = stills[0]["file_path"].as_str().unwrap();
+        let (status, headers, png) =
+            raw_http(auth, "GET", &format!("/t/p/w360{still_path}"), &[], b"");
+        assert_eq!(status, 200);
+        assert!(headers
+            .get("content-type")
+            .is_some_and(|v| v == "image/png"));
+        assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
+
+        let (status, _h, body) = raw_http(
+            auth,
+            "GET",
+            &format!(
+                "/3/tv/{}/season/1/episode/1/images?api_key={MOCK_TMDB_API_KEY}",
+                series_no_logo.tmdb_id
+            ),
+            &[],
+            b"",
+        );
+        assert_eq!(status, 200);
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert!(v["stills"].as_array().unwrap().is_empty());
+
+        let bearer = format!("Bearer {MOCK_TMDB_ACCESS_TOKEN}");
+        let (status, _h, _b) = raw_http(
+            auth,
+            "GET",
+            &format!("{movie_key}?api_key={MOCK_TMDB_API_KEY}"),
+            &[("Authorization", &bearer)],
+            b"",
+        );
+        assert_eq!(status, 200);
+    }
+
+    #[test]
+    fn logo_pictures_are_wide_tall_dark_and_padded() {
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        let client = AioStreamsClient::new(server.default_config());
+
+        let wide = fetch_item_image(&server, &client, MOVIE_LOGO_WIDE, "Logo");
+        assert!(
+            wide.width >= wide.height * 4,
+            "wide logo should be about 5:1: {}x{}",
+            wide.width,
+            wide.height
+        );
+        assert_eq!(pixel(&wide, 0, 0)[3], 0);
+        assert_eq!(pixel(&wide, wide.width - 1, wide.height - 1)[3], 0);
+        assert!(opaque_count(&wide) > 0);
+
+        let tall = fetch_item_image(&server, &client, MOVIE_LOGO_TALL, "Logo");
+        assert!(tall.height > tall.width, "tall logo: {}x{}", tall.width, tall.height);
+        assert_eq!(pixel(&tall, 0, 0)[3], 0);
+        assert!(opaque_count(&tall) > 0);
+
+        let dark = fetch_item_image(&server, &client, MOVIE_LOGO_DARK, "Logo");
+        assert!(dark.width > 0 && dark.height > 0);
+        assert_eq!(pixel(&dark, 0, 0)[3], 0);
+        let mut dark_opaque = 0usize;
+        for chunk in dark.pixels.chunks_exact(4) {
+            if chunk[3] > 0 {
+                dark_opaque += 1;
+                assert!(
+                    chunk[0] < 40 && chunk[1] < 40 && chunk[2] < 40,
+                    "dark logo pixel too bright: {:?}",
+                    &chunk[..3]
+                );
+            }
+        }
+        assert!(dark_opaque > 0);
+
+        let padded = fetch_item_image(&server, &client, MOVIE_LOGO_PADDED, "Logo");
+        assert_eq!(pixel(&padded, 0, 0)[3], 0);
+        assert_eq!(
+            pixel(&padded, padded.width - 1, padded.height - 1)[3],
+            0
+        );
+        let mut min_x = padded.width;
+        let mut max_x = 0u32;
+        let mut min_y = padded.height;
+        let mut max_y = 0u32;
+        let mut op = 0usize;
+        for y in 0..padded.height {
+            for x in 0..padded.width {
+                if pixel(&padded, x, y)[3] > 0 {
+                    op += 1;
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x);
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                }
+            }
+        }
+        assert!(op > 0);
+        assert!(
+            min_x >= padded.width / 5,
+            "left margin too small: {min_x}"
+        );
+        assert!(
+            padded.width - 1 - max_x >= padded.width / 5,
+            "right margin too small: {}",
+            padded.width - 1 - max_x
+        );
+        assert!(
+            min_y >= padded.height / 5,
+            "top margin too small: {min_y}"
+        );
+        assert!(
+            padded.height - 1 - max_y >= padded.height / 5,
+            "bottom margin too small: {}",
+            padded.height - 1 - max_y
+        );
+    }
+
+    #[test]
+    fn users_profiles_tokens_and_action_routes_work() {
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        let client = AioStreamsClient::new(server.default_config());
+        let profiles = client.fetch_profiles().expect("profiles");
+        assert_eq!(profiles.len(), 2);
+        assert_eq!(profiles[0].id, USERS[0].id);
+        assert_eq!(profiles[1].id, USERS[1].id);
+        for profile in &profiles {
+            let avatar = profile.avatar_rgba.as_ref().expect("avatar decoded");
+            assert_eq!(avatar.width, 48);
+            assert_eq!(avatar.height, 48);
+        }
+        assert!(client
+            .report_playback_started(MOVIE_LOGO_WIDE, 120.0, 7200.0)
+            .is_ok());
+        assert!(client
+            .report_playback_progress(MOVIE_LOGO_WIDE, 130.0, 7200.0, false)
+            .is_ok());
+        assert!(client
+            .report_playback_stopped(MOVIE_LOGO_WIDE, 135.0, 7200.0)
+            .is_ok());
+        assert!(client
+            .set_favorite(None, MOVIE_LOGO_WIDE, true)
+            .is_ok());
+        assert!(client
+            .set_favorite(None, MOVIE_LOGO_WIDE, false)
+            .is_ok());
+        assert!(client.set_played(None, MOVIE_LOGO_WIDE, true).is_ok());
+        assert!(client.set_played(None, MOVIE_LOGO_WIDE, false).is_ok());
+        assert!(client
+            .set_rating_likes(None, MOVIE_LOGO_WIDE, Some(true))
+            .is_ok());
+        assert!(client
+            .set_rating_likes(None, MOVIE_LOGO_WIDE, None)
+            .is_ok());
+        assert!(client
+            .remove_from_continue_watching(None, MOVIE_LOGO_WIDE)
+            .is_ok());
+
+        let auth = authority(server.origin());
+        let token = login_token(&server);
+        let (status, _h, _b) = raw_http(auth, "GET", "/jellyfin/Users", &[], b"");
+        assert_eq!(status, 401);
+        let (status, _h, body) = raw_http(
+            auth,
+            "GET",
+            &format!("/jellyfin/Users?api_key={token}"),
+            &[],
+            b"",
+        );
+        assert_eq!(status, 200);
+        let users: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(users.as_array().unwrap().len(), 2);
+        let (status, _h, _b) = raw_http(
+            auth,
+            "GET",
+            "/jellyfin/Users",
+            &[("X-Emby-Token", "wrong-token")],
+            b"",
+        );
+        assert_eq!(status, 401);
+
+        let payload = json!({"UserId": USERS[1].id, "Pw": ""}).to_string();
+        let (status, _h, _b) = raw_http(
+            auth,
+            "POST",
+            "/jellyfin/AIOStreams/Token",
+            &[],
+            payload.as_bytes(),
+        );
+        assert_eq!(status, 401);
+        let (status, _h, body) = raw_http(
+            auth,
+            "POST",
+            "/jellyfin/AIOStreams/Token",
+            &[("X-Emby-Token", &token)],
+            payload.as_bytes(),
+        );
+        assert_eq!(status, 200);
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        let switched = v["AccessToken"].as_str().unwrap();
+        assert_ne!(switched, token);
+        assert_eq!(v["User"]["Id"].as_str(), Some(USERS[1].id));
+        let switched_resume = client
+            .fetch_resume_list(Some(USERS[1].id))
+            .expect("profile resume");
+        assert_eq!(switched_resume.items.len(), 5);
+
+        let (status, _h, _b) = raw_http(auth, "GET", "/jellyfin/Unknown/Path", &[], b"");
+        assert_eq!(status, 404);
+    }
+}

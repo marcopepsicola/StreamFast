@@ -5,6 +5,7 @@ pub mod updater;
 pub mod fixtures;
 pub mod aiostreams;
 pub mod mock_server;
+pub mod mock_jellyfin;
 pub mod player;
 pub mod ui;
 pub mod page_titles;
