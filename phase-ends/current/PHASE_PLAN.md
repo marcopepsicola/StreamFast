@@ -189,7 +189,7 @@ TMDB (R2.3-005):
   Se una misura è peggiore di prima, va scritto e se ne cerca la causa: non si cambia il modo di misurare.
   Novità in italiano semplice: cataloghi (2.1), ripresa e aggiornamento verificato (2.2), loghi e immagini (2.3). Niente numeri di fase. Dire solo ciò che è provato, e che il controllo degli aggiornamenti vale da questa versione in poi.
   Compilazione separata con la cartella di destinazione `target/trial-2.3`; libmpv incorporata come nel T6 della 2.2, poi tolta da `assets/`. Tenere l'exe e cancellare il resto di quella cartella. Nessuna etichetta e nessun push qui.
-- T10 | title: Pulizia della fase: spostare ciò che serve ancora fuori da .run/2.3/ | coder: none | deps: T9 | done-when: ciò che serve ancora da `.run/2.3/` è al suo posto nel repo; `assets/libmpv-2.dll` non c'è; `target/trial/` e l'exe in `target/trial-2.3/` sono intatti
+- T10 | next | title: Pulizia della fase: spostare ciò che serve ancora fuori da .run/2.3/ | coder: none | deps: T9 | done-when: ciò che serve ancora da `.run/2.3/` è al suo posto nel repo; `assets/libmpv-2.dll` non c'è; `target/trial/` e l'exe in `target/trial-2.3/` sono intatti
 
 ## Risks
 
