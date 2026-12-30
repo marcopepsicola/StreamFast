@@ -704,7 +704,7 @@ fn draw_poster(ui: &mut egui::Ui, art: &Art, title: &Title, progress: Option<f32
             poster_card_texture(ui, size, texture, title.name, progress);
         }
         None => {
-            missing_image_card(ui, size, title.name);
+            missing_image_card(ui, size, title.name, None);
         }
     }
 }
@@ -1039,6 +1039,7 @@ fn draw_casi(
                 ui,
                 Vec2::new(theme::POSTER_W, theme::POSTER_H),
                 CASI_MISSING_TITLE,
+                None,
             );
             ui.add_space(theme::POSTER_GAP_DESKTOP);
             draw_poster(ui, art, &TITLES[2], None);

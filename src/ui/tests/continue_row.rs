@@ -835,7 +835,9 @@ fn test_continue_card_menu_matches_poster_menu_and_removes_card() {
     let (rects, _) = collect_output(&out);
     let poster_rect = rects
         .iter()
-        .filter(|r| r.fill == BG_CARD && r.rect.width() > 100.0 && r.rect.height() > 100.0)
+        .filter(|r| {
+            r.fill == theme::SURFACE && r.rect.width() > 100.0 && r.rect.height() > 100.0
+        })
         .map(|r| r.rect)
         .next()
         .expect("poster card not painted");

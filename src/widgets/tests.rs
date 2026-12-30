@@ -1932,7 +1932,7 @@ fn test_row_cards_and_rank_measures() {
             r.rect
         );
         let ctx = egui::Context::default();
-        let (r, _) = run_ui(&ctx, vec![], |ui| missing_image_card(ui, size, "Film"));
+        let (r, _) = run_ui(&ctx, vec![], |ui| missing_image_card(ui, size, "Film", None));
         assert!(
             (r.rect.width() - size.x).abs() < 1e-3 && (r.rect.height() - size.y).abs() < 1e-3,
             "missing card {:?} vs {size:?}",
@@ -2009,7 +2009,7 @@ fn test_new_widgets_paint_inside_rect_at_rest_hover_focus() {
     let ctx = egui::Context::default();
     ctx.style_mut(|s| s.interaction.tooltip_delay = 1000.0);
     let mut render = |ui: &mut egui::Ui| {
-        missing_image_card(ui, Vec2::new(212.0, 312.0), "Film").rect
+        missing_image_card(ui, Vec2::new(212.0, 312.0), "Film", None).rect
     };
     let (rest_rect, out0) = run_ui(&ctx, vec![], &mut render);
     assert_shapes_inside(&out0, rest_rect, "missing rest");
@@ -2320,14 +2320,14 @@ fn test_row_header_title_stable_and_chevron() {
 fn test_missing_image_card_click_focus_and_name() {
     let ctx = egui::Context::default();
     let (rect, _) = run_ui(&ctx, vec![], |ui| {
-        missing_image_card(ui, Vec2::new(212.0, 312.0), "Film").rect
+        missing_image_card(ui, Vec2::new(212.0, 312.0), "Film", None).rect
     });
     let clicked = click_at(&ctx, rect.center(), |ui| {
-        missing_image_card(ui, Vec2::new(212.0, 312.0), "Film").clicked()
+        missing_image_card(ui, Vec2::new(212.0, 312.0), "Film", None).clicked()
     });
     assert!(clicked, "missing image card must click");
     assert_focus_and_enter(
-        |ui| missing_image_card(ui, Vec2::new(212.0, 312.0), "Film"),
+        |ui| missing_image_card(ui, Vec2::new(212.0, 312.0), "Film", None),
         "missing image card",
     );
 
@@ -2337,7 +2337,7 @@ fn test_missing_image_card_click_focus_and_name() {
         .join(" ");
     let ctx = egui::Context::default();
     let (_, out) = run_ui(&ctx, vec![], |ui| {
-        missing_image_card(ui, Vec2::new(212.0, 312.0), &forty_words)
+        missing_image_card(ui, Vec2::new(212.0, 312.0), &forty_words, None)
     });
     let shapes = clipped_shapes_of(&out);
     let t = text_shape(&shapes, &forty_words).expect("missing 40-word name");
@@ -2350,14 +2350,14 @@ fn test_missing_image_card_click_focus_and_name() {
 
     let ctx = egui::Context::default();
     let (short_rect, out_short) = run_ui(&ctx, vec![], |ui| {
-        missing_image_card(ui, Vec2::new(304.0, 60.0), &forty_words).rect
+        missing_image_card(ui, Vec2::new(304.0, 60.0), &forty_words, None).rect
     });
     assert_shapes_inside(&out_short, short_rect, "missing 304x60 long name");
 
     let word = "M".repeat(100);
     let ctx = egui::Context::default();
     let (word_rect, out_word) = run_ui(&ctx, vec![], |ui| {
-        missing_image_card(ui, Vec2::new(304.0, 60.0), &word).rect
+        missing_image_card(ui, Vec2::new(304.0, 60.0), &word, None).rect
     });
     assert_shapes_inside(&out_word, word_rect, "missing unbroken word");
     let word_shapes = clipped_shapes_of(&out_word);
@@ -2370,7 +2370,7 @@ fn test_missing_image_card_click_focus_and_name() {
 
     let ctx = egui::Context::default();
     let (short_name_rect, out_name) = run_ui(&ctx, vec![], |ui| {
-        missing_image_card(ui, Vec2::new(212.0, 312.0), "Film").rect
+        missing_image_card(ui, Vec2::new(212.0, 312.0), "Film", None).rect
     });
     let name_shapes = clipped_shapes_of(&out_name);
     let nt = text_shape(&name_shapes, "Film").expect("missing short name");
@@ -2399,7 +2399,7 @@ fn test_missing_image_card_click_focus_and_name() {
 
     let ctx = egui::Context::default();
     let (_, out_empty) = run_ui(&ctx, vec![], |ui| {
-        missing_image_card(ui, Vec2::new(212.0, 312.0), "")
+        missing_image_card(ui, Vec2::new(212.0, 312.0), "", None)
     });
     assert!(
         clipped_shapes_of(&out_empty)
@@ -2566,7 +2566,7 @@ fn test_new_widgets_out_of_view_paint_nothing_and_keep_height() {
                 rects.push(("row", row.rect));
                 let loading = loading_card(ui, Vec2::new(212.0, 312.0));
                 rects.push(("loading", loading.rect));
-                let missing = missing_image_card(ui, Vec2::new(212.0, 312.0), "Film");
+                let missing = missing_image_card(ui, Vec2::new(212.0, 312.0), "Film", None);
                 rects.push(("missing", missing.rect));
                 let rank = rank_number(ui, 1, 312.0);
                 rects.push(("rank", rank.rect));

@@ -25,7 +25,10 @@ use crate::image_fit::shrink_to_fit;
 use crate::posters::{ImageJob, ImageKey, ImageKind, ImageShelf, Priority};
 use crate::server_reports::{Report, ReportSchedule};
 use crate::start_screen::StartScreen;
-use crate::home_view::{draw_banner, draw_continue_row, BannerClick};
+use crate::home_view::{
+    draw_banner, draw_catalog_row, draw_continue_row, draw_poster_card, draw_poster_grid,
+    BannerClick, CATALOG_ROW_H, NEAR_CARDS_W,
+};
 use crate::theme::{self, bold_family};
 use crate::widgets::{
     cover_uv, notice, paint_vertical_gradient, top_bar, NoticeKind, TopBar, TopBarProfile,
@@ -60,14 +63,8 @@ const TEXT_PRIMARY: Color32 = Color32::from_rgb(244, 245, 248);
 const TEXT_MUTED: Color32 = Color32::from_rgb(156, 163, 176);
 const PLACEHOLDER_COLOR: Color32 = Color32::from_rgb(102, 110, 124);
 
-const POSTER_W: f32 = 212.0;
-const POSTER_H: f32 = 312.0;
-// Title line (28 px arrow buttons) + gap (12) + card (POSTER_H + 28): approximate height of one catalog row.
-const CATALOG_ROW_H: f32 = 28.0 + 12.0 + POSTER_H + 28.0;
 const MAX_OPEN_CATALOGS: usize = 4;
 const FIRST_CATALOGS: usize = 4;
-// One arrow step of a catalog row: how far left/right of the clip a poster is asked in advance.
-pub(crate) const NEAR_CARDS_W: f32 = 680.0;
 const ROUND_SM: Rounding = Rounding::same(6.0);
 const ROUND_LG: Rounding = Rounding::same(12.0);
 const SCRIM_COLOR: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 128);
@@ -3584,8 +3581,9 @@ impl StreamFastApp {
 
                 // Remote search results
                 if search_active {
+                    let pad = theme::page_padding(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.add_space(24.0);
+                        ui.add_space(pad);
                         ui.label(
                             RichText::new(format!("Risultati per \"{}\"", self.search_submitted))
                                 .size(24.0)
@@ -3597,27 +3595,29 @@ impl StreamFastApp {
 
                     if self.search_loading {
                         ui.horizontal(|ui| {
-                            ui.add_space(24.0);
+                            ui.add_space(pad);
                             ui.spinner();
                             ui.label(RichText::new("Ricerca su AIOStreams...").color(TEXT_MUTED));
                         });
                     } else if let Some(ref err) = self.search_error {
                         ui.horizontal(|ui| {
-                            ui.add_space(24.0);
+                            ui.add_space(pad);
                             ui.label(
                                 RichText::new(err).color(Color32::from_rgb(255, 120, 120)),
                             );
                         });
                     } else if self.search_results.is_empty() {
                         ui.horizontal(|ui| {
-                            ui.add_space(24.0);
+                            ui.add_space(pad);
                             ui.label(
                                 RichText::new("Nessun risultato trovato.").color(TEXT_MUTED),
                             );
                         });
                     } else {
                         let results = self.search_results.clone();
-                        if let Some(id) = draw_poster_grid(ui, &results, &mut self.images) {
+                        if let Some(id) =
+                            draw_poster_grid(ui, &results, &mut self.images, pad)
+                        {
                             open_detail_id = Some(id);
                         }
                     }
@@ -3625,6 +3625,7 @@ impl StreamFastApp {
                     return;
                 }
 
+                let normal_spacing = ui.spacing().item_spacing;
                 if self.nav == NavFilter::Home {
                     let pid = self.active_profile_id.clone();
                     let resume_copy: Vec<CatalogItem> = self
@@ -3643,11 +3644,7 @@ impl StreamFastApp {
                             ui.add_space(theme::SECTION_GAP - 8.0);
                         }
                         if let Some(ref err) = self.resume_error {
-                            draw_load_error(
-                                ui,
-                                err,
-                                theme::page_padding(ui.available_width()),
-                            );
+                            draw_load_error(ui, err);
                             ui.add_space(16.0);
                         }
                         if !resume_copy.is_empty() {
@@ -3657,7 +3654,108 @@ impl StreamFastApp {
                                 &mut self.images,
                                 &mut self.row_scroll_offsets,
                             );
-                            ui.add_space(theme::SECTION_GAP - 8.0);
+                            ui.add_space(theme::SECTION_GAP);
+                        }
+                        let error_texts = self.catalog_error_texts(&catalogs, self.is_loading());
+                        let common_error = self
+                            .common_catalog_error(&catalogs)
+                            .filter(|text| error_texts.iter().any(|(_, t)| t == text));
+                        if let Some(ref text) = common_error {
+                            draw_load_error(ui, text);
+                            ui.add_space(16.0);
+                            for cat in catalogs
+                                .iter()
+                                .filter(|c| {
+                                    !self.catalog_rows.contains_key(&c.id)
+                                        && !self.catalog_errors.contains_key(&c.id)
+                                })
+                                .take(FIRST_CATALOGS)
+                            {
+                                near.push(cat.id.clone());
+                            }
+                        } else {
+                            let none_loaded = catalogs
+                                .iter()
+                                .all(|c| !self.catalog_rows.contains_key(&c.id));
+                            if none_loaded && self.is_loading() && error_texts.is_empty() {
+                                ui.scope(|ui| {
+                                    ui.spacing_mut().item_spacing = normal_spacing;
+                                    ui.vertical_centered(|ui| {
+                                        ui.add_space(80.0);
+                                        ui.spinner();
+                                        ui.label(
+                                            RichText::new("Caricamento cataloghi...")
+                                                .color(TEXT_MUTED),
+                                        );
+                                    });
+                                });
+                            }
+                            let clip = ui.clip_rect();
+                            let clip_h = clip.height();
+                            let near_clip = Rect::from_min_max(
+                                Pos2::new(clip.min.x, clip.min.y - clip_h),
+                                Pos2::new(clip.max.x, clip.max.y + clip_h),
+                            );
+                            for cat in &catalogs {
+                                let show_top10 = should_show_top10(
+                                    &self.top10_mode,
+                                    &self.top10_catalog_ids,
+                                    &cat.id,
+                                    &cat.name,
+                                );
+                                if let Some(items) = self.catalog_rows.get(&cat.id) {
+                                    if items.is_empty() {
+                                        continue;
+                                    }
+                                    let mut open_catalog = false;
+                                    if let Some(id) = draw_catalog_row(
+                                        ui,
+                                        &cat.id,
+                                        &cat.name,
+                                        Some(items),
+                                        &mut self.images,
+                                        &mut self.row_scroll_offsets,
+                                        show_top10,
+                                        &mut open_catalog,
+                                    ) {
+                                        open_detail_id = Some(id);
+                                    }
+                                    if open_catalog {
+                                        self.catalog_modal =
+                                            Some((cat.id.clone(), cat.name.clone()));
+                                    }
+                                    ui.add_space(theme::SECTION_GAP);
+                                } else if let Some((_, text)) =
+                                    error_texts.iter().find(|(id, _)| id == &cat.id)
+                                {
+                                    draw_load_error(ui, text);
+                                    ui.add_space(theme::SECTION_GAP);
+                                } else {
+                                    if !self.catalog_errors.contains_key(&cat.id) {
+                                        let top = ui.cursor().top();
+                                        let row_rect = Rect::from_min_size(
+                                            Pos2::new(0.0, top),
+                                            Vec2::new(1.0, CATALOG_ROW_H),
+                                        );
+                                        if row_rect.intersects(near_clip) {
+                                            near.push(cat.id.clone());
+                                        }
+                                    }
+                                    let mut open_catalog = false;
+                                    let _ = draw_catalog_row(
+                                        ui,
+                                        &cat.id,
+                                        &cat.name,
+                                        None,
+                                        &mut self.images,
+                                        &mut self.row_scroll_offsets,
+                                        show_top10,
+                                        &mut open_catalog,
+                                    );
+                                    ui.add_space(theme::SECTION_GAP);
+                                }
+                            }
+                            ui.add_space(16.0);
                         }
                     });
                     match banner_click {
@@ -3679,13 +3777,11 @@ impl StreamFastApp {
                             play_from_resume = true;
                         }
                     }
-                }
-
-                // Film / Serie page: full grid; Home: big horizontal rows with hidden scrollbars + arrows
-                if self.nav != NavFilter::Home {
+                } else {
+                    let pad = theme::page_padding(ui.available_width());
                     let want_series = self.nav == NavFilter::Series;
                     ui.horizontal(|ui| {
-                        ui.add_space(24.0);
+                        ui.add_space(pad);
                         ui.label(
                             RichText::new(if self.nav == NavFilter::Movies {
                                 "Film"
@@ -3708,7 +3804,7 @@ impl StreamFastApp {
                         .map(|(_, text)| text)
                         .collect();
                     for text in &error_texts {
-                        draw_load_error(ui, text, 24.0);
+                        draw_load_error(ui, text);
                     }
                     if !error_texts.is_empty() {
                         ui.add_space(16.0);
@@ -3728,7 +3824,7 @@ impl StreamFastApp {
                     } else if grid_empty {
                         if error_texts.is_empty() && self.manifest.is_some() {
                             ui.horizontal(|ui| {
-                                ui.add_space(24.0);
+                                ui.add_space(pad);
                                 ui.label(
                                     RichText::new(if want_series {
                                         "Nessuna serie disponibile nei cataloghi caricati."
@@ -3739,9 +3835,12 @@ impl StreamFastApp {
                                 );
                             });
                         }
-                    } else if let Some(id) =
-                        draw_poster_grid(ui, self.page_titles.titles(want_series), &mut self.images)
-                    {
+                    } else if let Some(id) = draw_poster_grid(
+                        ui,
+                        self.page_titles.titles(want_series),
+                        &mut self.images,
+                        pad,
+                    ) {
                         open_detail_id = Some(id);
                     }
                     let clip = ui.clip_rect();
@@ -3768,102 +3867,6 @@ impl StreamFastApp {
                         });
                     }
                     ui.add_space(24.0);
-                } else {
-                    let error_texts = self.catalog_error_texts(&catalogs, self.is_loading());
-                    let common_error = self
-                        .common_catalog_error(&catalogs)
-                        .filter(|text| error_texts.iter().any(|(_, t)| t == text));
-                    if let Some(ref text) = common_error {
-                        draw_load_error(ui, text, 24.0);
-                        ui.add_space(16.0);
-                        for cat in catalogs
-                            .iter()
-                            .filter(|c| {
-                                !self.catalog_rows.contains_key(&c.id)
-                                    && !self.catalog_errors.contains_key(&c.id)
-                            })
-                            .take(FIRST_CATALOGS)
-                        {
-                            near.push(cat.id.clone());
-                        }
-                    } else {
-                        let none_loaded = catalogs
-                            .iter()
-                            .all(|c| !self.catalog_rows.contains_key(&c.id));
-                        if none_loaded && self.is_loading() && error_texts.is_empty() {
-                            ui.vertical_centered(|ui| {
-                                ui.add_space(80.0);
-                                ui.spinner();
-                                ui.label(
-                                    RichText::new("Caricamento cataloghi...").color(TEXT_MUTED),
-                                );
-                            });
-                        }
-                        let clip = ui.clip_rect();
-                        let clip_h = clip.height();
-                        let near_clip = Rect::from_min_max(
-                            Pos2::new(clip.min.x, clip.min.y - clip_h),
-                            Pos2::new(clip.max.x, clip.max.y + clip_h),
-                        );
-                        for cat in &catalogs {
-                            let show_top10 = should_show_top10(
-                                &self.top10_mode,
-                                &self.top10_catalog_ids,
-                                &cat.id,
-                                &cat.name,
-                            );
-                            if let Some(items) = self.catalog_rows.get(&cat.id) {
-                                if items.is_empty() {
-                                    continue;
-                                }
-                                let mut open_catalog = false;
-                                if let Some(id) = draw_catalog_row(
-                                    ui,
-                                    &cat.id,
-                                    &cat.name,
-                                    Some(items),
-                                    &mut self.images,
-                                    &mut self.row_scroll_offsets,
-                                    show_top10,
-                                    &mut open_catalog,
-                                ) {
-                                    open_detail_id = Some(id);
-                                }
-                                if open_catalog {
-                                    self.catalog_modal = Some((cat.id.clone(), cat.name.clone()));
-                                }
-                                ui.add_space(30.0);
-                            } else if let Some((_, text)) =
-                                error_texts.iter().find(|(id, _)| id == &cat.id)
-                            {
-                                draw_load_error(ui, text, 24.0);
-                                ui.add_space(30.0);
-                            } else {
-                                if !self.catalog_errors.contains_key(&cat.id) {
-                                    let top = ui.cursor().top();
-                                    let row_rect = Rect::from_min_size(
-                                        Pos2::new(0.0, top),
-                                        Vec2::new(1.0, CATALOG_ROW_H),
-                                    );
-                                    if row_rect.intersects(near_clip) {
-                                        near.push(cat.id.clone());
-                                    }
-                                }
-                                let mut open_catalog = false;
-                                let _ = draw_catalog_row(
-                                    ui,
-                                    &cat.id,
-                                    &cat.name,
-                                    None,
-                                    &mut self.images,
-                                    &mut self.row_scroll_offsets,
-                                    show_top10,
-                                    &mut open_catalog,
-                                );
-                                ui.add_space(30.0);
-                            }
-                        }
-                    }
                 }
 
             });
@@ -4002,7 +4005,7 @@ impl StreamFastApp {
                             .max_height((modal_h - 84.0).max(160.0))
                             .show(ui, |ui| {
                                 if let Some(id) =
-                                    draw_poster_grid(ui, &items, &mut self.images)
+                                    draw_poster_grid(ui, &items, &mut self.images, 24.0)
                                 {
                                     open_detail_id = Some(id);
                                 }
@@ -4763,7 +4766,7 @@ impl StreamFastApp {
                                             ui.add_space(10.0);
                                             let avail_w = ui.available_width();
                                             let gap = 14.0_f32;
-                                            let aspect = POSTER_W / POSTER_H;
+                                            let aspect = theme::POSTER_W / theme::POSTER_H;
                                             let cols = ((avail_w + gap) / (96.0 + gap))
                                                 .floor()
                                                 .clamp(1.0, 4.0);
@@ -4781,14 +4784,13 @@ impl StreamFastApp {
                                                             &mut self.images,
                                                             Priority::Featured,
                                                             near,
-                                                            sim_w,
-                                                            sim_h,
+                                                            Vec2::new(sim_w, sim_h),
                                                         ) {
                                                             switch_detail_id = Some(sim.id.clone());
                                                         }
                                                     }
                                                 });
-                                                ui.add_space(14.0);
+                                                ui.add_space(gap);
                                             }
                                         }
                                         ui.add_space(20.0);
@@ -6356,9 +6358,10 @@ fn show_notice(ctx: &egui::Context, kind: NoticeKind, text: &str, until: Instant
     closed
 }
 
-fn draw_load_error(ui: &mut egui::Ui, text: &str, pad: f32) {
+fn draw_load_error(ui: &mut egui::Ui, text: &str) {
     // The margin holds the left edge: a wrapped label in a horizontal row ignores the space
     // added before it.
+    let pad = theme::page_padding(ui.available_width());
     egui::Frame::none()
         .inner_margin(egui::Margin::symmetric(pad, 0.0))
         .show(ui, |ui| {
@@ -6385,287 +6388,6 @@ fn should_show_top10(
     }
     let lower = catalog_name.to_ascii_lowercase();
     lower.contains("tendenza") || lower.contains("trending") || lower.contains("top 10")
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_catalog_row(
-    ui: &mut egui::Ui,
-    row_id: &str,
-    title: &str,
-    items: Option<&[CatalogItem]>,
-    images: &mut ImageShelf,
-    offsets: &mut HashMap<String, f32>,
-    show_top10: bool,
-    open_catalog: &mut bool,
-) -> Option<String> {
-    let mut clicked = None;
-    let mut delta = 0.0_f32;
-    let loaded = items.is_some();
-
-    ui.horizontal(|ui| {
-        ui.add_space(24.0);
-        let family = bold_family(ui.ctx());
-        let galley = ui.painter().layout_no_wrap(
-            title.to_string(),
-            egui::FontId::new(21.0, family.clone()),
-            Color32::PLACEHOLDER,
-        );
-        let hovered = loaded
-            && ui.rect_contains_pointer(egui::Rect::from_min_size(
-                ui.cursor().min,
-                galley.size(),
-            ));
-        let mut text = RichText::new(title)
-            .size(21.0)
-            .strong()
-            .family(family)
-            .color(if hovered { Color32::WHITE } else { TEXT_PRIMARY });
-        if hovered {
-            text = text.underline();
-        }
-        if loaded {
-            let header_resp = ui
-                .add(egui::Label::new(text).sense(egui::Sense::click()))
-                .on_hover_cursor(CursorIcon::PointingHand);
-            if header_resp.clicked() {
-                *open_catalog = true;
-            }
-        } else {
-            ui.add(egui::Label::new(text));
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add_space(24.0);
-            let next_resp = ui.add(
-                egui::Button::new(RichText::new(">").size(14.0).strong().color(Color32::WHITE))
-                    .fill(BG_CARD)
-                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                    .rounding(ROUND_SM)
-                    .min_size(Vec2::splat(28.0)),
-            );
-            if loaded && next_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                delta = 680.0;
-            }
-            ui.add_space(6.0);
-            let prev_resp = ui.add(
-                egui::Button::new(RichText::new("<").size(14.0).strong().color(Color32::WHITE))
-                    .fill(BG_CARD)
-                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                    .rounding(ROUND_SM)
-                    .min_size(Vec2::splat(28.0)),
-            );
-            if loaded && prev_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                delta = -680.0;
-            }
-        });
-    });
-    ui.add_space(12.0);
-
-    ui.scope(|ui| {
-        let block_size = Vec2::new(ui.available_width(), POSTER_H + 28.0);
-        let body_top = ui.cursor().top();
-        let body_left = ui.cursor().left();
-        let body_rect = Rect::from_min_size(Pos2::new(body_left, body_top), block_size);
-        let near = near_rect(ui);
-        let near_body = body_rect.intersects(near);
-        let Some(items) = items else {
-            let (rect, _) = ui.allocate_exact_size(block_size, egui::Sense::hover());
-            if !near_body {
-                return;
-            }
-            let painter = ui.painter();
-            let mut x = rect.left() + 24.0;
-            while x + POSTER_W <= rect.right() {
-                let card_rect =
-                    Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(POSTER_W, POSTER_H));
-                painter.rect_filled(card_rect, Rounding::ZERO, BG_CARD);
-                x += POSTER_W + 14.0;
-            }
-            return;
-        };
-        if !near_body {
-            let _ = ui.allocate_exact_size(block_size, egui::Sense::hover());
-            return;
-        }
-
-        let rank_pad = if show_top10 { 76.0_f32 } else { 0.0_f32 };
-        let shown_items = if show_top10 {
-            &items[..items.len().min(10)]
-        } else {
-            items
-        };
-        let step_offset = offsets.get(row_id).copied().unwrap_or(0.0);
-        let max_offset = ((shown_items.len() as f32 * (POSTER_W + rank_pad + 14.0))
-            - (ui.available_width() - 48.0))
-            .max(0.0);
-        let new_offset = (step_offset + delta).clamp(0.0, max_offset);
-        if delta != 0.0 {
-            offsets.insert(row_id.to_string(), new_offset);
-        }
-
-        let mut sa = egui::ScrollArea::horizontal()
-            .id_salt(format!("row_{row_id}"))
-            .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden);
-        if delta != 0.0 {
-            sa = sa.horizontal_scroll_offset(new_offset);
-        }
-        let out = sa.show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.add_space(24.0);
-                for (idx, item) in shown_items.iter().enumerate() {
-                    if show_top10 {
-                        let (slot_rect, _) = ui.allocate_exact_size(
-                            Vec2::new(POSTER_W + rank_pad, POSTER_H + 28.0),
-                            egui::Sense::hover(),
-                        );
-                        let slot_near = slot_rect.intersects(near);
-                        if slot_near {
-                            let rank_str = (idx + 1).to_string();
-                            let rank_size = if idx >= 9 { 155.0_f32 } else { 205.0_f32 };
-                            let num_pos =
-                                Pos2::new(slot_rect.left() - 6.0, slot_rect.top() + POSTER_H + 4.0);
-                            // Hollow outline effect using tiny painter offsets + dark interior fill.
-                            {
-                                let outline = Color32::from_rgb(108, 114, 128);
-                                let p = ui.painter();
-                                for (dx, dy) in [
-                                    (-2.0, 0.0),
-                                    (2.0, 0.0),
-                                    (0.0, -2.0),
-                                    (0.0, 2.0),
-                                    (-1.5, -1.5),
-                                    (1.5, -1.5),
-                                    (-1.5, 1.5),
-                                    (1.5, 1.5),
-                                ] {
-                                    p.text(
-                                        Pos2::new(num_pos.x + dx, num_pos.y + dy),
-                                        egui::Align2::LEFT_BOTTOM,
-                                        &rank_str,
-                                        FontId::proportional(rank_size),
-                                        outline,
-                                    );
-                                }
-                                p.text(
-                                    num_pos,
-                                    egui::Align2::LEFT_BOTTOM,
-                                    &rank_str,
-                                    FontId::proportional(rank_size),
-                                    theme::BG,
-                                );
-                            }
-                        }
-                        let poster_rect = Rect::from_min_size(
-                            Pos2::new(slot_rect.left() + rank_pad, slot_rect.top()),
-                            Vec2::new(POSTER_W, POSTER_H + 28.0),
-                        );
-                        #[allow(deprecated)]
-                        ui.allocate_ui_at_rect(poster_rect, |ui| {
-                            if draw_poster_card(
-                                ui,
-                                item,
-                                images,
-                                Priority::Visible,
-                                near,
-                                POSTER_W,
-                                POSTER_H,
-                            ) {
-                                clicked = Some(item.id.clone());
-                            }
-                        });
-                        if slot_near {
-                            // Crisp red "TOP 10" badge on top-right corner of the poster.
-                            let badge_rect = Rect::from_min_size(
-                                Pos2::new(poster_rect.right() - 40.0, poster_rect.top() + 8.0),
-                                Vec2::new(32.0, 32.0),
-                            );
-                            let p = ui.painter();
-                            p.rect_filled(badge_rect, Rounding::same(4.0), ACCENT_RED);
-                            p.text(
-                                Pos2::new(badge_rect.center().x, badge_rect.top() + 10.0),
-                                egui::Align2::CENTER_CENTER,
-                                "TOP",
-                                FontId::proportional(9.5),
-                                Color32::WHITE,
-                            );
-                            p.text(
-                                Pos2::new(badge_rect.center().x, badge_rect.top() + 22.0),
-                                egui::Align2::CENTER_CENTER,
-                                "10",
-                                FontId::proportional(11.5),
-                                Color32::WHITE,
-                            );
-                        }
-                    } else if draw_poster_card(
-                        ui,
-                        item,
-                        images,
-                        Priority::Visible,
-                        near,
-                        POSTER_W,
-                        POSTER_H,
-                    ) {
-                        clicked = Some(item.id.clone());
-                    }
-                    ui.add_space(14.0);
-                }
-                ui.add_space(18.0);
-            });
-        });
-        if delta == 0.0 {
-            offsets.insert(row_id.to_string(), out.state.offset.x);
-        }
-    });
-    clicked
-}
-
-fn draw_poster_grid(
-    ui: &mut egui::Ui,
-    items: &[CatalogItem],
-    images: &mut ImageShelf,
-) -> Option<String> {
-    let mut clicked = None;
-    let pad_x = 24.0_f32;
-    let gap = 16.0_f32;
-    let avail = (ui.available_width() - pad_x * 2.0).max(240.0);
-    let cols = ((avail + gap) / (196.0 + gap)).round().max(2.0) as usize;
-    let card_w = ((avail - gap * (cols.saturating_sub(1) as f32)) / cols as f32)
-        .floor()
-        .clamp(140.0, 260.0);
-    let poster_h = (card_w * (POSTER_H / POSTER_W)).round();
-    for chunk in items.chunks(cols) {
-        let line_w = pad_x
-            + chunk.len() as f32 * card_w
-            + gap * (chunk.len().saturating_sub(1) as f32);
-        let near = near_rect(ui);
-        let line_rect = Rect::from_min_size(ui.cursor().min, Vec2::new(line_w, poster_h + 28.0));
-        let line_near = line_rect.intersects(near);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            if !line_near {
-                let _ = ui.allocate_space(Vec2::new(line_w, poster_h + 28.0));
-                return;
-            }
-            ui.add_space(pad_x);
-            for (i, item) in chunk.iter().enumerate() {
-                if i > 0 {
-                    ui.add_space(gap);
-                }
-                if draw_poster_card(
-                    ui,
-                    item,
-                    images,
-                    Priority::Visible,
-                    near,
-                    card_w,
-                    poster_h,
-                ) {
-                    clicked = Some(item.id.clone());
-                }
-            }
-        });
-        ui.add_space(20.0);
-    }
-    clicked
 }
 
 /// The wide picture for the start screen and the detail sheet: backdrop first, then the landscape
@@ -6758,91 +6480,6 @@ pub(crate) fn show_item_menu(resp: &egui::Response, item: &CatalogItem) {
             ui.close_menu();
         }
     });
-}
-
-fn draw_poster_card(
-    ui: &mut egui::Ui,
-    item: &CatalogItem,
-    images: &mut ImageShelf,
-    view_priority: Priority,
-    near: Rect,
-    card_w: f32,
-    poster_h: f32,
-) -> bool {
-    let (id, card_rect) = ui.allocate_space(Vec2::new(card_w, poster_h + 28.0));
-    if !card_rect.intersects(near) {
-        return false;
-    }
-    let resp = ui.interact(card_rect, id, egui::Sense::click());
-    let p_rect = Rect::from_min_size(card_rect.min, Vec2::new(card_w, poster_h));
-    let hovered = resp.hovered();
-    let priority = if card_rect.intersects(ui.clip_rect()) {
-        view_priority
-    } else {
-        Priority::Near
-    };
-    images.want(
-        ImageKind::Poster,
-        &item.id,
-        item.poster.as_slice(),
-        priority,
-    );
-    let tex = images.get(ImageKind::Poster, &item.id);
-    let painter = ui.painter();
-    let title_max_chars = (card_w / 7.5).floor().max(10.0) as usize;
-    if let Some(tex) = tex {
-        let uv = cover_uv(tex.size_vec2(), p_rect.size(), 0.5);
-        painter.image(
-            tex.id(),
-            p_rect,
-            uv,
-            if hovered {
-                Color32::WHITE
-            } else {
-                Color32::from_gray(236)
-            },
-        );
-    } else {
-        painter.rect_filled(p_rect, Rounding::ZERO, BG_CARD);
-        painter.with_clip_rect(p_rect).text(
-            p_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            truncate_text(&item.name, title_max_chars),
-            FontId::proportional(13.0),
-            TEXT_MUTED,
-        );
-    }
-    painter.rect_stroke(
-        p_rect,
-        Rounding::ZERO,
-        if hovered {
-            Stroke::new(2.0_f32, Color32::WHITE)
-        } else {
-            Stroke::new(1.0_f32, Color32::from_rgb(32, 36, 46))
-        },
-    );
-    if let Some(pct) = item.progress_percent {
-        let frac = (pct / 100.0).clamp(0.0, 1.0);
-        let bg_bar = Rect::from_min_max(
-            Pos2::new(p_rect.left(), p_rect.bottom() - 4.0),
-            p_rect.right_bottom(),
-        );
-        let fg_bar = Rect::from_min_max(
-            bg_bar.min,
-            Pos2::new(bg_bar.left() + bg_bar.width() * frac, bg_bar.bottom()),
-        );
-        painter.rect_filled(bg_bar, Rounding::ZERO, Color32::from_black_alpha(180));
-        painter.rect_filled(fg_bar, Rounding::ZERO, ACCENT_RED);
-    }
-    painter.with_clip_rect(card_rect).text(
-        Pos2::new(card_rect.left() + 2.0, p_rect.bottom() + 6.0),
-        egui::Align2::LEFT_TOP,
-        truncate_text(&item.name, title_max_chars),
-        FontId::proportional(13.5),
-        if hovered { Color32::WHITE } else { TEXT_MUTED },
-    );
-    show_item_menu(&resp, item);
-    resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
 #[derive(Clone, Debug)]
@@ -8165,7 +7802,7 @@ mod tests {
 
         app.selected_item_id = Some("m0".into());
         app.show_detail_modal = true;
-        let expected_aspect = POSTER_W / POSTER_H;
+        let expected_aspect = theme::POSTER_W / theme::POSTER_H;
 
         for (w, h, _must_fit_height) in [
             (1280.0, 720.0, true),
@@ -8173,37 +7810,79 @@ mod tests {
             (1920.0, 1080.0, true),
             (900.0, 560.0, false),
         ] {
+            let size = Vec2::new(w, h);
             let ctx = egui::Context::default();
-            let out = run_settled_frame(&ctx, Vec2::new(w, h), |ctx| app.render_detail_modal(ctx));
+            let out = run_settled_frame(&ctx, size, |ctx| app.render_detail_modal(ctx));
             let (rects, _) = collect_output(&out);
-
             let modal = rects
                 .iter()
                 .find(|r| r.fill == BG_SURFACE && r.rect.width() > 300.0)
                 .expect("detail modal surface")
                 .rect;
-            let cards: Vec<Rect> = rects
-                .iter()
-                .filter(|r| {
-                    r.fill == BG_CARD
+            let mut seen: Vec<(String, Rect)> = Vec::new();
+            let record = |out: &egui::FullOutput, seen: &mut Vec<(String, Rect)>| {
+                let (rects, texts) = collect_output(out);
+                for r in rects.iter().filter(|r| {
+                    r.fill == theme::SURFACE
                         && r.rect.width() >= 80.0
                         && r.rect.width() <= 240.0
                         && r.rect.height() >= 120.0
-                })
-                .map(|r| r.rect)
-                .collect();
-            assert_eq!(cards.len(), 5, "expected 5 similar movie cards at {w}x{h}, got {}", cards.len());
-            for c in &cards {
-                let aspect = c.width() / c.height();
-                assert!(
-                    (aspect - expected_aspect).abs() < 0.05,
-                    "similar poster aspect ratio wrong at {w}x{h}: {aspect:.3} vs {expected_aspect:.3}"
+                }) {
+                    let c = r.rect;
+                    let aspect = c.width() / c.height();
+                    assert!(
+                        (aspect - expected_aspect).abs() < 0.05,
+                        "similar poster aspect ratio wrong at {w}x{h}: {aspect:.3} vs {expected_aspect:.3}"
+                    );
+                    assert!(
+                        c.right() <= modal.right() + 0.5,
+                        "similar card overflows modal width at {w}x{h}"
+                    );
+                    if let Some(t) =
+                        texts.iter().find(|t| c.contains(t.rect.center()))
+                    {
+                        if !seen.iter().any(|(name, _)| name == &t.text) {
+                            seen.push((t.text.clone(), c));
+                        }
+                    }
+                }
+            };
+            record(&out, &mut seen);
+            let pointer = modal.center();
+            let _ = run_frame(
+                &ctx,
+                size,
+                vec![egui::Event::PointerMoved(pointer)],
+                |ctx| app.render_detail_modal(ctx),
+            );
+            for _ in 0..120 {
+                if seen.len() == 5 {
+                    break;
+                }
+                let out = run_frame(
+                    &ctx,
+                    size,
+                    vec![egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: Vec2::new(0.0, -40.0),
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    |ctx| app.render_detail_modal(ctx),
                 );
-                assert!(
-                    c.right() <= modal.right() + 0.5,
-                    "similar card overflows modal width at {w}x{h}"
-                );
+                record(&out, &mut seen);
+                for _ in 0..3 {
+                    let out = run_frame(&ctx, size, vec![], |ctx| {
+                        app.render_detail_modal(ctx)
+                    });
+                    record(&out, &mut seen);
+                }
             }
+            assert_eq!(
+                seen.len(),
+                5,
+                "expected 5 similar movie cards at {w}x{h}, got {}",
+                seen.len()
+            );
         }
     }
 
@@ -8255,7 +7934,7 @@ mod tests {
     }
 
     fn is_poster_rect(r: &PaintedRect) -> bool {
-        r.fill == BG_CARD
+        r.fill == theme::SURFACE
             && r.rect.width() >= 80.0
             && r.rect.width() <= 240.0
             && r.rect.height() >= 120.0
@@ -8287,7 +7966,7 @@ mod tests {
                         if r.fill == SCRIM_COLOR || r.fill == BG_SURFACE {
                             continue;
                         }
-                        if r.fill == BG_CARD
+                        if r.fill == theme::SURFACE
                             && r.rect.width() >= 80.0
                             && r.rect.width() <= 240.0
                             && r.rect.height() >= 120.0
@@ -8398,7 +8077,7 @@ mod tests {
 
     #[test]
     fn test_similar_posters_stay_inside_a_360_px_window() {
-        let expected_aspect = POSTER_W / POSTER_H;
+        let expected_aspect = theme::POSTER_W / theme::POSTER_H;
         let size = Vec2::new(360.0, 640.0);
         let screen = Rect::from_min_size(Pos2::ZERO, size);
         let mut app = detail_app_with_8_similar();
@@ -8556,13 +8235,14 @@ mod tests {
             let ctx = egui::Context::default();
             let out = run_frame(&ctx, Vec2::new(w, 800.0), vec![], |ctx| {
                 egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
-                    let _ = draw_poster_grid(ui, &items, &mut images);
+                    let pad = theme::page_padding(w);
+                    let _ = draw_poster_grid(ui, &items, &mut images, pad);
                 });
             });
             let (rects, _) = collect_output(&out);
             let cards: Vec<Rect> = rects
                 .iter()
-                .filter(|r| r.fill == BG_CARD && r.rect.height() > 150.0)
+                .filter(|r| r.fill == theme::SURFACE && r.rect.height() > 150.0)
                 .map(|r| r.rect)
                 .collect();
             assert!(!cards.is_empty());
@@ -8574,7 +8254,11 @@ mod tests {
             let min_left = row0.iter().map(|c| c.left()).fold(f32::INFINITY, f32::min);
             let max_right = row0.iter().map(|c| c.right()).fold(0.0_f32, f32::max);
             let right_margin = w - max_right;
-            assert!((min_left - 24.0).abs() <= 1.0, "left margin mismatch at {w}: {min_left}");
+            let pad = theme::page_padding(w);
+            assert!(
+                (min_left - pad).abs() <= 1.0,
+                "left margin mismatch at {w}: {min_left} vs {pad}"
+            );
             assert!(
                 right_margin >= 20.0 && right_margin <= 44.0,
                 "asymmetric right dead band at {w}: right_margin={right_margin:.1}px"
@@ -16491,6 +16175,62 @@ mod tests {
         }
     }
 
+    fn home_row_wanted_expected(
+        out: &egui::FullOutput,
+        size: Vec2,
+        base: &mut Option<(f32, f32)>,
+    ) -> HashSet<String> {
+        let (_, texts) = collect_output(out);
+        if base.is_none() {
+            let header = texts
+                .iter()
+                .find(|t| t.text == "Catalogo 0")
+                .expect("first row header not painted");
+            *base = Some((
+                header.rect.left(),
+                header.rect.center().y - theme::MIN_HIT * 0.5,
+            ));
+        }
+        let (base_left, base_header_top0) = base.unwrap();
+        let (row, header) = texts
+            .iter()
+            .find_map(|t| {
+                let r: usize = t.text.strip_prefix("Catalogo ")?.parse().ok()?;
+                Some((r, t))
+            })
+            .expect("no row header painted");
+        let pitch = crate::home_view::CATALOG_ROW_H + theme::SECTION_GAP;
+        let header_top = header.rect.center().y - theme::MIN_HIT * 0.5;
+        let scroll_y = base_header_top0 + row as f32 * pitch - header_top;
+        let margin = 8.0_f32;
+        let clip = Rect::from_min_max(
+            Pos2::new(margin, margin),
+            Pos2::new(size.x - margin, size.y - margin),
+        );
+        let view_w = size.x - 2.0 * margin;
+        let near = clip.expand2(Vec2::new(
+            crate::home_view::NEAR_CARDS_W.max(0.8 * view_w),
+            clip.height() * 0.5,
+        ));
+        let cards_top0 = base_header_top0 + theme::MIN_HIT + theme::ROW_TITLE_GAP;
+        let mut expected = HashSet::new();
+        for r in 0..36 {
+            let top = cards_top0 + r as f32 * pitch - scroll_y;
+            for c in 0..60 {
+                let left =
+                    base_left + c as f32 * (theme::POSTER_W + theme::POSTER_GAP_DESKTOP);
+                let rect = Rect::from_min_size(
+                    Pos2::new(left, top),
+                    Vec2::new(theme::POSTER_W, theme::POSTER_H),
+                );
+                if rect.intersects(near) {
+                    expected.insert(format!("id{r:02}_{c:02}"));
+                }
+            }
+        }
+        expected
+    }
+
     #[test]
     fn test_posters_a_home_draws_and_wants_only_titles_near_the_view() {
         let mut app = make_36_catalogs_app(None);
@@ -16498,6 +16238,7 @@ mod tests {
         fill_36_catalogs_with_60_titles(&mut app);
         let ctx = egui::Context::default();
         let size = Vec2::new(1000.0, 700.0);
+        let mut base = None;
 
         let out = browse_frame_ends(
             &mut app,
@@ -16508,12 +16249,11 @@ mod tests {
         let titles = painted_titles(&out);
         assert!(!titles.is_empty(), "no card titles painted at the top");
         assert!(titles.len() <= 60, "too many titles at top: {}", titles.len());
-        let wanted = wanted_ids(&app);
-        assert!(
-            wanted.len() <= titles.len(),
-            "wanted {} > painted titles {}",
-            wanted.len(),
-            titles.len()
+        let wanted: HashSet<String> = wanted_ids(&app).into_iter().collect();
+        assert_eq!(
+            wanted,
+            home_row_wanted_expected(&out, size, &mut base),
+            "wanted cards are not exactly the ones near the view"
         );
         assert!(
             !wanted.contains(&"id00_59".to_string()),
@@ -16539,7 +16279,12 @@ mod tests {
             let titles = painted_titles(&out);
             assert!(!titles.is_empty(), "no card titles painted while scrolling");
             assert!(titles.len() <= 60, "too many titles while scrolling: {}", titles.len());
-            assert!(wanted_ids(&app).len() <= titles.len());
+            let wanted: HashSet<String> = wanted_ids(&app).into_iter().collect();
+            assert_eq!(
+                wanted,
+                home_row_wanted_expected(&out, size, &mut base),
+                "wanted cards while scrolling are not exactly the ones near the view"
+            );
         }
 
         for step in 0..3 {
@@ -16561,8 +16306,12 @@ mod tests {
                     "too many titles at bottom: {}",
                     titles.len()
                 );
-                let wanted = wanted_ids(&app);
-                assert!(wanted.len() <= titles.len());
+                let wanted: HashSet<String> = wanted_ids(&app).into_iter().collect();
+                assert_eq!(
+                    wanted,
+                    home_row_wanted_expected(&out, size, &mut base),
+                    "wanted cards at the bottom are not exactly the ones near the view"
+                );
                 assert!(
                     wanted.iter().any(|id| id.starts_with("id35_")),
                     "last row not reached: {wanted:?}"
@@ -16655,12 +16404,15 @@ mod tests {
             "ninth card already wanted before scrolling: {wanted:?}"
         );
         let (_, texts) = collect_output(&out);
-        let pos = texts
+        let header = texts
             .iter()
-            .find(|t| t.text == ">")
-            .expect("row > button not painted")
-            .rect
-            .center();
+            .find(|t| t.text == "Catalogo 0")
+            .expect("row header not painted");
+        let pad = theme::page_padding(size.x);
+        let pos = Pos2::new(
+            size.x - pad - theme::MIN_HIT * 0.5,
+            header.rect.center().y,
+        );
         let _ = browse_frame_ends(
             &mut app,
             &ctx,
@@ -16689,6 +16441,9 @@ mod tests {
                 modifiers: egui::Modifiers::NONE,
             }],
         );
+        for _ in 0..15 {
+            let _ = browse_frame_ends(&mut app, &ctx, size, vec![]);
+        }
         let wanted = wanted_ids(&app);
         assert!(
             wanted.contains(&"row0_09".to_string()),
@@ -16971,7 +16726,7 @@ mod tests {
         let measure_grid = |clip: Rect| {
             let mut shelf = ImageShelf::new();
             measure_clip_drawn_height(clip, |ui| {
-                let _ = draw_poster_grid(ui, &items, &mut shelf);
+                let _ = draw_poster_grid(ui, &items, &mut shelf, 24.0);
             })
         };
         let near = measure_grid(near_clip);
@@ -19713,4 +19468,5 @@ mod tests {
     mod tmdb_key;
     mod tmdb_fallback;
     mod continue_row;
+    mod catalog_rows;
 }

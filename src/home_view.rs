@@ -11,12 +11,25 @@ use crate::posters::{ImageKind, ImageShelf, Priority};
 use crate::theme;
 use crate::title_logo::{self, TitleLogoWaits, TitleLook, BANNER_LOGO_MAX};
 use crate::types::CatalogItem;
-use crate::ui::{is_series, near_rect, show_item_menu, NEAR_CARDS_W};
+use crate::ui::{is_series, near_rect, show_item_menu};
 use crate::widgets::{
     continue_card_height, continue_card_missing, continue_card_texture, hero, hero_facts,
-    hero_name, hero_overview, primary_button, row_edges, row_header, secondary_button,
-    HeroPicture, Icon, RowStep,
+    hero_name, hero_overview, loading_card, missing_image_card, poster_card_texture,
+    primary_button, rank_number, rank_width, row_edges, row_header, secondary_button,
+    HeroPicture, Icon, RowEdges, RowHeader, RowStep,
 };
+
+/// Least sideways reach of a row's near rectangle, at least one arrow step.
+pub(crate) const NEAR_CARDS_W: f32 = 680.0;
+
+/// Height of one catalog row: header, title gap and poster.
+pub(crate) const CATALOG_ROW_H: f32 =
+    theme::MIN_HIT + theme::ROW_TITLE_GAP + theme::POSTER_H;
+
+/// One arrow step of a row: 0.8 of the view width.
+fn row_step(view_width: f32) -> f32 {
+    0.8 * view_width
+}
 
 /// What the banner's buttons ask for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,6 +207,31 @@ fn finite_view_width(ui: &egui::Ui) -> f32 {
     }
 }
 
+/// Draws a row header with its arrows at the page padding; returns the header result.
+fn draw_row_header(
+    ui: &mut egui::Ui,
+    row_id: &str,
+    title: &str,
+    opens: bool,
+    edges: RowEdges,
+    view_width: f32,
+    pad: f32,
+) -> RowHeader {
+    let (_, slot) = ui.allocate_space(Vec2::new(view_width, theme::MIN_HIT));
+    let header_rect = Rect::from_min_size(
+        Pos2::new(slot.left() + pad, slot.top()),
+        Vec2::new((view_width - 2.0 * pad).max(0.0), theme::MIN_HIT),
+    );
+    let mut header_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("home_row_header", row_id))
+            .max_rect(header_rect)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    header_ui.spacing_mut().item_spacing = Vec2::ZERO;
+    row_header(&mut header_ui, title, opens, edges)
+}
+
 /// One horizontal Home row: title header with arrows, then the cards in a hidden horizontal scroll.
 /// Returns whether the row title was clicked. `add_cards` receives the near rectangle.
 pub(crate) fn home_row(
@@ -221,21 +259,7 @@ pub(crate) fn home_row(
     let edges = row_edges(current, content_w_eff, view_width);
     let pad = theme::page_padding(view_width);
 
-    let (_, slot) = ui.allocate_space(Vec2::new(view_width, theme::MIN_HIT));
-    let header_rect = Rect::from_min_size(
-        Pos2::new(slot.left() + pad, slot.top()),
-        Vec2::new((view_width - 2.0 * pad).max(0.0), theme::MIN_HIT),
-    );
-    let header = {
-        let mut header_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt(("home_row_header", row_id))
-                .max_rect(header_rect)
-                .layout(Layout::top_down(Align::Min)),
-        );
-        header_ui.spacing_mut().item_spacing = Vec2::ZERO;
-        row_header(&mut header_ui, title, opens, edges)
-    };
+    let header = draw_row_header(ui, row_id, title, opens, edges, view_width, pad);
 
     let anim_id = egui::Id::new(("home_row_anim", row_id));
     let mut anim_target: Option<f32> = ctx
@@ -245,8 +269,8 @@ pub(crate) fn home_row(
     if let Some(step) = header.step {
         let base = anim_target.unwrap_or(current);
         let target = match step {
-            RowStep::Back => base - 0.8 * view_width,
-            RowStep::Forward => base + 0.8 * view_width,
+            RowStep::Back => base - row_step(view_width),
+            RowStep::Forward => base + row_step(view_width),
         };
         let target = clamp(target);
         let _ = ctx.animate_value_with_time(anim_id, current, 0.0);
@@ -258,7 +282,7 @@ pub(crate) fn home_row(
 
     let clip = ui.clip_rect();
     let near = clip.expand2(Vec2::new(
-        NEAR_CARDS_W.max(0.8 * view_width),
+        NEAR_CARDS_W.max(row_step(view_width)),
         clip.height() * 0.5,
     ));
 
@@ -274,6 +298,8 @@ pub(crate) fn home_row(
         } else {
             scroll = scroll.horizontal_scroll_offset(value);
         }
+    } else {
+        scroll = scroll.horizontal_scroll_offset(current);
     }
 
     let out = scroll.show(ui, |ui| {
@@ -286,6 +312,211 @@ pub(crate) fn home_row(
     });
     offsets.insert(row_id.to_string(), clamp(out.state.offset.x));
     header.title_clicked
+}
+
+/// Draws one poster card at the cursor, or only takes its room when far from `near`.
+/// Returns whether the card was clicked.
+pub(crate) fn draw_poster_card(
+    ui: &mut egui::Ui,
+    item: &CatalogItem,
+    images: &mut ImageShelf,
+    view_priority: Priority,
+    near: Rect,
+    size: Vec2,
+) -> bool {
+    let rect = Rect::from_min_size(ui.cursor().min, size);
+    if !rect.intersects(near) {
+        ui.allocate_space(size);
+        return false;
+    }
+    let priority = if rect.intersects(ui.clip_rect()) {
+        view_priority
+    } else {
+        Priority::Near
+    };
+    images.want(
+        ImageKind::Poster,
+        &item.id,
+        item.poster.as_slice(),
+        priority,
+    );
+    let progress = item
+        .progress_percent
+        .and_then(|p| p.is_finite().then_some(p / 100.0));
+    let resp = match images.get(ImageKind::Poster, &item.id) {
+        Some(tex) => poster_card_texture(ui, size, tex, &item.name, progress),
+        None => missing_image_card(ui, size, &item.name, progress),
+    };
+    show_item_menu(&resp, item);
+    resp.clicked()
+}
+
+/// Placeholder row: the same header without arrows or clicks and loading cards at the arrived
+/// row's card positions. Leaves `offsets` untouched.
+fn draw_placeholder_row(
+    ui: &mut egui::Ui,
+    row_id: &str,
+    title: &str,
+    show_top10: bool,
+    view_width: f32,
+    pad: f32,
+) -> Option<String> {
+    let edges = RowEdges {
+        at_start: true,
+        at_end: true,
+    };
+    let _ = draw_row_header(ui, row_id, title, false, edges, view_width, pad);
+    ui.add_space(theme::ROW_TITLE_GAP);
+    let parent_clip = ui.clip_rect();
+    let near = parent_clip.expand2(Vec2::new(
+        NEAR_CARDS_W.max(row_step(view_width)),
+        parent_clip.height() * 0.5,
+    ));
+    let strip_rect =
+        Rect::from_min_size(ui.cursor().min, Vec2::new(view_width, theme::POSTER_H));
+    if !strip_rect.intersects(near) {
+        let _ = ui.allocate_space(Vec2::new(view_width, theme::POSTER_H));
+        return None;
+    }
+    let (_, strip) = ui.allocate_space(Vec2::new(view_width, theme::POSTER_H));
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("catalog_row_placeholder", row_id))
+            .max_rect(strip)
+            .layout(Layout::left_to_right(Align::Min)),
+    );
+    child.set_clip_rect(strip.intersect(parent_clip));
+    child.spacing_mut().item_spacing = Vec2::ZERO;
+    child.add_space(pad);
+    let card_size = Vec2::new(theme::POSTER_W, theme::POSTER_H);
+    let mut index = 0usize;
+    loop {
+        if show_top10 {
+            child.add_space(rank_width(index + 1));
+        }
+        if child.cursor().min.x >= strip.right() {
+            break;
+        }
+        loading_card(&mut child, card_size);
+        index += 1;
+        child.add_space(theme::POSTER_GAP_DESKTOP);
+    }
+    None
+}
+
+/// Draws one catalog row: arrived cards or a placeholder. Returns the clicked item id.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_catalog_row(
+    ui: &mut egui::Ui,
+    row_id: &str,
+    title: &str,
+    items: Option<&[CatalogItem]>,
+    images: &mut ImageShelf,
+    offsets: &mut HashMap<String, f32>,
+    show_top10: bool,
+    open_catalog: &mut bool,
+) -> Option<String> {
+    let view_width = finite_view_width(ui);
+    let pad = theme::page_padding(view_width);
+    let Some(items) = items else {
+        return draw_placeholder_row(ui, row_id, title, show_top10, view_width, pad);
+    };
+    let shown = if show_top10 {
+        &items[..items.len().min(10)]
+    } else {
+        items
+    };
+    let count = shown.len();
+    let gaps = count.saturating_sub(1) as f32;
+    let ranks_w: f32 = if show_top10 {
+        (1..=count).map(rank_width).sum()
+    } else {
+        0.0
+    };
+    let content_w =
+        2.0 * pad + count as f32 * theme::POSTER_W + gaps * theme::POSTER_GAP_DESKTOP + ranks_w;
+    let mut clicked = None;
+    let title_clicked = home_row(ui, row_id, title, true, content_w, offsets, |ui, near| {
+        let cards_w = (content_w - 2.0 * pad).max(0.0);
+        let strip =
+            Rect::from_min_size(ui.cursor().min, Vec2::new(cards_w, theme::POSTER_H));
+        if !strip.intersects(near) {
+            let _ = ui.allocate_space(Vec2::new(cards_w, theme::POSTER_H));
+            return;
+        }
+        let card_size = Vec2::new(theme::POSTER_W, theme::POSTER_H);
+        let mut first = true;
+        for (index, item) in shown.iter().enumerate() {
+            if !first {
+                ui.add_space(theme::POSTER_GAP_DESKTOP);
+            }
+            first = false;
+            if show_top10 && rank_number(ui, index + 1, theme::POSTER_H).clicked() {
+                clicked = Some(item.id.clone());
+            }
+            if draw_poster_card(ui, item, images, Priority::Visible, near, card_size) {
+                clicked = Some(item.id.clone());
+            }
+        }
+    });
+    if title_clicked {
+        *open_catalog = true;
+    }
+    clicked
+}
+
+/// Poster grid with `pad` at both sides; returns the clicked item id.
+pub(crate) fn draw_poster_grid(
+    ui: &mut egui::Ui,
+    items: &[CatalogItem],
+    images: &mut ImageShelf,
+    pad: f32,
+) -> Option<String> {
+    let mut clicked = None;
+    let gap = theme::POSTER_GAP_DESKTOP;
+    let avail = (ui.available_width() - pad * 2.0).max(240.0);
+    let cols = ((avail + gap) / (theme::POSTER_W + gap)).round().max(2.0) as usize;
+    let card_w = ((avail - gap * (cols.saturating_sub(1) as f32)) / cols as f32)
+        .floor()
+        .clamp(140.0, 260.0);
+    let poster_h = (card_w * theme::POSTER_H / theme::POSTER_W).round();
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        for chunk in items.chunks(cols) {
+            let line_w = pad
+                + chunk.len() as f32 * card_w
+                + gap * (chunk.len().saturating_sub(1) as f32);
+            let near = near_rect(ui);
+            let line_rect =
+                Rect::from_min_size(ui.cursor().min, Vec2::new(line_w, poster_h));
+            let line_near = line_rect.intersects(near);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                if !line_near {
+                    let _ = ui.allocate_space(Vec2::new(line_w, poster_h));
+                    return;
+                }
+                ui.add_space(pad);
+                for (i, item) in chunk.iter().enumerate() {
+                    if i > 0 {
+                        ui.add_space(gap);
+                    }
+                    if draw_poster_card(
+                        ui,
+                        item,
+                        images,
+                        Priority::Visible,
+                        near,
+                        Vec2::new(card_w, poster_h),
+                    ) {
+                        clicked = Some(item.id.clone());
+                    }
+                }
+            });
+            ui.add_space(gap);
+        }
+    });
+    clicked
 }
 
 /// Name and second line of a Continue Watching card; `item.name` is never changed.

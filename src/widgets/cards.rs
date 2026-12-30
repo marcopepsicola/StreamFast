@@ -232,7 +232,12 @@ pub fn loading_card(ui: &mut egui::Ui, size: Vec2) -> Response {
 }
 
 /// Clickable card standing in for a missing image, showing its name centred in muted text.
-pub fn missing_image_card(ui: &mut egui::Ui, size: Vec2, name: &str) -> Response {
+pub fn missing_image_card(
+    ui: &mut egui::Ui,
+    size: Vec2,
+    name: &str,
+    progress: Option<f32>,
+) -> Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     if ui.is_rect_visible(rect) {
         let hovered = ui.is_enabled() && response.hovered();
@@ -279,6 +284,9 @@ pub fn missing_image_card(ui: &mut egui::Ui, size: Vec2, name: &str) -> Response
                 );
                 painter.galley(pos, galley, fg);
             }
+        }
+        if let Some(p) = progress {
+            paint_progress(painter, rect, rounding, p);
         }
         if ui.is_enabled() && response.has_focus() {
             paint_focus(painter, rect, rounding);

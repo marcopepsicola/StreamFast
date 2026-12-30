@@ -532,9 +532,8 @@ fn test_jellyfin_demo_shows_home_resume_sheet_seasons_and_episodes() {
     let size = window_size();
     let deadline = Instant::now() + HOME_DEADLINE;
 
-    let mut out;
     loop {
-        out = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
+        let _ = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
         let hero_ok = app.hero_item().is_some_and(|h| h.id == MOVIE_LOGO_WIDE);
         if hero_ok && !app.resume_items.is_empty() && !app.is_loading() {
             break;
@@ -567,7 +566,10 @@ fn test_jellyfin_demo_shows_home_resume_sheet_seasons_and_episodes() {
         ],
         "Continua a guardare deve avere gli elementi di resume del server"
     );
-    let (_, texts) = collect_output(&out);
+    // New-look cards paint their title only while visible: a wider window shows all resume cards.
+    let wide_size = Vec2::new(size.x + 600.0, size.y);
+    let wide_out = run_frame(&ctx, wide_size, vec![], |ctx| app.draw_frame(ctx));
+    let (_, texts) = collect_output(&wide_out);
     let painted: Vec<&str> = texts.iter().map(|t| t.text.as_str()).collect();
     assert!(
         painted.contains(&"Continua a guardare"),
@@ -584,6 +586,7 @@ fn test_jellyfin_demo_shows_home_resume_sheet_seasons_and_episodes() {
 
     app.open_detail(SERIES_WITH_LOGO.to_string(), &ctx);
     let deadline = Instant::now() + HOME_DEADLINE;
+    let mut out;
     loop {
         out = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
         if app.seasons.len() == 2 && app.episodes.len() == 8 && !app.episodes_loading {

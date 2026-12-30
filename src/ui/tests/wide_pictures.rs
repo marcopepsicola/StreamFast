@@ -178,23 +178,6 @@ fn painted_picture_names(out: &egui::FullOutput, ctx: &egui::Context, area: Rect
         .collect()
 }
 
-fn card_rect_from_title(out: &egui::FullOutput, name: &str, card_w: f32, card_h: f32) -> Rect {
-    let (_, texts) = collect_output(out);
-    let text = texts
-        .iter()
-        .filter(|t| t.text == name)
-        .max_by(|a, b| a.rect.top().partial_cmp(&b.rect.top()).unwrap())
-        .unwrap_or_else(|| {
-            panic!(
-                "card title {name:?} not painted: {:?}",
-                texts.iter().map(|t| t.text.clone()).collect::<Vec<_>>()
-            )
-        });
-    let left = text.rect.left() - 2.0;
-    let top = text.rect.top() - card_h - 6.0;
-    Rect::from_min_size(Pos2::new(left, top), Vec2::new(card_w, card_h + 28.0))
-}
-
 fn landscape_card_rect(out: &egui::FullOutput, name: &str) -> Rect {
     let (_, texts) = collect_output(out);
     let title = texts
@@ -217,10 +200,6 @@ fn landscape_card_rect(out: &egui::FullOutput, name: &str) -> Rect {
             size.y + theme::CARD_TEXT_GAP + title.rect.height() + 20.0,
         ),
     )
-}
-
-fn poster_card_rect(out: &egui::FullOutput, name: &str) -> Rect {
-    card_rect_from_title(out, name, POSTER_W, POSTER_H)
 }
 
 fn primary_url_of(base: &str, film: &str) -> String {
@@ -1161,7 +1140,15 @@ fn test_poster_row_card_still_paints_poster_with_backdrop_and_landscape_loaded()
     preload_picture(&mut app, &ctx, ImageKind::Landscape, "row_target");
     let size = Vec2::new(1000.0, 1400.0);
     let out = settle_home(&mut app, &ctx, size, Duration::from_secs(20));
-    let card = poster_card_rect(&out, "Scheda Poster");
+    let card = painted_pictures_inside(
+        &out,
+        &ctx,
+        Rect::from_min_size(Pos2::ZERO, size),
+    )
+    .into_iter()
+    .find(|m| m.name == "poster_row_target")
+    .expect("poster card picture not painted")
+    .rect;
     let pics = painted_pictures_inside(&out, &ctx, card);
     assert_eq!(
         pics.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),

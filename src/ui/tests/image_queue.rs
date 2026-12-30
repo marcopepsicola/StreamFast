@@ -212,11 +212,20 @@ fn install_series(
 }
 
 fn card_rect_for_name(out: &egui::FullOutput, name: &str) -> Option<Rect> {
-    let (_, texts) = collect_output(out);
-    texts.iter().find(|t| t.text == name).map(|t| {
-        let left = t.rect.left() - 2.0;
-        let top = t.rect.top() - POSTER_H - 6.0;
-        Rect::from_min_size(Pos2::new(left, top), Vec2::new(POSTER_W, POSTER_H + 28.0))
+    let (rects, texts) = collect_output(out);
+    let posters: Vec<Rect> = rects
+        .iter()
+        .filter(|r| {
+            (r.rect.width() - theme::POSTER_W).abs() < 0.5
+                && (r.rect.height() - theme::POSTER_H).abs() < 0.5
+        })
+        .map(|r| r.rect)
+        .collect();
+    texts.iter().filter(|t| t.text == name).find_map(|t| {
+        posters
+            .iter()
+            .copied()
+            .find(|r| r.contains(t.rect.center()))
     })
 }
 
@@ -603,20 +612,36 @@ fn test_wanted_order_banner_and_sheet_before_page_visible_before_near() {
     );
 
     let central_clip = Rect::from_min_max(Pos2::new(0.0, 60.0), Pos2::new(1000.0, 760.0));
-    let mut visible = Vec::new();
-    let mut near = Vec::new();
-    let name_of = |id: &str| -> String {
+    let card_size = Vec2::new(theme::POSTER_W, theme::POSTER_H);
+    let pad = theme::page_padding(size.x);
+    let origin = {
+        let (rects, _) = collect_output(&out);
+        rects
+            .iter()
+            .filter(|r| {
+                r.fill == theme::SURFACE
+                    && (r.rect.width() - theme::POSTER_W).abs() < 0.5
+                    && (r.rect.height() - theme::POSTER_H).abs() < 0.5
+                    && (r.rect.left() - pad).abs() < 0.5
+            })
+            .map(|r| r.rect)
+            .min_by(|a, b| a.top().partial_cmp(&b.top()).unwrap())
+            .expect("first page card not painted")
+    };
+    let card_rect = |id: &str| -> Rect {
         let prefix = id.chars().next().unwrap();
         let idx: usize = id[1..].parse().unwrap();
-        if prefix == 'p' && idx == 0 {
-            "Hero Banner".to_string()
-        } else {
-            format!("Card {prefix}{idx}")
-        }
+        let row = if prefix == 'p' { 0.0 } else { 1.0 };
+        let top = origin.top()
+            + row * (crate::home_view::CATALOG_ROW_H + theme::SECTION_GAP);
+        let left = origin.left()
+            + idx as f32 * (theme::POSTER_W + theme::POSTER_GAP_DESKTOP);
+        Rect::from_min_size(Pos2::new(left, top), card_size)
     };
+    let mut visible = Vec::new();
+    let mut near = Vec::new();
     for (idx, id) in &page_cards {
-        let rect = card_rect_for_name(&out, &name_of(id))
-            .unwrap_or_else(|| panic!("card {id} title was not painted"));
+        let rect = card_rect(id);
         if rect.intersects(central_clip) {
             visible.push((*idx, id.clone()));
         } else {
