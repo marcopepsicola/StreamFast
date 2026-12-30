@@ -31,8 +31,8 @@ use crate::home_view::{
 };
 use crate::theme::{self, bold_family};
 use crate::widgets::{
-    cover_uv, notice, paint_vertical_gradient, top_bar, NoticeKind, TopBar, TopBarProfile,
-    TopBarUpdate,
+    cover_uv, notice, paint_vertical_gradient, plain_icon_button, top_bar, Icon, NoticeKind,
+    TopBar, TopBarProfile, TopBarUpdate,
 };
 use crate::title_logo::{show_title, TitleLogoWaits, SHEET_LOGO_MAX};
 use crate::types::{
@@ -2819,17 +2819,13 @@ impl StreamFastApp {
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
-                                                if ui
-                                                    .add(
-                                                        egui::Button::new(
-                                                            RichText::new(" X ").strong(),
-                                                        )
-                                                        .fill(BG_CARD)
-                                                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                                                        .rounding(ROUND_SM),
-                                                    )
-                                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                                    .clicked()
+                                                if plain_icon_button(
+                                                    ui,
+                                                    Icon::Close,
+                                                    theme::ICON_PLAIN,
+                                                    "Chiudi",
+                                                )
+                                                .clicked()
                                                 {
                                                     close = true;
                                                 }
@@ -3976,21 +3972,13 @@ impl StreamFastApp {
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.add_space(24.0);
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new("X")
-                                                .size(14.0)
-                                                .strong()
-                                                .color(Color32::WHITE),
-                                        )
-                                        .fill(BG_CARD)
-                                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                                        .rounding(ROUND_SM)
-                                        .min_size(Vec2::splat(32.0)),
-                                    )
-                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                    .clicked()
+                                if plain_icon_button(
+                                    ui,
+                                    Icon::Close,
+                                    theme::ICON_PLAIN,
+                                    "Chiudi",
+                                )
+                                .clicked()
                                 {
                                     close = true;
                                 }
@@ -4137,32 +4125,32 @@ impl StreamFastApp {
                                 );
 
                                 // Close button top-right
-                                let close_rect = Rect::from_min_size(
-                                    Pos2::new(top_rect.right() - 46.0, top_rect.top() + 14.0),
-                                    Vec2::splat(32.0),
+                                let close_center = Pos2::new(
+                                    top_rect.right() - 30.0,
+                                    top_rect.top() + 30.0,
                                 );
-                                let c_resp = ui.interact(
-                                    close_rect,
-                                    egui::Id::new("detail_close_btn"),
-                                    egui::Sense::click(),
+                                ui.painter().circle_filled(
+                                    close_center,
+                                    18.0,
+                                    theme::PLAY_DISC,
                                 );
-                                p.rect_filled(
-                                    close_rect,
-                                    Rounding::ZERO,
-                                    if c_resp.hovered() {
-                                        ACCENT_RED
-                                    } else {
-                                        Color32::from_rgba_unmultiplied(18, 21, 28, 210)
-                                    },
+                                let close_square = Rect::from_center_size(
+                                    close_center,
+                                    Vec2::splat(theme::MIN_HIT),
                                 );
-                                p.text(
-                                    close_rect.center(),
-                                    egui::Align2::CENTER_CENTER,
-                                    "X",
-                                    FontId::proportional(14.0),
-                                    Color32::WHITE,
+                                let mut close_ui = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(close_square)
+                                        .id_salt("detail_close_btn"),
                                 );
-                                if c_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                if plain_icon_button(
+                                    &mut close_ui,
+                                    Icon::Close,
+                                    theme::ICON_PLAIN,
+                                    "Chiudi",
+                                )
+                                .clicked()
+                                {
                                     close = true;
                                 }
 
@@ -4902,20 +4890,13 @@ impl StreamFastApp {
                                 ui.label(RichText::new(sub).size(13.0).color(TEXT_MUTED));
                             });
                             ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new(" X ")
-                                                .size(14.0)
-                                                .strong()
-                                                .color(Color32::WHITE),
-                                        )
-                                        .fill(BG_CARD)
-                                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                                        .rounding(Rounding::ZERO),
-                                    )
-                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                    .clicked()
+                                if plain_icon_button(
+                                    ui,
+                                    Icon::Close,
+                                    theme::ICON_PLAIN,
+                                    "Chiudi",
+                                )
+                                .clicked()
                                 {
                                     close = true;
                                 }
@@ -19469,4 +19450,5 @@ mod tests {
     mod tmdb_fallback;
     mod continue_row;
     mod catalog_rows;
+    mod close_icons;
 }

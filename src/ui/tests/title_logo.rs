@@ -770,9 +770,9 @@ fn test_small_windows_keep_banner_and_sheet_contents_inside() {
             find_text_inside(&out, "Riproduci", 14.5, header).is_some(),
             "sheet Riproduci outside header at {size:?}"
         );
-        let close_rect = Rect::from_min_size(
-            Pos2::new(header.right() - 46.0, header.top() + 14.0),
-            Vec2::splat(32.0),
+        let close_rect = Rect::from_center_size(
+            Pos2::new(header.right() - 30.0, header.top() + 30.0),
+            Vec2::splat(theme::MIN_HIT),
         );
         assert!(
             !logo.rect.intersects(close_rect.expand(1.0)),

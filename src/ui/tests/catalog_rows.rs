@@ -283,6 +283,8 @@ fn test_row_heights_placeholders_and_saved_offset() {
             let arrived_x: Vec<f32> = arrived.iter().map(|r| r.left()).collect();
             let placeholder_x: Vec<f32> =
                 placeholder.iter().map(|r| r.left()).collect();
+            let arrived_y: Vec<f32> = arrived.iter().map(|r| r.top()).collect();
+            let placeholder_y: Vec<f32> = placeholder.iter().map(|r| r.top()).collect();
             let common = placeholder_x.len().min(arrived_x.len());
             assert!(common > 0);
             for i in 0..common {
@@ -291,6 +293,12 @@ fn test_row_heights_placeholders_and_saved_offset() {
                     "top10={top10} at {size:?}: card {i} x placeholder {} != arrived {}",
                     placeholder_x[i],
                     arrived_x[i]
+                );
+                assert!(
+                    (placeholder_y[i] - arrived_y[i]).abs() <= 0.5,
+                    "top10={top10} at {size:?}: card {i} y placeholder {} != arrived {}",
+                    placeholder_y[i],
+                    arrived_y[i]
                 );
             }
         }
