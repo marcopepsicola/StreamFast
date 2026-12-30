@@ -56,7 +56,7 @@ fn has_api_key_query(url: &str) -> bool {
     };
     query.split('&').any(|part| {
         let name = part.split_once('=').map_or(part, |(name, _)| name);
-        name.eq_ignore_ascii_case("api_key")
+        name.eq_ignore_ascii_case("api_key") || name.eq_ignore_ascii_case("ApiKey")
     })
 }
 
@@ -666,6 +666,19 @@ mod tests {
                 name: "Film".into(),
             }],
             search_catalogs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn test_saved_image_url_drops_both_spellings_of_the_key() {
+        for name in ["api_key", "ApiKey", "apikey"] {
+            let ours = format!("http://h/jellyfin/Items/m1/Images/Primary?tag=t&{name}=TOKEN123");
+            assert_eq!(
+                saved_image_url(Some(ours)).as_deref(),
+                Some("http://h/jellyfin/Items/m1/Images/Primary?tag=t")
+            );
+            let other = format!("https://posters.example/m1.jpg?{name}=TOKEN123");
+            assert_eq!(saved_image_url(Some(other)), None);
         }
     }
 
