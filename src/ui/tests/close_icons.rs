@@ -621,11 +621,12 @@ fn test_sheet_close_icon_fits_and_takes_no_room() {
             .iter()
             .find(|t| t.text == "Film")
             .unwrap_or_else(|| panic!("meta line not painted at {size:?}"));
-        // Content after the header starts 12 px under it, unaffected by the icon.
-        let below = header.bottom() + theme::SHEET_HEADER_GAP;
+        // Content after the header starts 12 px under the title block's bottom (the button),
+        // unaffected by the icon.
+        let below = play.rect.bottom() + theme::SHEET_HEADER_GAP;
         assert!(
             (meta.rect.top() - below).abs() <= 0.5,
-            "meta top {} != header bottom + gap ({below}) at {size:?}",
+            "meta top {} != button bottom + gap ({below}) at {size:?}",
             meta.rect.top()
         );
     }

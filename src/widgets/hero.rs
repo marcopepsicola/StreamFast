@@ -120,9 +120,11 @@ pub fn hero(
 }
 
 /// Draws the title sheet's header picture: only the part of `full` below `view_top`, with
-/// `RADIUS_WINDOW` corners, a `SURFACE_HOVER` fill, the cover-cropped texture whose uv starts at
-/// the scrolled-off share (so the picture does not slide) and a bottom fade to `SURFACE`.
-/// Paints nothing when the visible part is shorter than two corner radii.
+/// `RADIUS_WINDOW` top corners and square bottom corners, a `SURFACE_HOVER` fill, the
+/// cover-cropped texture whose uv starts at the scrolled-off share (so the picture does not
+/// slide) and a bottom fade to `SURFACE`. A square `SURFACE` strip covers the bottom edge so
+/// no faint line shows against the sheet. Paints nothing when the visible part is shorter than
+/// two corner radii.
 pub fn sheet_picture(
     painter: &egui::Painter,
     full: Rect,
@@ -136,7 +138,12 @@ pub fn sheet_picture(
     if vis.width() <= 0.0 || vis.height() < 2.0 * RADIUS_WINDOW {
         return;
     }
-    let rounding = Rounding::same(RADIUS_WINDOW);
+    let rounding = Rounding {
+        nw: RADIUS_WINDOW,
+        ne: RADIUS_WINDOW,
+        sw: 0.0,
+        se: 0.0,
+    };
     painter.rect_filled(vis, rounding, SURFACE_HOVER);
     if let Some(tex) = tex {
         let mut uv = cover_uv(tex.size_vec2(), full.size(), 0.20);
@@ -155,7 +162,16 @@ pub fn sheet_picture(
         });
     }
     let start_frac = 1.0 - SHEET_HEADER_FADE / vis.height();
-    paint_rounded_fade(painter, vis, RADIUS_WINDOW, SURFACE, start_frac);
+    paint_rounded_fade(painter, vis, rounding, SURFACE, start_frac);
+    // Cover the anti-aliased bottom edge of the fade across the whole header width.
+    painter.rect_filled(
+        Rect::from_min_max(
+            Pos2::new(full.left(), full.bottom() - 1.5),
+            Pos2::new(full.right(), full.bottom() + 1.5),
+        ),
+        Rounding::ZERO,
+        SURFACE,
+    );
 }
 
 /// Hero title galley: bold, TEXT_PRIMARY, `FONT_HERO_TITLE` with -0.5 letter spacing when it

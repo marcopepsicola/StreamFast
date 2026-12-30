@@ -116,13 +116,13 @@ pub(super) fn ramp_texture_id(ctx: &egui::Context) -> egui::TextureId {
 }
 
 /// Fades `rect` (with rounded corners) from transparent at the top to `bottom` at the bottom.
-/// `start_frac` is the fraction of the rect's height that stays clear above the fade (0 fades
-/// the whole rect; a negative value starts the fade above the rect). One textured `RectShape`,
-/// so egui keeps the corners soft.
+/// `radius` converts into the rect's [`Rounding`]. `start_frac` is the fraction of the rect's
+/// height that stays clear above the fade (0 fades the whole rect; a negative value starts the
+/// fade above the rect). One textured `RectShape`, so egui keeps the corners soft.
 pub(super) fn paint_rounded_fade(
     painter: &egui::Painter,
     rect: Rect,
-    radius: f32,
+    radius: impl Into<Rounding>,
     bottom: Color32,
     start_frac: f32,
 ) {
@@ -139,7 +139,7 @@ pub(super) fn paint_rounded_fade(
     };
     painter.add(egui::epaint::RectShape {
         rect,
-        rounding: Rounding::same(radius),
+        rounding: radius.into(),
         fill: bottom,
         stroke: Stroke::NONE,
         blur_width: 0.0,

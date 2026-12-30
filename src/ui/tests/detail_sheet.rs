@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use eframe::egui::{self, Pos2, Rect, Vec2};
 
 use crate::posters::{ImageKind, Priority};
@@ -759,7 +761,7 @@ fn g_sheet_pictures_on_screen_are_featured_at_rest_and_after_scrolling() {
             }
             last = step_out;
             if let Some(rect) = find_text(&last, target) {
-                if (rect.center().y - sheet.center().y).abs() <= 40.0 {
+                if (rect.center().y - sheet.center().y).abs() <= 20.0 {
                     reached = true;
                     break;
                 }
@@ -798,5 +800,872 @@ fn g_sheet_pictures_on_screen_are_featured_at_rest_and_after_scrolling() {
             similar_visible > 0,
             "no similar title on screen after scrolling at {size:?}"
         );
+    }
+}
+
+fn rect_shape_refs(out: &egui::FullOutput) -> Vec<&egui::epaint::RectShape> {
+    fn walk<'a>(shape: &'a egui::epaint::Shape, found: &mut Vec<&'a egui::epaint::RectShape>) {
+        match shape {
+            egui::epaint::Shape::Rect(r) => found.push(r),
+            egui::epaint::Shape::Vec(inner) => {
+                for s in inner {
+                    walk(s, found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for cs in &out.shapes {
+        walk(&cs.shape, &mut found);
+    }
+    found
+}
+
+fn circle_shapes(out: &egui::FullOutput) -> Vec<(Pos2, f32, egui::Color32)> {
+    fn walk(shape: &egui::epaint::Shape, found: &mut Vec<(Pos2, f32, egui::Color32)>) {
+        match shape {
+            egui::epaint::Shape::Circle(c) => found.push((c.center, c.radius, c.fill)),
+            egui::epaint::Shape::Vec(inner) => {
+                for s in inner {
+                    walk(s, found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for cs in &out.shapes {
+        walk(&cs.shape, &mut found);
+    }
+    found
+}
+
+fn sheet_rect_of(out: &egui::FullOutput) -> Rect {
+    let (rects, _) = collect_output(out);
+    rects
+        .iter()
+        .filter(|r| r.fill == theme::SURFACE && r.rect.width() > 300.0)
+        .map(|r| r.rect)
+        .max_by(|a, b| a.height().partial_cmp(&b.height()).unwrap())
+        .expect("sheet surface painted")
+}
+
+fn find_text_prefix(out: &egui::FullOutput, prefix: &str) -> Option<Rect> {
+    let (_, texts) = collect_output(out);
+    texts
+        .iter()
+        .find(|t| t.text.starts_with(prefix))
+        .map(|t| t.rect)
+}
+
+fn episode_picture_opt(out: &egui::FullOutput, title: &str) -> Option<Rect> {
+    let title_rect = find_text(out, title)?;
+    painted_rects(out)
+        .into_iter()
+        .filter(|r| {
+            (r.width() - theme::EPISODE_PIC_W).abs() < 0.5
+                && (r.height() - theme::EPISODE_PIC_H).abs() < 0.5
+        })
+        .min_by(|a, b| {
+            let da = (a.center().y - title_rect.center().y).abs();
+            let db = (b.center().y - title_rect.center().y).abs();
+            da.total_cmp(&db)
+        })
+}
+
+fn row_hover_fills(out: &egui::FullOutput, sheet: Rect) -> Vec<Rect> {
+    let row_w = sheet.width() - 2.0 * (theme::WINDOW_PAD - theme::ITEM_PAD);
+    let (rects, _) = collect_output(out);
+    rects
+        .into_iter()
+        .filter(|r| {
+            r.fill == theme::SURFACE_HOVER
+                && (r.rect.width() - row_w).abs() <= 1.0
+                && r.rect.height() >= theme::EPISODE_ROW_MIN_H
+        })
+        .map(|r| r.rect)
+        .collect()
+}
+
+fn has_play_disc_at(out: &egui::FullOutput, center: Pos2) -> bool {
+    circle_shapes(out).into_iter().any(|(c, r, fill)| {
+        fill == theme::PLAY_DISC
+            && (r - theme::EPISODE_PLAY_RADIUS).abs() <= 0.01
+            && (c - center).length() <= 0.75
+    })
+}
+
+fn assert_no_visible_borders(out: &egui::FullOutput, size: Vec2, what: &str) {
+    let visible = |color: egui::Color32, width: f32| width > 0.0 && color.a() > 0;
+    for cs in &out.shapes {
+        let mut leaves = Vec::new();
+        clipped_leaves(&cs.shape, cs.clip_rect, &mut leaves);
+        for (shape, _clip) in leaves {
+            match shape {
+                egui::epaint::Shape::Rect(r) => {
+                    if r.fill == theme::SCRIM {
+                        continue;
+                    }
+                    assert!(
+                        !visible(r.stroke.color, r.stroke.width),
+                        "{what} sheet rect has a visible stroke at {size:?}: {r:?}"
+                    );
+                }
+                egui::epaint::Shape::Circle(c) => {
+                    assert!(
+                        !visible(c.stroke.color, c.stroke.width),
+                        "{what} sheet circle has a visible stroke at {size:?}: {c:?}"
+                    );
+                }
+                egui::epaint::Shape::LineSegment { points, .. } => {
+                    let dx = (points[1].x - points[0].x).abs();
+                    let dy = (points[1].y - points[0].y).abs();
+                    assert!(
+                        dx <= 40.0 && dy <= 40.0,
+                        "{what} sheet line segment wider than 40 px at {size:?}: {points:?}"
+                    );
+                }
+                egui::epaint::Shape::Path(_) => {
+                    let b = shape.visual_bounding_rect();
+                    assert!(
+                        b.width() <= 40.0 && b.height() <= 40.0,
+                        "{what} sheet path wider than 40 px at {size:?}: {b:?}"
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+#[test]
+fn h_sheet_has_no_border_at_rest() {
+    for size in sizes() {
+        let mut film = film_app("m1", "Film Uno");
+        if let Some(item) = film.items_by_id.get_mut("m1") {
+            item.genres = vec!["Azione".into()];
+        }
+        let ctx = egui::Context::default();
+        let out = settled_sheet(&mut film, &ctx, size);
+        assert_no_visible_borders(&out, size, "film");
+
+        let (mut series, ctx) = series_with_two_episodes();
+        let out = settled_sheet(&mut series, &ctx, size);
+        assert_no_visible_borders(&out, size, "series");
+    }
+}
+
+#[derive(Default)]
+struct ScrollSheetCheck {
+    samples: Vec<f32>,
+    saw_scrolled: bool,
+    saw_scrollbar: bool,
+}
+
+fn check_scroll_sheet_frame(
+    out: &egui::FullOutput,
+    sheet: Rect,
+    bd_h: f32,
+    tex_id: egui::TextureId,
+    check: &mut ScrollSheetCheck,
+) {
+    for cs in &out.shapes {
+        let mut leaves = Vec::new();
+        clipped_leaves(&cs.shape, cs.clip_rect, &mut leaves);
+        for (shape, clip) in leaves {
+            if let egui::epaint::Shape::Rect(r) = shape {
+                if r.fill == theme::SCRIM {
+                    continue;
+                }
+            }
+            let drawn = shape.visual_bounding_rect().intersect(clip);
+            if drawn.max.x > drawn.min.x && drawn.max.y > drawn.min.y {
+                assert!(
+                    drawn.min.x >= sheet.min.x - 0.5
+                        && drawn.max.x <= sheet.max.x + 0.5
+                        && drawn.min.y >= sheet.min.y - 0.5
+                        && drawn.max.y <= sheet.max.y + 0.5,
+                    "shape drawn past the sheet: {drawn:?} vs {sheet:?}"
+                );
+            }
+        }
+    }
+
+    let modal_w = sheet.width();
+    let mut fill_rect: Option<Rect> = None;
+    let mut pic: Option<(Rect, Rect)> = None;
+    let mut fade_rect: Option<Rect> = None;
+    let mut cover: Option<Rect> = None;
+    let mut scroll_rects: Vec<Rect> = Vec::new();
+    let check_rounding = |r: &egui::epaint::RectShape, what: &str| {
+        assert!(
+            (r.rounding.nw - theme::RADIUS_WINDOW).abs() <= 0.01
+                && (r.rounding.ne - theme::RADIUS_WINDOW).abs() <= 0.01,
+            "header {what} top corners {:?} not RADIUS_WINDOW",
+            r.rounding
+        );
+        assert!(
+            r.rounding.sw.abs() <= 0.01 && r.rounding.se.abs() <= 0.01,
+            "header {what} bottom corners {:?} not square",
+            r.rounding
+        );
+        assert!(
+            r.rect.top() >= sheet.top() - 0.5,
+            "header {what} starts above the sheet top: {:?} vs {:?}",
+            r.rect,
+            sheet
+        );
+    };
+    for r in rect_shape_refs(out) {
+        let full_w = (r.rect.width() - modal_w).abs() <= 1.0;
+        let header_h = r.rect.height() <= bd_h + 1.0;
+        if full_w && header_h && r.fill == theme::SURFACE_HOVER {
+            check_rounding(r, "fill");
+            assert!(fill_rect.is_none(), "more than one header fill");
+            fill_rect = Some(r.rect);
+        }
+        if full_w && header_h && r.fill_texture_id == tex_id {
+            check_rounding(r, "picture");
+            assert!(pic.is_none(), "more than one header picture");
+            pic = Some((r.rect, r.uv));
+        }
+        if full_w
+            && header_h
+            && r.fill == theme::SURFACE
+            && r.fill_texture_id != egui::TextureId::default()
+        {
+            check_rounding(r, "fade");
+            assert!(fade_rect.is_none(), "more than one header fade");
+            fade_rect = Some(r.rect);
+        }
+        if full_w
+            && r.fill == theme::SURFACE
+            && r.rounding == egui::Rounding::ZERO
+            && (r.rect.height() - 3.0).abs() <= 0.1
+        {
+            cover = Some(r.rect);
+        }
+        if (r.rect.right() - sheet.right()).abs() <= 1.5
+            && r.rect.width() > 0.0
+            && r.rect.width() <= 16.0
+            && r.rect.height() > 20.0
+            && r.rect.left() >= sheet.left()
+        {
+            scroll_rects.push(r.rect);
+        }
+    }
+    if !scroll_rects.is_empty() {
+        check.saw_scrollbar = true;
+        for r in &scroll_rects {
+            assert!(
+                r.top() >= sheet.top() + theme::RADIUS_WINDOW - 0.5,
+                "scroll bar rect {r:?} closer than RADIUS_WINDOW to sheet top {sheet:?}"
+            );
+            assert!(
+                r.bottom() <= sheet.bottom() - theme::RADIUS_WINDOW + 0.5,
+                "scroll bar rect {r:?} closer than RADIUS_WINDOW to sheet bottom {sheet:?}"
+            );
+        }
+        assert!(
+            scroll_rects.len() >= 2,
+            "scroll bar background and handle not both painted: {scroll_rects:?}"
+        );
+    }
+    match (fill_rect, pic, fade_rect, cover) {
+        (Some(f), Some((p, uv)), Some(fd), Some(cv)) => {
+            assert!(
+                (f.top() - p.top()).abs() <= 0.6
+                    && (f.height() - p.height()).abs() <= 0.6
+                    && (fd.top() - p.top()).abs() <= 0.6
+                    && (fd.height() - p.height()).abs() <= 0.6,
+                "header fill {f:?}, picture {p:?} and fade {fd:?} do not share one rect"
+            );
+            assert!(
+                (cv.center().y - p.bottom()).abs() <= 0.1 && (cv.width() - modal_w).abs() <= 1.0,
+                "cover rect {cv:?} does not cover the header bottom {:?}",
+                p.bottom()
+            );
+            if p.height() < bd_h - 1.0 {
+                check.saw_scrolled = true;
+            }
+            let facts = find_text_prefix(out, "Serie TV").expect("series facts line painted");
+            let point_y = facts.top() - 40.0;
+            if point_y >= p.top() - 0.01 && point_y <= p.bottom() + 0.01 {
+                let uv_y =
+                    uv.min.y + ((point_y - p.top()) / p.height()) * (uv.max.y - uv.min.y);
+                check.samples.push(uv_y);
+            }
+        }
+        (None, None, None, None) => {}
+        _ => panic!(
+            "header rects partially painted: fill={fill_rect:?} pic={pic:?} fade={fade_rect:?} cover={cover:?}"
+        ),
+    }
+}
+
+fn scroll_series_app(ctx: &egui::Context) -> (StreamFastApp, egui::TextureId) {
+    let mut app = make_series_app();
+    if let Some(item) = app.items_by_id.get_mut("s1") {
+        item.backdrop = Some("http://127.0.0.1:9/bd/s1".into());
+    }
+    send_seasons(&mut app, ctx, "s1", Ok(vec![test_season("sea1", 1)]));
+    let episodes: Vec<Episode> = (0..6)
+        .map(|i| test_episode(&format!("ep{i}"), 1, i + 1, &format!("Episodio {i}")))
+        .collect();
+    send_episodes(&mut app, ctx, "s1", "sea1", Ok(episodes));
+    let tex = ctx.load_texture(
+        "sheet_header_scroll",
+        egui::ColorImage::new([1200, 500], egui::Color32::from_rgb(90, 130, 170)),
+        egui::TextureOptions::LINEAR,
+    );
+    let id = tex.id();
+    app.images.arrived(ImageKey::new(ImageKind::Backdrop, "s1"), tex);
+    (app, id)
+}
+
+#[test]
+fn i_scrolling_sheet_clips_header_and_keeps_picture_point() {
+    for size in sizes() {
+        let ctx = egui::Context::default();
+        let (mut app, tex_id) = scroll_series_app(&ctx);
+        let _ = settled_sheet(&mut app, &ctx, size);
+        let out = frame_sheet(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::PointerMoved(sheet_rect(size).center())],
+        );
+        let sheet = sheet_rect_of(&out);
+        let bd_h = 240.0_f32;
+        let mut check = ScrollSheetCheck::default();
+        check_scroll_sheet_frame(&out, sheet, bd_h, tex_id, &mut check);
+
+        let mut last_pos: Option<Pos2> = None;
+        let mut still = 0;
+        for _ in 0..60 {
+            let wheel_out = frame_sheet(&mut app, &ctx, size, vec![wheel(-40.0)]);
+            check_scroll_sheet_frame(&wheel_out, sheet, bd_h, tex_id, &mut check);
+            let mut out = wheel_out;
+            for _ in 0..8 {
+                out = frame_sheet(&mut app, &ctx, size, vec![]);
+                check_scroll_sheet_frame(&out, sheet, bd_h, tex_id, &mut check);
+            }
+            let pos = find_text(&out, "Episodio 5")
+                .expect("last episode text painted")
+                .min;
+            if last_pos.is_some_and(|p| (p - pos).length() < 0.01) {
+                still += 1;
+                if still >= 2 {
+                    break;
+                }
+            } else {
+                still = 0;
+            }
+            last_pos = Some(pos);
+        }
+        assert!(check.saw_scrolled, "header never scrolled partly out at {size:?}");
+        assert!(check.saw_scrollbar, "scroll bar never painted at {size:?}");
+        assert!(
+            check.samples.len() >= 3,
+            "too few header picture samples at {size:?}: {:?}",
+            check.samples
+        );
+        let first = check.samples[0];
+        for (i, sample) in check.samples.iter().enumerate() {
+            assert!(
+                (sample - first).abs() <= 1e-3,
+                "picture point slid at {size:?}: sample {i} uv {sample} != {first}"
+            );
+        }
+    }
+}
+
+fn scroll_episode_to_middle(
+    app: &mut StreamFastApp,
+    ctx: &egui::Context,
+    size: Vec2,
+    sheet: Rect,
+    title: &str,
+) -> egui::FullOutput {
+    let _ = frame_sheet(
+        app,
+        ctx,
+        size,
+        vec![egui::Event::PointerMoved(sheet.center())],
+    );
+    let mut out = frame_sheet(app, ctx, size, vec![]);
+    for _ in 0..40 {
+        if let Some(pic) = episode_picture_opt(&out, title) {
+            if (pic.center().y - sheet.center().y).abs() <= 20.0 {
+                return out;
+            }
+        }
+        let before = find_text(&out, title).map(|r| r.min);
+        let _ = frame_sheet(app, ctx, size, vec![wheel(-40.0)]);
+        for _ in 0..8 {
+            out = frame_sheet(app, ctx, size, vec![]);
+        }
+        let after = find_text(&out, title).map(|r| r.min);
+        let still = match (before, after) {
+            (Some(a), Some(b)) => (a - b).length() < 0.01,
+            _ => false,
+        };
+        if still {
+            return out;
+        }
+    }
+    out
+}
+
+fn other_episode_picture_centers(out: &egui::FullOutput, own: Pos2) -> Vec<Pos2> {
+    painted_rects(out)
+        .into_iter()
+        .filter(|r| {
+            (r.width() - theme::EPISODE_PIC_W).abs() < 0.5
+                && (r.height() - theme::EPISODE_PIC_H).abs() < 0.5
+                && (r.center() - own).length() > 1.0
+        })
+        .map(|r| r.center())
+        .collect()
+}
+
+#[test]
+fn j_episode_row_hover_fill_and_play_disc() {
+    for size in sizes() {
+        let (mut app, ctx) = series_with_two_episodes();
+        app.selected_episode_id = Some("ep2".into());
+        app.selected_episode_label = Some("S01E02 · Secondo Episodio".into());
+        let sheet = sheet_rect(size);
+        let out = settled_sheet(&mut app, &ctx, size);
+        let (rects, _) = collect_output(&out);
+        assert!(
+            rects.iter().all(|r| r.fill != theme::SELECTION),
+            "an episode row is highlighted as selected at {size:?}"
+        );
+
+        let out = scroll_episode_to_middle(&mut app, &ctx, size, sheet, "Secondo Episodio");
+        let pic = episode_picture_opt(&out, "Secondo Episodio")
+            .unwrap_or_else(|| panic!("episode picture painted at {size:?}"));
+        let number = find_text(&out, "2").expect("episode number painted");
+
+        let out = frame_sheet(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::PointerMoved(pic.center())],
+        );
+        let fills = row_hover_fills(&out, sheet);
+        assert_eq!(
+            fills.len(),
+            1,
+            "expected one row fill on the picture at {size:?}: {fills:?}"
+        );
+        let row = fills[0];
+        assert!(row.contains(pic.center()));
+
+        let inside = [
+            ("far right", Pos2::new(row.right() - 1.0, row.center().y)),
+            ("number", number.center()),
+            ("picture", pic.center()),
+            ("top inside", Pos2::new(row.center().x, row.top() + 1.0)),
+            ("bottom inside", Pos2::new(row.center().x, row.bottom() - 1.0)),
+        ];
+        for (what, pos) in inside {
+            let out = frame_sheet(&mut app, &ctx, size, vec![egui::Event::PointerMoved(pos)]);
+            let fills = row_hover_fills(&out, sheet);
+            assert_eq!(
+                fills.len(),
+                1,
+                "{what}: expected one row fill at {size:?}: {fills:?}"
+            );
+            assert!(
+                (fills[0].min - row.min).length() <= 0.6 && (fills[0].max - row.max).length() <= 0.6,
+                "{what}: row fill {:?} != row {row:?} at {size:?}",
+                fills[0]
+            );
+            assert!(
+                has_play_disc_at(&out, pic.center()),
+                "{what}: play disc not painted at {size:?}"
+            );
+            for other in other_episode_picture_centers(&out, pic.center()) {
+                assert!(
+                    !has_play_disc_at(&out, other),
+                    "{what}: play disc painted on another row at {other:?} at {size:?}"
+                );
+            }
+        }
+
+        let outside = [
+            ("top outside", Pos2::new(row.center().x, row.top() - 1.0)),
+            ("bottom outside", Pos2::new(row.center().x, row.bottom() + 1.0)),
+        ];
+        for (what, pos) in outside {
+            let out = frame_sheet(&mut app, &ctx, size, vec![egui::Event::PointerMoved(pos)]);
+            let fills = row_hover_fills(&out, sheet);
+            assert!(
+                !fills.iter().any(|f| f.contains(row.center())),
+                "{what}: row fill painted at {size:?}: {fills:?}"
+            );
+            assert!(
+                !has_play_disc_at(&out, pic.center()),
+                "{what}: play disc painted at {size:?}"
+            );
+        }
+    }
+}
+
+fn long_episode_name() -> String {
+    "Un Episodio Con Un Titolo Estremamente Lungo Che Non Finisce Mai E Occupa Moltissimo Spazio Nella Riga".to_string()
+}
+
+fn long_episode_overview() -> String {
+    "Una descrizione davvero molto lunga dell episodio che racconta moltissime cose importanti sulla trama, sui personaggi e sul loro lungo viaggio attraverso terre lontane e pericolose, senza mai fermarsi e senza tralasciare alcun dettaglio utile allo spettatore.".to_string()
+}
+
+fn long_episode_series() -> (StreamFastApp, egui::Context) {
+    let mut app = make_series_app();
+    let ctx = egui::Context::default();
+    send_seasons(&mut app, &ctx, "s1", Ok(vec![test_season("sea1", 1)]));
+    let mut long = test_episode("ep_long", 1, 7, &long_episode_name());
+    long.runtime_minutes = Some(125);
+    long.description = Some(long_episode_overview());
+    let short = test_episode("ep_short", 1, 8, "Episodio Breve");
+    send_episodes(&mut app, &ctx, "s1", "sea1", Ok(vec![long, short]));
+    (app, ctx)
+}
+
+fn scroll_number_into_view(
+    app: &mut StreamFastApp,
+    ctx: &egui::Context,
+    size: Vec2,
+    sheet: Rect,
+    number: &str,
+) -> egui::FullOutput {
+    let _ = frame_sheet(
+        app,
+        ctx,
+        size,
+        vec![egui::Event::PointerMoved(sheet.center())],
+    );
+    let mut out = frame_sheet(app, ctx, size, vec![]);
+    for _ in 0..60 {
+        let c = find_text(&out, number)
+            .unwrap_or_else(|| panic!("episode number {number} painted"))
+            .center();
+        if (c.y - sheet.center().y).abs() <= 20.0 {
+            return out;
+        }
+        let before = find_text(&out, number).map(|r| r.min);
+        let _ = frame_sheet(app, ctx, size, vec![wheel(-40.0)]);
+        for _ in 0..8 {
+            out = frame_sheet(app, ctx, size, vec![]);
+        }
+        let after = find_text(&out, number).map(|r| r.min);
+        let still = match (before, after) {
+            (Some(a), Some(b)) => (a - b).length() < 0.01,
+            _ => false,
+        };
+        if still {
+            return out;
+        }
+    }
+    out
+}
+
+#[test]
+fn k_long_episode_text_stays_inside_row_and_sheet() {
+    let sizes = [Vec2::new(360.0, 640.0), Vec2::new(900.0, 560.0), Vec2::new(1240.0, 760.0)];
+    for size in sizes {
+        let (mut app, ctx) = long_episode_series();
+        let out = settled_sheet(&mut app, &ctx, size);
+        let sheet = sheet_rect_of(&out);
+        let out = scroll_number_into_view(&mut app, &ctx, size, sheet, "7");
+        let number7 = find_text(&out, "7").expect("number 7 painted");
+        let hover_pos = Pos2::new(sheet.center().x, number7.center().y);
+        let out = frame_sheet(
+            &mut app,
+            &ctx,
+            size,
+            vec![egui::Event::PointerMoved(hover_pos)],
+        );
+        let row1 = row_hover_fills(&out, sheet)
+            .into_iter()
+            .find(|r| r.contains(hover_pos))
+            .unwrap_or_else(|| panic!("long episode row not highlighted at {size:?}"));
+        let (_, texts) = collect_output(&out);
+        let find = |what: &str, pred: &dyn Fn(&PaintedText) -> bool| -> Rect {
+            texts
+                .iter()
+                .find(|t| pred(t))
+                .map(|t| t.rect)
+                .unwrap_or_else(|| panic!("{what} not painted at {size:?}"))
+        };
+        let name_rect = find("episode name", &|t| t.text == long_episode_name());
+        let runtime_text = format_duration_minutes(125);
+        let runtime_rect = find("runtime", &|t| t.text == runtime_text);
+        let overview_prefix: String = long_episode_overview().chars().take(20).collect();
+        let overview_rect = find("overview", &|t| t.text.starts_with(&overview_prefix));
+        let number7_rect = number7;
+        let row_texts = [number7_rect, name_rect, runtime_rect, overview_rect];
+        for (i, rect) in row_texts.iter().enumerate() {
+            assert!(
+                rect.width() > 1.0 && rect.height() > 1.0,
+                "episode text {i} is empty at {size:?}: {rect:?}"
+            );
+            assert!(
+                rect.min.x >= row1.min.x - 0.5
+                    && rect.max.x <= row1.max.x + 0.5
+                    && rect.min.y >= row1.min.y - 0.5
+                    && rect.max.y <= row1.max.y + 0.5,
+                "episode text {i} {rect:?} outside row {row1:?} at {size:?}"
+            );
+            assert!(
+                rect.min.x >= sheet.min.x - 0.5
+                    && rect.max.x <= sheet.max.x + 0.5
+                    && rect.min.y >= sheet.min.y - 0.5
+                    && rect.max.y <= sheet.max.y + 0.5,
+                "episode text {i} {rect:?} outside sheet {sheet:?} at {size:?}"
+            );
+        }
+        for i in 0..row_texts.len() {
+            for j in (i + 1)..row_texts.len() {
+                let inter = row_texts[i].intersect(row_texts[j]);
+                assert!(
+                    !(inter.width() > 0.01 && inter.height() > 0.01),
+                    "episode texts {i} {:?} and {j} {:?} overlap at {size:?}",
+                    row_texts[i],
+                    row_texts[j]
+                );
+            }
+        }
+
+        let number8 = find_text(&out, "8").expect("number 8 painted");
+        let next_name = find_text(&out, "Episodio Breve").expect("next episode name painted");
+        let row2_h = theme::EPISODE_ROW_MIN_H + 2.0 * theme::EPISODE_ROW_PAD_Y;
+        let row2_top = number8.center().y - row2_h * 0.5;
+        assert!(
+            (row2_top - (row1.bottom() + theme::EPISODE_ROW_GAP)).abs() <= 1.0,
+            "row gap wrong at {size:?}: row1 bottom {}, next top {row2_top}",
+            row1.bottom()
+        );
+        for rect in row_texts {
+            assert!(
+                rect.max.y <= row2_top + 0.5,
+                "episode text {rect:?} overlaps the next row (top {row2_top}) at {size:?}"
+            );
+            for other in [number8, next_name] {
+                let inter = rect.intersect(other);
+                assert!(
+                    !(inter.width() > 0.01 && inter.height() > 0.01),
+                    "episode text {rect:?} overlaps next row text {other:?} at {size:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn l_number_column_matches_episodi_and_missing_art_is_not_surface() {
+    for size in sizes() {
+        let (mut app, ctx) = series_with_two_episodes();
+        let out = settled_sheet(&mut app, &ctx, size);
+        let episodi = find_text(&out, "Episodi").expect("Episodi heading painted");
+        let number = find_text(&out, "1").expect("episode number painted");
+        let column_start = number.center().x - theme::EPISODE_NUM_W * 0.5;
+        assert!(
+            (column_start - episodi.left()).abs() <= 0.5,
+            "number column starts at {column_start}, Episodi at {} at {size:?}",
+            episodi.left()
+        );
+
+        let (rects, _) = collect_output(&out);
+        let title = find_text(&out, "Primo Episodio").expect("episode title painted");
+        let episode_pic = rects
+            .iter()
+            .filter(|r| {
+                (r.rect.width() - theme::EPISODE_PIC_W).abs() < 0.5
+                    && (r.rect.height() - theme::EPISODE_PIC_H).abs() < 0.5
+            })
+            .min_by(|a, b| {
+                let da = (a.rect.center().y - title.center().y).abs();
+                let db = (b.rect.center().y - title.center().y).abs();
+                da.total_cmp(&db)
+            })
+            .expect("episode picture rect painted");
+        assert_ne!(
+            episode_pic.fill,
+            theme::SURFACE,
+            "missing episode picture is SURFACE at {size:?}"
+        );
+
+        let mut film = film_app("m0", "Film Corrente");
+        let sim = movie("sim1", "Simile Senza");
+        film.items_by_id.insert("sim1".into(), sim);
+        let ctx = egui::Context::default();
+        let sheet = sheet_rect(size);
+        let out = scroll_text_into_view(&mut film, &ctx, size, sheet, "Simile Senza");
+        let sim_text = find_text(&out, "Simile Senza").expect("similar title painted");
+        let (rects, _) = collect_output(&out);
+        let poster = rects
+            .iter()
+            .find(|r| {
+                let aspect = r.rect.width() / r.rect.height().max(1.0);
+                r.rect.width() >= 60.0
+                    && r.rect.height() >= 90.0
+                    && (aspect - theme::POSTER_W / theme::POSTER_H).abs() < 0.05
+                    && r.rect.contains(sim_text.center())
+            })
+            .expect("missing similar poster painted");
+        assert_ne!(
+            poster.fill,
+            theme::SURFACE,
+            "missing similar poster is SURFACE at {size:?}"
+        );
+    }
+}
+
+#[test]
+fn series_shows_episodi_without_seasons_while_episodes_load() {
+    for size in sizes() {
+        let mut app = make_series_app();
+        app.seasons.clear();
+        app.episodes_loading = true;
+        let ctx = egui::Context::default();
+        let out = settled_sheet(&mut app, &ctx, size);
+        assert!(
+            find_text(&out, "Episodi").is_some(),
+            "Episodi not painted without seasons at {size:?}"
+        );
+        assert!(
+            find_text(&out, "Caricamento episodi...").is_some(),
+            "loading line not painted at {size:?}"
+        );
+        let (rects, texts) = collect_output(&out);
+        let select = rects.iter().any(|r| {
+            (r.rect.width() - theme::SHEET_SEASON_SELECT_W).abs() <= 0.5
+                && (r.rect.height() - theme::FIELD_HEIGHT).abs() <= 0.5
+        });
+        assert!(
+            !select,
+            "season drop-down painted without seasons at {size:?}"
+        );
+        assert!(
+            texts.iter().all(|t| t.text != "Stagione"),
+            "season drop-down text painted without seasons at {size:?}"
+        );
+    }
+}
+
+#[test]
+fn header_content_follows_title_block_in_every_logo_state_and_name_size() {
+    let names = [
+        "Titolo Breve".to_string(),
+        "Un Titolo Molto Lungo Che Non Entra In Una Riga Della Scheda Del Film".to_string(),
+    ];
+    let logo_url = "http://127.0.0.1:9/logo/state";
+    for size in sizes() {
+        for series in [false, true] {
+            let mut heights = Vec::new();
+            let mut facts_tops = Vec::new();
+            for name in &names {
+                let mut app = if series {
+                    let mut a = make_series_app();
+                    if let Some(item) = a.items_by_id.get_mut("s1") {
+                        item.name = name.clone();
+                        item.logo = Some(logo_url.into());
+                    }
+                    a
+                } else {
+                    let mut a = film_app("m1", name);
+                    if let Some(item) = a.items_by_id.get_mut("m1") {
+                        item.logo = Some(logo_url.into());
+                    }
+                    a
+                };
+                let id = if series { "s1" } else { "m1" };
+                let ctx = egui::Context::default();
+                let _ = settled_sheet(&mut app, &ctx, size);
+                let out_wait = frame_sheet(&mut app, &ctx, size, vec![]);
+                app.title_logos
+                    .set_waiting_since(id, Instant::now() - Duration::from_secs(2));
+                let out_name = frame_sheet(&mut app, &ctx, size, vec![]);
+                let tex = ctx.load_texture(
+                    format!("sheet_state_logo_{series}"),
+                    egui::ColorImage::new([200, 60], egui::Color32::from_rgb(210, 120, 60)),
+                    egui::TextureOptions::LINEAR,
+                );
+                app.images.arrived(ImageKey::new(ImageKind::Logo, id), tex);
+                let out_logo = frame_sheet(&mut app, &ctx, size, vec![]);
+
+                let name_rect = find_text(&out_name, name)
+                    .unwrap_or_else(|| panic!("written name not painted for {name:?} at {size:?}"));
+                let name_h = name_rect.height();
+                let header_bottom = |out: &egui::FullOutput| -> f32 {
+                    rect_shape_refs(out)
+                        .into_iter()
+                        .filter(|r| {
+                            r.fill == theme::SURFACE_HOVER
+                                && r.rect.width() > 300.0
+                                && r.rect.height() > 100.0
+                        })
+                        .map(|r| r.rect)
+                        .max_by(|a, b| a.width().partial_cmp(&b.width()).unwrap())
+                        .expect("header painted")
+                        .bottom()
+                };
+                let facts_prefix = if series { "Serie TV" } else { "Film" };
+                let mut state_facts = Vec::new();
+                for (state, out) in [
+                    ("waiting", &out_wait),
+                    ("name", &out_name),
+                    ("logo", &out_logo),
+                ] {
+                    let facts = find_text_prefix(out, facts_prefix).unwrap_or_else(|| {
+                        panic!(
+                            "facts line not painted in {state} for {name:?} at {size:?}"
+                        )
+                    });
+                    let expected = if series {
+                        header_bottom(out) - theme::SHEET_TITLE_TOP_SERIES + name_h
+                    } else {
+                        collect_output(out)
+                            .0
+                            .into_iter()
+                            .find(|r| {
+                                r.fill == theme::BUTTON_LIGHT
+                                    && (r.rect.height() - theme::BUTTON_HEIGHT).abs() <= 0.5
+                            })
+                            .unwrap_or_else(|| {
+                                panic!("Riproduci button not painted in {state} at {size:?}")
+                            })
+                            .rect
+                            .bottom()
+                    };
+                    assert!(
+                        (facts.top() - (expected + theme::SHEET_HEADER_GAP)).abs() <= 0.5,
+                        "{state} {name:?} at {size:?}: facts top {} != title block bottom {expected} + gap",
+                        facts.top()
+                    );
+                    state_facts.push(facts.top() - sheet_rect_of(out).top());
+                }
+                for w in state_facts.windows(2) {
+                    assert!(
+                        (w[0] - w[1]).abs() <= 0.01,
+                        "facts moved between logo states for {name:?} at {size:?}: {state_facts:?}"
+                    );
+                }
+                facts_tops.push(state_facts[0]);
+                heights.push(name_h);
+            }
+            assert!(
+                heights[0] > heights[1] + 1.0,
+                "both name sizes not exercised at {size:?} (series={series}): {heights:?}"
+            );
+            assert!(
+                ((facts_tops[0] - facts_tops[1]) - (heights[0] - heights[1])).abs() <= 0.5,
+                "facts do not follow the name height at {size:?} (series={series}): tops {facts_tops:?} heights {heights:?}"
+            );
+        }
     }
 }

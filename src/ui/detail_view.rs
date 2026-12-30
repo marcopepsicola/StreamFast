@@ -124,20 +124,28 @@ impl StreamFastApp {
                             )))
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing = Vec2::ZERO;
-                                let (top_rect, _) = ui.allocate_exact_size(
+                                let header_top = ui.cursor().min;
+                                let header_full = Rect::from_min_size(
+                                    header_top,
                                     Vec2::new(modal_w, bd_h),
-                                    egui::Sense::hover(),
                                 );
-                                detail_header(
+                                let content_bottom = detail_header(
                                     ui,
                                     &item,
-                                    top_rect,
+                                    header_full,
                                     series_mode,
                                     header_picture.as_ref(),
                                     logo_tex.as_ref(),
                                     &title_look,
                                     &mut close,
                                     &mut fetch_movie_versions,
+                                );
+                                // Take only the height down to the title block; the picture and
+                                // fade still cover the full header rect painted above.
+                                let header_h = (content_bottom - header_top.y).max(0.0);
+                                let _ = ui.allocate_exact_size(
+                                    Vec2::new(modal_w, header_h),
+                                    egui::Sense::hover(),
                                 );
                                 ui.add_space(theme::SHEET_HEADER_GAP);
                                 padded_block(ui, theme::WINDOW_PAD, |ui| {
@@ -163,18 +171,16 @@ impl StreamFastApp {
 
                                 if series_mode {
                                     ui.add_space(theme::SHEET_SERIES_GAP);
-                                    if !self.seasons.is_empty() {
-                                        let seasons = &self.seasons;
-                                        let selected_idx = self.selected_season_idx;
-                                        padded_block(ui, theme::WINDOW_PAD, |ui| {
-                                            detail_series_heading(
-                                                ui,
-                                                seasons,
-                                                selected_idx,
-                                                &mut next_season,
-                                            );
-                                        });
-                                    }
+                                    let seasons = &self.seasons;
+                                    let selected_idx = self.selected_season_idx;
+                                    padded_block(ui, theme::WINDOW_PAD, |ui| {
+                                        detail_series_heading(
+                                            ui,
+                                            seasons,
+                                            selected_idx,
+                                            &mut next_season,
+                                        );
+                                    });
                                     ui.add_space(theme::SHEET_HEADING_GAP);
                                     if self.episodes_loading {
                                         padded_block(ui, theme::WINDOW_PAD, |ui| {
@@ -219,12 +225,9 @@ impl StreamFastApp {
                                             let episodes = &self.episodes;
                                             let images = &mut self.images;
                                             let expanded = &mut self.expanded_seasons;
-                                            let selected_episode = self.selected_episode_id.clone();
                                             for (idx, ep) in
                                                 episodes.iter().take(visible_count).enumerate()
                                             {
-                                                let selected = selected_episode.as_deref()
-                                                    == Some(ep.id.as_str());
                                                 wide_block(
                                                     ui,
                                                     theme::WINDOW_PAD,
@@ -236,7 +239,6 @@ impl StreamFastApp {
                                                             &item,
                                                             ep,
                                                             idx,
-                                                            selected,
                                                             &mut clicked_ep,
                                                         );
                                                     },
@@ -393,7 +395,7 @@ fn detail_header(
     title_look: &TitleLook,
     close: &mut bool,
     fetch_movie_versions: &mut bool,
-) {
+) -> f32 {
     let view_top = ui.clip_rect().top();
     sheet_picture(ui.painter(), full, view_top, header_picture);
 
@@ -447,6 +449,8 @@ fn detail_header(
             *fetch_movie_versions = true;
         }
     }
+    // Bottom of the title block: the button for films, the reserved name space for series.
+    title_ui.min_rect().bottom()
 }
 
 fn detail_facts_line(ui: &mut egui::Ui, item: &CatalogItem, series_mode: bool) {
@@ -514,7 +518,12 @@ fn detail_series_heading(
     let width = ui.available_width().max(0.0);
     let (row_rect, _) =
         ui.allocate_exact_size(Vec2::new(width, theme::FIELD_HEIGHT), egui::Sense::hover());
-    let select_left = (row_rect.right() - theme::SHEET_SEASON_SELECT_W).max(row_rect.left());
+    let has_select = !seasons.is_empty();
+    let select_left = if has_select {
+        (row_rect.right() - theme::SHEET_SEASON_SELECT_W).max(row_rect.left())
+    } else {
+        row_rect.right()
+    };
     let title_rect = Rect::from_min_max(
         row_rect.min,
         Pos2::new(select_left, row_rect.bottom()),
@@ -526,6 +535,9 @@ fn detail_series_heading(
             .layout(Layout::left_to_right(Align::Center)),
     );
     section_header(&mut title_ui, "Episodi");
+    if !has_select {
+        return;
+    }
 
     let select_rect = Rect::from_min_size(
         Pos2::new(select_left, row_rect.top()),
@@ -563,7 +575,6 @@ fn episode_row(
     item: &CatalogItem,
     ep: &Episode,
     idx: usize,
-    selected: bool,
     clicked_ep: &mut Option<Episode>,
 ) {
     let avail_w = ui.available_width().max(0.0);
@@ -654,7 +665,7 @@ fn episode_row(
         .unwrap_or(name_size.y * 0.5);
 
     ui.push_id(("ep_row", idx, &ep.id), |ui| {
-        let row = list_row(ui, min_h, selected, |ui| {
+        let row = list_row(ui, min_h, false, |ui| {
             let rect = ui.max_rect();
             let inner = Rect::from_min_size(rect.min, Vec2::new(rect.width().max(0.0), min_h));
             let center_y = inner.center().y;
