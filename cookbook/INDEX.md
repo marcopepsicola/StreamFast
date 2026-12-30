@@ -37,3 +37,4 @@ C0034 | Hand-painted egui components: text that wraps by a hair, late hint, cont
 C0035 | Look of egui pages by screenshot: hairline beside a fade, panel line, mouse states | ui,egui,screenshot,gradient,preview | 2026-12-30 | 2.4/T3 | -
 C0036 | Keep a clickable box above an Order::Debug window, and read spinner pictures right | ui,egui,area,layers,notice,test,screenshot | 2026-12-30 | 2.4/T5 | -
 C0037 | Home banner and rows: wrapped text at a margin, true picture-less cases in the demo, rounded pictures in tests | ui,egui,layout,text,test,images,screenshot | 2026-12-30 | 2.4/T6 | -
+C0038 | Screenshots of hover, scroll and windows with injected input; tests of poster cards without painted names | ui,egui,screenshot,test,posters,scroll,layout | 2026-12-30 | 2.4/T7 | -

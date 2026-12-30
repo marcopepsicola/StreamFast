@@ -4778,7 +4778,7 @@ impl StreamFastApp {
                                                         }
                                                     }
                                                 });
-                                                ui.add_space(gap);
+                                                ui.add_space(gap - ui.spacing().item_spacing.y);
                                             }
                                         }
                                         ui.add_space(20.0);

@@ -6,3 +6,4 @@ T3 | review | Anteprima della Home: curare la variante scelta e mostrarla allo s
 T4 | review | Correzioni all'anteprima: applicare le osservazioni dello sviluppatore e avere il suo sì | - | tasks/T4.md | logs/T4.md | R2.4-002
 T5 | done | Barra in alto nell'app: applicare lo stile approvato a barra, ricerca, avvisi e fondo | - | tasks/T5.md | logs/T5.md | R2.4-002
 T6 | done | Banner e Continua a guardare: portarli nell'app con angoli smussati e pulsanti disegnati | - | tasks/T6.md | logs/T6.md | R2.4-002
+T7 | done | Righe e poster: applicare lo stile a cataloghi, griglie, Top 10, frecce e pulsanti di chiusura | - | tasks/T7.md | logs/T7.md | R2.4-002
