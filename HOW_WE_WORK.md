@@ -59,7 +59,7 @@ PY = C:/Users/97pap/AppData/Local/Programs/Python/Python315/python.exe
 - Test / the gate: `cargo test` — green means exit 0 on Windows with 604 tests passed, the 10 player tests included (they fail if libmpv or ffmpeg is missing). It does not cover the real server, the updater's exe replacement, or the look of the UI
 - Modes: `cargo test --lib` = the 517 unit tests, all that CI runs on Linux and macOS; `cargo run -- --smoke-test` opens a real window, plays a mock stream, exits 0 or 1 within seconds (CI: macOS only). Windows CI has no ffmpeg: `STREAMFAST_ALLOW_MISSING_FFMPEG=1` there lets 8 player tests skip; never set it here
 - Image timing of the Home (ignored in `cargo test`): `cargo test --release --lib image_timing_home -- --ignored --nocapture`; reopening with a full cache: the same with `image_timing_reopen` (one at a time)
-- Speed measures of the Home and Film pages (ignored in `cargo test`): `cargo test --release --lib speed_home_scroll -- --ignored --nocapture`; the same with `speed_film_scroll` and `speed_film_end` (one at a time)
+- Speed measures of the Home and Film pages (ignored in `cargo test`): `cargo test --release --lib speed_home_scroll -- --ignored --nocapture`; the same with `speed_film_scroll`, `speed_film_end` and `speed_long_page` (one at a time)
 - Every app start, `--mock-demo` and `--smoke-test` included, deletes from `%LOCALAPPDATA%\StreamFast` the versioned libmpv DLLs of other versions and `streamfast-prev.old`. Agents start it with `LOCALAPPDATA` and `APPDATA` set to a scratch folder and the real `StreamFast` folder added to PATH (for libmpv)
 Long gates go through `tools/run.sh` with a raised timeout, never a poll loop.
 

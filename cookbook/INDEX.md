@@ -38,3 +38,5 @@ C0035 | Look of egui pages by screenshot: hairline beside a fade, panel line, mo
 C0036 | Keep a clickable box above an Order::Debug window, and read spinner pictures right | ui,egui,area,layers,notice,test,screenshot | 2026-12-30 | 2.4/T5 | -
 C0037 | Home banner and rows: wrapped text at a margin, true picture-less cases in the demo, rounded pictures in tests | ui,egui,layout,text,test,images,screenshot | 2026-12-30 | 2.4/T6 | -
 C0038 | Screenshots of hover, scroll and windows with injected input; tests of poster cards without painted names | ui,egui,screenshot,test,posters,scroll,layout | 2026-12-30 | 2.4/T7 | -
+C0039 | Page a catalog to its real end and retry failures | http,catalogs,paging,retry,test | 2026-12-30 | 2.4/T10 | -
+C0040 | Measure and fix slow pictures while scrolling | images,timing,scroll,egui,ureq,test | 2026-12-30 | 2.4/T10 | -
