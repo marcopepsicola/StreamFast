@@ -7,3 +7,4 @@ T4 | done | Coda unica: scaricare prima le immagini in vista, con un solo tetto 
 T5 | done | Logo del titolo: mostrarlo in proporzione nel banner e nella scheda, altrimenti il nome scritto | - | tasks/T5.md | logs/T5.md | R2.3-002
 T6 | done | Continua a guardare: mostrare l'immagine dell'episodio o quella orizzontale del film, mai il poster ritagliato | - | tasks/T6.md | logs/T6.md | R2.3-002,R2.3-004
 T7 | done | Chiave TMDB: leggerla dall'istanza, dire se manca e citare TMDB nelle Informazioni | - | tasks/T7.md | logs/T7.md | R2.3-004,R2.3-005,R2.3-006
+T8 | done | Ripiego TMDB: cercare lì solo loghi e immagini che l'istanza non manda | - | tasks/T8.md | logs/T8.md | R2.3-004,R2.3-005

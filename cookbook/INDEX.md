@@ -30,3 +30,4 @@ C0027 | Test the image queue: cap, order, abandoned downloads and memory | test,
 C0028 | Look at every logo case of the banner and the sheet, and test that nothing moves | test,ui,logo,screenshot,layout,jellyfin,egui | 2026-12-30 | 2.3/T5 | -
 C0029 | Tell which source a painted picture came from, and prove the poster is never drawn | test,ui,images,landscape,poster,jellyfin | 2026-12-30 | 2.3/T6 | -
 C0030 | Keep a secret read from the server in memory only, and prove it does not leak | test,secrets,privacy,tmdb,jellyfin,logo | 2026-12-30 | 2.3/T7 | -
+C0031 | Search a second source only for pictures the server cannot give, once per session | images,tmdb,queue,http,secrets,test | 2026-12-30 | 2.3/T8 | -
