@@ -58,6 +58,7 @@ const CASI_LONG_BANNER: &str =
     "Il favoloso e interminabile viaggio di una famiglia qualunque attraverso l'Europa";
 const CASI_MISSING_TITLE: &str = "Le avventure straordinarie di un titolo che non finisce mai";
 const HERO_OVERVIEW: &str = "Paul Atreides si unisce a Chani e ai Fremen per vendicarsi di chi ha distrutto la sua famiglia, e deve scegliere tra l'amore e il destino dell'universo conosciuto.";
+const CASI_OVERVIEW: &str = "Tre fratelli lasciano il paese dove sono nati e attraversano dodici confini con un camion preso in prestito, una mappa sbagliata e una promessa fatta al padre.";
 
 const CASI_LONG_KEY: &str = "casi_long";
 const GOLDEN_ANGLE: f32 = 137.508;
@@ -861,7 +862,7 @@ fn draw_home(
             content_w += theme::POSTER_GAP_DESKTOP;
         }
     }
-    let state = row_state(rows, "home_top10", 0.0);
+    let state = row_state(rows, "home_top10", row_scroll);
     draw_row(
         ui,
         ctx,
@@ -892,7 +893,7 @@ fn draw_home(
     let content_w = 2.0 * pad
         + serie.len() as f32 * theme::POSTER_W
         + (serie.len() as f32 - 1.0) * theme::POSTER_GAP_DESKTOP;
-    let state = row_state(rows, "home_serie", row_scroll);
+    let state = row_state(rows, "home_serie", 0.0);
     draw_row(
         ui,
         ctx,
@@ -925,12 +926,22 @@ fn draw_casi(
     rows: &mut HashMap<&'static str, RowState>,
     pad: f32,
     window_w: f32,
-    window_h: f32,
 ) {
-    let hero_h = theme::hero_height(window_h);
+    let hero_h = theme::hero_height(760.0);
     hero(ui, hero_h, pad, art.casi_banner.as_ref(), |ui| {
+        let _ = ui.allocate_ui_with_layout(
+            Vec2::new(ui.available_width(), theme::BUTTON_HEIGHT),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                primary_button(ui, "Riproduci", Some(Icon::Play));
+                ui.add_space(10.0);
+                secondary_button(ui, "Altre info", Some(Icon::Info));
+            },
+        );
+        ui.add_space(20.0);
         let overview_rows = if hero_h >= 380.0 { 3 } else { 2 };
-        hero_overview(ui, HERO_OVERVIEW, overview_rows);
+        hero_overview(ui, CASI_OVERVIEW, overview_rows);
         ui.add_space(10.0);
         hero_facts(ui, &["Serie", "2023"]);
         ui.add_space(16.0);
@@ -1215,6 +1226,7 @@ impl eframe::App for PreviewApp {
         let search = &mut self.search;
 
         egui::TopBottomPanel::top("preview_top")
+            .show_separator_line(false)
             .frame(egui::Frame::none())
             .show(ctx, |ui| {
                 let (active, update, loading, profile) = match scene {
@@ -1262,7 +1274,7 @@ impl eframe::App for PreviewApp {
                         Scene::Home => draw_home(
                             ui, ctx, art, rows, row_scroll, pad, window_w, window_h,
                         ),
-                        Scene::Casi => draw_casi(ui, ctx, art, rows, pad, window_w, window_h),
+                        Scene::Casi => draw_casi(ui, ctx, art, rows, pad, window_w),
                     }
                 });
             });

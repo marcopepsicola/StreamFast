@@ -65,7 +65,7 @@ pub const MIN_HIT: f32 = 36.0;
 pub const BUTTON_HEIGHT: f32 = 42.0;
 pub const BUTTON_PAD_X: f32 = 22.0;
 pub const BUTTON_PAD_Y: f32 = 10.0;
-pub const BUTTON_ICON: f32 = 18.0;
+pub const BUTTON_ICON: f32 = 22.0; // was 18.0
 pub const BUTTON_ICON_GAP: f32 = 8.0;
 pub const BUTTON_MIN_W: f32 = 84.0;
 pub const CARD_TEXT_GAP: f32 = 9.0; // was 6.0
@@ -108,9 +108,9 @@ pub const CARD_NAME_LINES: usize = 4;
 /// Font size of a Top 10 rank number.
 pub const RANK_FONT: f32 = 112.0;
 /// Width of a one-digit rank number.
-pub const RANK_WIDTH: f32 = 76.0;
+pub const RANK_WIDTH: f32 = 80.0; // was 76.0
 /// Width of a two-digit rank number.
-pub const RANK_WIDTH_WIDE: f32 = 124.0;
+pub const RANK_WIDTH_WIDE: f32 = 132.0; // was 124.0
 /// Letter spacing of a two-digit rank number.
 pub const RANK_LETTER_SPACING: f32 = -6.0;
 

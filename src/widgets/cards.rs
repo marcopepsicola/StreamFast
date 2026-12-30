@@ -31,7 +31,7 @@ pub(super) fn poster_card_impl(
             Art::Gradient(top, bottom) => {
                 // Opaque two-colour placeholder: top fill, then a transparent->bottom fade over it.
                 painter.rect_filled(rect, Rounding::same(rounding), top);
-                paint_rounded_fade(painter, rect, rounding, bottom);
+                paint_rounded_fade(painter, rect, rounding, bottom, 0.0);
             }
             Art::Texture(tex, align_y) => {
                 paint_texture_cover(painter, rect, tex, rounding, align_y);
@@ -39,7 +39,8 @@ pub(super) fn poster_card_impl(
             Art::Missing => {}
         }
         if hovered || focused {
-            paint_rounded_fade(painter, rect, rounding, SCRIM_NAME);
+            // Name scrim: covers only the lower 55% of the picture, clear above.
+            paint_rounded_fade(painter, rect, rounding, SCRIM_NAME, 1.0 - 0.55);
             if !name.is_empty() {
                 let font = FontId::new(FONT_CARD_TITLE, semi_family(ui.ctx()));
                 let max_w = (size.x - 2.0 * CARD_NAME_PAD).max(0.0);
@@ -104,7 +105,7 @@ pub(super) fn continue_card_impl(
             Art::Gradient(top, bottom) => {
                 // Opaque two-colour placeholder: top fill, then a transparent->bottom fade over it.
                 painter.rect_filled(img_rect, Rounding::same(rounding), top);
-                paint_rounded_fade(painter, img_rect, rounding, bottom);
+                paint_rounded_fade(painter, img_rect, rounding, bottom, 0.0);
             }
             Art::Texture(tex, align_y) => {
                 paint_texture_cover(painter, img_rect, tex, rounding, align_y);
@@ -284,7 +285,8 @@ pub fn rank_width(rank: usize) -> f32 {
     }
 }
 
-/// Large Top 10 rank number filling the bottom of its rect; clickable but not focusable.
+/// Large Top 10 rank number filling the bottom of its rect, right-aligned 10 px from the
+/// rect's right edge; clickable but not focusable.
 pub fn rank_number(ui: &mut egui::Ui, rank: usize, height: f32) -> Response {
     let sense = Sense {
         click: true,
@@ -316,9 +318,10 @@ pub fn rank_number(ui: &mut egui::Ui, rank: usize, height: f32) -> Response {
         };
         let mut galley = layout(RANK_FONT, base_spacing);
         let bounds = galley.mesh_bounds;
-        if bounds.width() > rect.width() || bounds.height() > rect.height() {
+        let limit_w = rect.width() - 10.0;
+        if bounds.width() > limit_w || bounds.height() > rect.height() {
             let sx = if bounds.width() > 0.0 {
-                rect.width() / bounds.width()
+                limit_w / bounds.width()
             } else {
                 1.0
             };
@@ -332,7 +335,7 @@ pub fn rank_number(ui: &mut egui::Ui, rank: usize, height: f32) -> Response {
         }
         let mb = galley.mesh_bounds;
         let pos = Pos2::new(
-            rect.center().x - mb.center().x,
+            rect.right() - 10.0 - mb.max.x,
             rect.bottom() - mb.max.y,
         );
         ui.painter().galley(pos, galley, RANK_COLOR);

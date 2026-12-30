@@ -2518,6 +2518,32 @@ fn test_rank_number_click_tab_and_glyph_bounds() {
 }
 
 #[test]
+fn test_rank_numbers_right_align_ten_px_left_of_rect_edge() {
+    let ctx = egui::Context::default();
+    crate::theme::load_fonts(&ctx);
+    let _ = run_ui(&ctx, vec![], |_ui| {});
+    for rank in 1..=10usize {
+        let (rect, out) = run_ui(&ctx, vec![], |ui| rank_number(ui, rank, 312.0).rect);
+        let shapes = clipped_shapes_of(&out);
+        let t = text_shape(&shapes, &rank.to_string())
+            .unwrap_or_else(|| panic!("missing rank {rank} text"));
+        let glyphs = t.galley.mesh_bounds.translate(t.pos.to_vec2());
+        assert!(
+            (glyphs.max.x - (rect.right() - 10.0)).abs() <= 1.0,
+            "rank {rank}: glyph right {} != rect right - 10 = {}",
+            glyphs.max.x,
+            rect.right() - 10.0
+        );
+        assert!(
+            glyphs.min.x >= rect.left() - 1e-3,
+            "rank {rank}: glyph left {} outside rect left {}",
+            glyphs.min.x,
+            rect.left()
+        );
+    }
+}
+
+#[test]
 fn test_new_widgets_out_of_view_paint_nothing_and_keep_height() {
     let ctx = egui::Context::default();
     let long_title = "Titolo lunghissimo che non entra";

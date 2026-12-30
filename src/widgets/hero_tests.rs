@@ -79,10 +79,16 @@ fn test_hero_picture_rect_fades_and_out_of_view() {
         rect.right()
     );
     assert!(pic.left() >= rect.left() - 0.01, "picture starts left of hero");
-    let expected_w = (rect.width() * 0.66)
-        .max(height * 16.0 / 9.0)
-        .min(rect.width());
-    assert!((pic.width() - expected_w).abs() < 0.01);
+    let text_x = rect.left() + 32.0;
+    let max_text_w = (rect.width() * 0.42).min(540.0).max(320.0);
+    let text_w = max_text_w.min((rect.right() - text_x).max(0.0));
+    let expected_left = (text_x + text_w - 110.0).round().max(rect.left());
+    assert!(
+        (pic.left() - expected_left).abs() < 0.01,
+        "picture left {} must be text right - 110 rounded to {}",
+        pic.left(),
+        expected_left
+    );
     assert!((pic.height() - height).abs() < 0.01);
     let meshes: Vec<Rect> = shapes
         .iter()
@@ -92,13 +98,14 @@ fn test_hero_picture_rect_fades_and_out_of_view() {
         })
         .collect();
     assert_eq!(meshes.len(), 3, "expected the three fades");
+    let allowed = pic.expand(1.0);
     for m in meshes {
         assert!(
-            m.min.x >= pic.left() - 0.01
-                && m.max.x <= pic.right() + 0.01
-                && m.min.y >= pic.top() - 0.01
-                && m.max.y <= pic.bottom() + 0.01,
-            "fade {m:?} outside picture rect {pic:?}"
+            m.min.x >= allowed.min.x - 0.01
+                && m.max.x <= allowed.max.x + 0.01
+                && m.min.y >= allowed.min.y - 0.01
+                && m.max.y <= allowed.max.y + 0.01,
+            "fade {m:?} outside picture rect expanded by 1 px {allowed:?}"
         );
     }
 
@@ -309,6 +316,175 @@ fn test_poster_name_hover_focus_rows_and_progress() {
             .any(|(_, s)| matches!(s, egui::Shape::Rect(r) if r.fill == ACCENT)),
         "None progress must not paint the fill"
     );
+}
+
+#[test]
+fn test_hero_picture_left_edge_and_fade_overhang() {
+    for width in [900.0_f32, 1240.0, 1920.0] {
+        let ctx = egui::Context::default();
+        let tex = ctx.load_texture(
+            "hero_art_edge",
+            egui::ColorImage::new([4, 4], BG),
+            egui::TextureOptions::LINEAR,
+        );
+        let text_right = Cell::new(f32::NAN);
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 720.0));
+        let (rect, out) = run_ui_at(&ctx, screen, vec![], |ui| {
+            ui.add_space(20.0);
+            hero(ui, 400.0, 32.0, Some(&tex), |ui| {
+                let (r, _) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), 1.0),
+                    egui::Sense::hover(),
+                );
+                text_right.set(r.right());
+            })
+        });
+        let text_right = text_right.get();
+        let shapes = clipped_shapes_of(&out);
+        let pic = shapes
+            .iter()
+            .find_map(|(_, s)| match s {
+                egui::Shape::Rect(r) if r.fill_texture_id == tex.id() => Some(r.rect),
+                _ => None,
+            })
+            .expect("picture rect");
+        let expected_left = (text_right - 110.0).round().max(rect.left());
+        assert!(
+            (pic.left() - expected_left).abs() < 0.01,
+            "width {width}: picture left {} != text right {text_right} - 110 rounded {expected_left}",
+            pic.left()
+        );
+        assert!(
+            (pic.left() - pic.left().round()).abs() < 1e-4,
+            "width {width}: picture left {} is not a whole pixel",
+            pic.left()
+        );
+        assert!(
+            (pic.right() - rect.right()).abs() < 0.01,
+            "width {width}: picture right {} != hero right {}",
+            pic.right(),
+            rect.right()
+        );
+
+        let meshes: Vec<(Rect, &egui::Mesh)> = shapes
+            .iter()
+            .filter_map(|(clip, s)| match s {
+                egui::Shape::Mesh(m) => Some((*clip, m)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(meshes.len(), 3, "width {width}: expected three fades");
+        let bounds: Vec<Rect> = meshes.iter().map(|(_, m)| m.calc_bounds()).collect();
+        let left = bounds
+            .iter()
+            .min_by(|a, b| a.max.x.total_cmp(&b.max.x))
+            .unwrap();
+        assert!(
+            (left.min.x - (pic.left() - 1.0)).abs() < 0.01,
+            "width {width}: left fade reaches {} not past picture left {}",
+            left.min.x,
+            pic.left()
+        );
+        assert!(left.min.y <= pic.top() - 1.0 + 0.01);
+        assert!(left.max.y >= pic.bottom() + 1.0 - 0.01);
+        let top = bounds
+            .iter()
+            .min_by(|a, b| a.max.y.total_cmp(&b.max.y))
+            .unwrap();
+        assert!(
+            (top.min.y - (pic.top() - 1.0)).abs() < 0.01,
+            "width {width}: top fade reaches {} not past picture top {}",
+            top.min.y,
+            pic.top()
+        );
+        assert!(top.min.x <= pic.left() - 1.0 + 0.01);
+        assert!(top.max.x >= pic.right() + 1.0 - 0.01);
+        let bottom = bounds
+            .iter()
+            .max_by(|a, b| a.min.y.total_cmp(&b.min.y))
+            .unwrap();
+        assert!(
+            (bottom.max.y - (pic.bottom() + 1.0)).abs() < 0.01,
+            "width {width}: bottom fade reaches {} not past picture bottom {}",
+            bottom.max.y,
+            pic.bottom()
+        );
+        assert!(bottom.min.x <= pic.left() - 1.0 + 0.01);
+        assert!(bottom.max.x >= pic.right() + 1.0 - 0.01);
+
+        for (clip, m) in &meshes {
+            let opaque_at_picture_edge: Vec<&egui::epaint::Vertex> = match m.calc_bounds() {
+                b if (b.max.x - left.max.x).abs() < 0.01 && b.min.x < pic.left() => m
+                    .vertices
+                    .iter()
+                    .filter(|v| (v.pos.x - pic.left()).abs() < 0.01)
+                    .collect(),
+                b if (b.max.y - top.max.y).abs() < 0.01 && b.min.y < pic.top() => m
+                    .vertices
+                    .iter()
+                    .filter(|v| (v.pos.y - pic.top()).abs() < 0.01)
+                    .collect(),
+                _ => m
+                    .vertices
+                    .iter()
+                    .filter(|v| (v.pos.y - pic.bottom()).abs() < 0.01)
+                    .collect(),
+            };
+            assert!(
+                !opaque_at_picture_edge.is_empty(),
+                "width {width}: no fade vertices at the picture's edge"
+            );
+            for v in opaque_at_picture_edge {
+                assert_eq!(
+                    v.color, BG,
+                    "width {width}: picture edge colour {:?} is not opaque BG",
+                    v.color
+                );
+            }
+            assert!(
+                clip.min.x <= pic.left() - 1.0 + 0.01
+                    && clip.min.y <= pic.top() - 1.0 + 0.01
+                    && clip.max.y >= pic.bottom() + 1.0 - 0.01,
+                "width {width}: fade clip {clip:?} not hero expanded past picture {pic:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn test_poster_hover_fade_starts_at_lower_55_percent() {
+    let ctx = egui::Context::default();
+    let size = Vec2::new(POSTER_W, POSTER_H);
+    let mut render = |ui: &mut egui::Ui| poster_card(ui, size, BG, SURFACE, "Film", None);
+    let (r0, out0) = run_ui(&ctx, vec![], &mut render);
+    assert!(
+        !clipped_shapes_of(&out0)
+            .iter()
+            .any(|(_, s)| matches!(s, egui::Shape::Rect(r) if r.fill == SCRIM_NAME)),
+        "poster must paint no name scrim at rest"
+    );
+    let (rh, out_h) = run_ui(
+        &ctx,
+        vec![egui::Event::PointerMoved(r0.rect.center())],
+        &mut render,
+    );
+    assert!(rh.hovered());
+    let shapes = clipped_shapes_of(&out_h);
+    let scrim = shapes
+        .iter()
+        .find_map(|(_, s)| match s {
+            egui::Shape::Rect(r) if r.fill == SCRIM_NAME => Some(r.clone()),
+            _ => None,
+        })
+        .expect("hover name scrim");
+    let expected_uv_min_y = 1.0 - 1.0 / 0.55;
+    assert!(
+        (scrim.uv.min.y - expected_uv_min_y).abs() < 1e-4,
+        "scrim uv.min.y {} != 1 - 1/0.55 = {expected_uv_min_y}",
+        scrim.uv.min.y
+    );
+    assert_eq!(scrim.rect, rh.rect);
+    assert_eq!(scrim.rounding, egui::Rounding::same(RADIUS_CARD));
 }
 
 #[test]

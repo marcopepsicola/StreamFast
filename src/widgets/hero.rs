@@ -4,7 +4,7 @@ use eframe::egui::{self, FontId, Pos2, Rect, Rounding, Vec2};
 
 use crate::theme::*;
 
-use super::paint::{paint_soft_fade, paint_texture_cover, FadeSide};
+use super::paint::{paint_soft_fade_extended, paint_texture_cover, FadeSide};
 
 /// Home hero banner: background with an optional cover picture on the right and soft fades over
 /// it, plus a text column on the left. `pad` is the text column's left padding. The text closure
@@ -25,29 +25,38 @@ pub fn hero(
     let painter = ui.painter().clone();
     painter.rect_filled(rect, Rounding::ZERO, BG);
 
+    let text_x = rect.left() + pad;
+    let max_text_w = (rect.width() * 0.42).min(540.0).max(320.0);
+    let text_w = max_text_w.min((rect.right() - text_x).max(0.0));
+    let text_rect = Rect::from_min_max(
+        Pos2::new(text_x, rect.top()),
+        Pos2::new(text_x + text_w, (rect.bottom() - 16.0).max(rect.top())),
+    );
+
     if let Some(tex) = picture {
-        let pw = (rect.width() * 0.66)
-            .max(rect.height() * 16.0 / 9.0)
-            .min(rect.width());
+        let pic_left = (text_rect.right() - 110.0).round().max(rect.left());
         let pic_rect = Rect::from_min_max(
-            Pos2::new(rect.right() - pw, rect.top()),
+            Pos2::new(pic_left, rect.top()),
             rect.right_bottom(),
         );
+        let pw = pic_rect.width();
         paint_texture_cover(&painter, pic_rect, tex, 0.0, 0.2);
-        let clipped = painter.with_clip_rect(pic_rect);
-        // Left fade: opaque BG at the picture's left edge, clear at 0.55 * pw.
+        // The fades reach 1 px past the picture on their opaque side and both ends, clipped
+        // to the hero expanded by 1 px, so the picture's soft edge shows no hairline.
+        let clipped = painter.with_clip_rect(rect.expand(1.0));
+        // Left fade: opaque BG at the picture's left edge, clear at 0.42 * pw.
         let left_fade = Rect::from_min_max(
             pic_rect.min,
-            Pos2::new(pic_rect.left() + 0.55 * pw, pic_rect.bottom()),
+            Pos2::new(pic_rect.left() + 0.42 * pw, pic_rect.bottom()),
         );
-        paint_soft_fade(&clipped, left_fade, FadeSide::Left, BG);
+        paint_soft_fade_extended(&clipped, left_fade, FadeSide::Left, BG, 1.0, 1.0);
         // Bottom fade: clear at half the hero height, opaque BG at the bottom.
         let mid_y = pic_rect.top() + rect.height() * 0.5;
         let bottom_fade = Rect::from_min_max(
             Pos2::new(pic_rect.left(), mid_y),
             pic_rect.right_bottom(),
         );
-        paint_soft_fade(&clipped, bottom_fade, FadeSide::Bottom, BG);
+        paint_soft_fade_extended(&clipped, bottom_fade, FadeSide::Bottom, BG, 1.0, 1.0);
         // Top fade: opaque BG at the top, clear 40 px below.
         let top_fade = Rect::from_min_max(
             pic_rect.min,
@@ -56,16 +65,9 @@ pub fn hero(
                 pic_rect.top() + pic_rect.height().min(40.0),
             ),
         );
-        paint_soft_fade(&clipped, top_fade, FadeSide::Top, BG);
+        paint_soft_fade_extended(&clipped, top_fade, FadeSide::Top, BG, 1.0, 1.0);
     }
 
-    let text_x = rect.left() + pad;
-    let max_text_w = (rect.width() * 0.42).min(540.0).max(320.0);
-    let text_w = max_text_w.min((rect.right() - text_x).max(0.0));
-    let text_rect = Rect::from_min_max(
-        Pos2::new(text_x, rect.top()),
-        Pos2::new(text_x + text_w, (rect.bottom() - 16.0).max(rect.top())),
-    );
     let mut text_ui = ui.new_child(
         egui::UiBuilder::new()
             .id_salt("hero_text")

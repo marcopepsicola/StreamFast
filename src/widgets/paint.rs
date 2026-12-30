@@ -116,12 +116,25 @@ pub(super) fn ramp_texture_id(ctx: &egui::Context) -> egui::TextureId {
 }
 
 /// Fades `rect` (with rounded corners) from transparent at the top to `bottom` at the bottom.
-/// One textured `RectShape`, so egui keeps the corners soft.
-pub(super) fn paint_rounded_fade(painter: &egui::Painter, rect: Rect, radius: f32, bottom: Color32) {
+/// `start_frac` is the fraction of the rect's height that stays clear above the fade (0 fades
+/// the whole rect). One textured `RectShape`, so egui keeps the corners soft.
+pub(super) fn paint_rounded_fade(
+    painter: &egui::Painter,
+    rect: Rect,
+    radius: f32,
+    bottom: Color32,
+    start_frac: f32,
+) {
     if rect.width() <= 0.0 || rect.height() <= 0.0 {
         return;
     }
     let texture_id = ramp_texture_id(painter.ctx());
+    // The ramp texture clamps, so a negative top stays clear above the fade.
+    let uv_min_y = if start_frac > 0.0 {
+        1.0 - 1.0 / (1.0 - start_frac)
+    } else {
+        0.5 / 256.0
+    };
     painter.add(egui::epaint::RectShape {
         rect,
         rounding: Rounding::same(radius),
@@ -129,7 +142,7 @@ pub(super) fn paint_rounded_fade(painter: &egui::Painter, rect: Rect, radius: f3
         stroke: Stroke::NONE,
         blur_width: 0.0,
         fill_texture_id: texture_id,
-        uv: Rect::from_min_max(Pos2::new(0.0, 0.5 / 256.0), Pos2::new(1.0, 255.5 / 256.0)),
+        uv: Rect::from_min_max(Pos2::new(0.0, uv_min_y), Pos2::new(1.0, 255.5 / 256.0)),
     });
 }
 
@@ -193,11 +206,26 @@ fn smoothstep(t: f32) -> f32 {
 
 /// Paints a soft fade over `rect` in one mesh of 24 strips: `color` on the opaque `side`,
 /// fading smoothly (smoothstep) to exactly transparent on the opposite side.
+#[cfg(test)]
 pub(super) fn paint_soft_fade(
     painter: &egui::Painter,
     rect: Rect,
     side: FadeSide,
     color: Color32,
+) {
+    paint_soft_fade_extended(painter, rect, side, color, 0.0, 0.0);
+}
+
+/// Like `paint_soft_fade`, with `opaque_out` px of solid `color` added past `rect` on the
+/// opaque side and `ends_out` px added past both ends of the fade. The colour at `rect`'s edge
+/// stays the opaque `color`.
+pub(super) fn paint_soft_fade_extended(
+    painter: &egui::Painter,
+    rect: Rect,
+    side: FadeSide,
+    color: Color32,
+    opaque_out: f32,
+    ends_out: f32,
 ) {
     if rect.width() <= 0.0 || rect.height() <= 0.0 {
         return;
@@ -205,22 +233,20 @@ pub(super) fn paint_soft_fade(
     const STRIPS: usize = 24;
     let mut mesh = egui::Mesh::default();
     let white_uv = egui::epaint::WHITE_UV;
-    for i in 0..=STRIPS {
-        let t = i as f32 / STRIPS as f32;
-        let c = fade_colour(color, 1.0 - smoothstep(t));
+    let push_row = |mesh: &mut egui::Mesh, along: f32, c: Color32| {
         let (a, b) = match side {
-            FadeSide::Left => {
-                let x = rect.left() + rect.width() * t;
-                (Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom()))
-            }
-            FadeSide::Top => {
-                let y = rect.top() + rect.height() * t;
-                (Pos2::new(rect.left(), y), Pos2::new(rect.right(), y))
-            }
-            FadeSide::Bottom => {
-                let y = rect.bottom() - rect.height() * t;
-                (Pos2::new(rect.left(), y), Pos2::new(rect.right(), y))
-            }
+            FadeSide::Left => (
+                Pos2::new(along, rect.top() - ends_out),
+                Pos2::new(along, rect.bottom() + ends_out),
+            ),
+            FadeSide::Top => (
+                Pos2::new(rect.left() - ends_out, along),
+                Pos2::new(rect.right() + ends_out, along),
+            ),
+            FadeSide::Bottom => (
+                Pos2::new(rect.left() - ends_out, along),
+                Pos2::new(rect.right() + ends_out, along),
+            ),
         };
         mesh.vertices.push(egui::epaint::Vertex {
             pos: a,
@@ -232,8 +258,29 @@ pub(super) fn paint_soft_fade(
             uv: white_uv,
             color: c,
         });
+    };
+    let mut rows = 0usize;
+    if opaque_out > 0.0 {
+        let out = match side {
+            FadeSide::Left => rect.left() - opaque_out,
+            FadeSide::Top => rect.top() - opaque_out,
+            FadeSide::Bottom => rect.bottom() + opaque_out,
+        };
+        push_row(&mut mesh, out, color);
+        rows += 1;
     }
-    for i in 0..STRIPS {
+    for i in 0..=STRIPS {
+        let t = i as f32 / STRIPS as f32;
+        let c = fade_colour(color, 1.0 - smoothstep(t));
+        let along = match side {
+            FadeSide::Left => rect.left() + rect.width() * t,
+            FadeSide::Top => rect.top() + rect.height() * t,
+            FadeSide::Bottom => rect.bottom() - rect.height() * t,
+        };
+        push_row(&mut mesh, along, c);
+        rows += 1;
+    }
+    for i in 0..rows - 1 {
         let base = (i * 2) as u32;
         mesh.add_triangle(base, base + 1, base + 2);
         mesh.add_triangle(base + 1, base + 3, base + 2);

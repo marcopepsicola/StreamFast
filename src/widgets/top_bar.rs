@@ -327,57 +327,6 @@ pub fn top_bar(ui: &mut egui::Ui, bar: TopBar<'_>) -> TopBarResponse {
             .paint_at(ui, spinner_rect);
     }
 
-    if let Some(profile_rect) = profile_rect {
-        let resp = match &profile {
-            TopBarProfile::Picture(tex, name) => {
-                let resp = ui.interact(
-                    profile_rect,
-                    ui.id().with("top_bar_profile"),
-                    Sense::click(),
-                );
-                if ui.is_rect_visible(profile_rect) {
-                    let hovered = ui.is_enabled() && resp.hovered();
-                    let pic_rect = Rect::from_center_size(profile_rect.center(), Vec2::splat(32.0));
-                    paint_texture_cover(&painter, pic_rect, *tex, RADIUS_ICON, 0.5);
-                    if hovered {
-                        paint_inset_stroke(&painter, pic_rect, RADIUS_ICON, 2.0, TEXT_PRIMARY);
-                    }
-                    if ui.is_enabled() && resp.has_focus() {
-                        paint_focus(&painter, profile_rect, RADIUS_ICON);
-                    }
-                }
-                resp.on_hover_text(*name)
-            }
-            TopBarProfile::Name(name) => {
-                text_button(ui, &painter, profile_rect, *name, TEXT_MUTED, "top_bar_profile")
-            }
-            TopBarProfile::Connect => text_button(
-                ui,
-                &painter,
-                profile_rect,
-                "Connetti",
-                TEXT_PRIMARY,
-                "top_bar_profile",
-            ),
-            TopBarProfile::None => unreachable!(),
-        };
-        out.profile = Some(resp.on_hover_cursor(egui::CursorIcon::PointingHand));
-    }
-
-    if let Some(settings_rect) = settings_rect {
-        let resp = plain_icon_at(
-            ui,
-            settings_rect,
-            ui.id().with("top_bar_settings"),
-            Icon::Settings,
-            ICON_PLAIN,
-            "Impostazioni",
-        );
-        if resp.clicked() {
-            out.settings = true;
-        }
-    }
-
     if let Some(update_rect) = update_rect {
         if update_ready {
             let resp = ui.interact(
@@ -440,6 +389,57 @@ pub fn top_bar(ui: &mut egui::Ui, bar: TopBar<'_>) -> TopBarResponse {
                 TEXT_MUTED,
             );
         }
+    }
+
+    if let Some(settings_rect) = settings_rect {
+        let resp = plain_icon_at(
+            ui,
+            settings_rect,
+            ui.id().with("top_bar_settings"),
+            Icon::Settings,
+            ICON_PLAIN,
+            "Impostazioni",
+        );
+        if resp.clicked() {
+            out.settings = true;
+        }
+    }
+
+    if let Some(profile_rect) = profile_rect {
+        let resp = match &profile {
+            TopBarProfile::Picture(tex, name) => {
+                let resp = ui.interact(
+                    profile_rect,
+                    ui.id().with("top_bar_profile"),
+                    Sense::click(),
+                );
+                if ui.is_rect_visible(profile_rect) {
+                    let hovered = ui.is_enabled() && resp.hovered();
+                    let pic_rect = Rect::from_center_size(profile_rect.center(), Vec2::splat(32.0));
+                    paint_texture_cover(&painter, pic_rect, *tex, RADIUS_ICON, 0.5);
+                    if hovered {
+                        paint_inset_stroke(&painter, pic_rect, RADIUS_ICON, 2.0, TEXT_PRIMARY);
+                    }
+                    if ui.is_enabled() && resp.has_focus() {
+                        paint_focus(&painter, profile_rect, RADIUS_ICON);
+                    }
+                }
+                resp.on_hover_text(*name)
+            }
+            TopBarProfile::Name(name) => {
+                text_button(ui, &painter, profile_rect, *name, TEXT_MUTED, "top_bar_profile")
+            }
+            TopBarProfile::Connect => text_button(
+                ui,
+                &painter,
+                profile_rect,
+                "Connetti",
+                TEXT_PRIMARY,
+                "top_bar_profile",
+            ),
+            TopBarProfile::None => unreachable!(),
+        };
+        out.profile = Some(resp.on_hover_cursor(egui::CursorIcon::PointingHand));
     }
 
     out

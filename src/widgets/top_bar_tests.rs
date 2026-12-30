@@ -181,6 +181,59 @@ fn test_top_bar_widths_no_overlap_inside_bar_and_only_dot_accent() {
 }
 
 #[test]
+fn test_top_bar_tab_order_follows_left_to_right_controls() {
+    let ctx = egui::Context::default();
+    ctx.style_mut(|s| s.interaction.tooltip_delay = 1000.0);
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1240.0, 720.0));
+    let mut query = String::new();
+    let mut render = |ui: &mut egui::Ui| -> (TopBarResponse, egui::Id, Vec<egui::Id>) {
+        let base = ui.id();
+        let out = top_bar(ui, full_bar(&mut query, Some(0)));
+        let nav_ids = (0..NAV.len())
+            .map(|i| base.with(("top_bar_nav", i)))
+            .collect();
+        (out, base, nav_ids)
+    };
+    let _ = run_ui_at(&ctx, screen, vec![], &mut render);
+    let mut order = Vec::new();
+    for _ in 0..8 {
+        let ((resp, base, nav_ids), _) =
+            run_ui_at(&ctx, screen, vec![key_event(egui::Key::Tab)], &mut render);
+        let focused = |id: egui::Id| ctx.memory(|m| m.has_focus(id));
+        let name = if focused(base.with("top_bar_brand")) {
+            "brand"
+        } else if let Some(i) = nav_ids.iter().position(|id| focused(*id)) {
+            ["nav0", "nav1", "nav2"][i]
+        } else if resp
+            .search
+            .as_ref()
+            .map_or(false, |r| focused(r.id))
+        {
+            "search"
+        } else if focused(base.with("top_bar_update")) {
+            "update"
+        } else if focused(base.with("top_bar_settings")) {
+            "settings"
+        } else if resp
+            .profile
+            .as_ref()
+            .map_or(false, |r| focused(r.id))
+        {
+            "profile"
+        } else {
+            "none"
+        };
+        order.push(name);
+    }
+    assert_eq!(
+        order,
+        vec![
+            "brand", "nav0", "nav1", "nav2", "search", "update", "settings", "profile"
+        ]
+    );
+}
+
+#[test]
 fn test_top_bar_label_positions_stay_put_when_active_changes() {
     let ctx = egui::Context::default();
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1240.0, 720.0));
