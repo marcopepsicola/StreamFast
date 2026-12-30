@@ -77,4 +77,4 @@ cargo test
 cargo test --lib
 ```
 
-The player tests fail if libmpv or ffmpeg is missing. Setting `STREAMFAST_ALLOW_MISSING_FFMPEG=1` skips the 6 tests that need ffmpeg (CI uses it on Windows); libmpv is always required. The tests use a local mock server, never a real AIOStreams instance, and may play short audio tones.
+The player tests fail if libmpv or ffmpeg is missing. Setting `STREAMFAST_ALLOW_MISSING_FFMPEG=1` skips the 8 tests that need ffmpeg (CI uses it on Windows); libmpv is always required. The tests use a local mock server, never a real AIOStreams instance, and may play short audio tones.

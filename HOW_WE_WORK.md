@@ -58,7 +58,7 @@ PY = C:/Users/97pap/AppData/Local/Programs/Python/Python315/python.exe
 - Run: `cargo run -- --mock-demo` (window with a fake local server); `cargo run -- --mock-demo-jellyfin` (fake Jellyfin side, item images 150 ms late per hop, opens on the profile choice); `cargo run` (real server and account: only the developer; not tried here)
 - Test / the gate: `cargo test` — green means exit 0 on Windows with 480 tests passed, the 10 player tests included (they fail if libmpv or ffmpeg is missing). It does not cover the real server, the updater's exe replacement, or the look of the UI
 - Modes: `cargo test --lib` = the 393 unit tests, all that CI runs on Linux and macOS; `cargo run -- --smoke-test` opens a real window, plays a mock stream, exits 0 or 1 within seconds (CI: macOS only). Windows CI has no ffmpeg: `STREAMFAST_ALLOW_MISSING_FFMPEG=1` there lets 8 player tests skip; never set it here
-- Image timing of the Home (ignored in `cargo test`): `cargo test --release --lib image_timing_home -- --ignored --nocapture`
+- Image timing of the Home (ignored in `cargo test`): `cargo test --release --lib image_timing_home -- --ignored --nocapture`; reopening with a full cache: the same with `image_timing_reopen` (one at a time)
 - Every app start, `--mock-demo` and `--smoke-test` included, deletes from `%LOCALAPPDATA%\StreamFast` the versioned libmpv DLLs of other versions and `streamfast-prev.old`. Agents start it with `LOCALAPPDATA` and `APPDATA` set to a scratch folder and the real `StreamFast` folder added to PATH (for libmpv)
 Long gates go through `tools/run.sh` with a raised timeout, never a poll loop.
 
@@ -73,7 +73,7 @@ Long gates go through `tools/run.sh` with a raised timeout, never a poll loop.
 ## Environment <!-- roles: claude expert coder planner review auditor curator -->
 - OS / shells: Windows / bash, powershell
 - Python: C:/Users/97pap/AppData/Local/Programs/Python/Python315/python.exe (3.15.3)
-- Pins: crates by `Cargo.lock`; app version in `Cargo.toml`, copied by hand twice in `.github/workflows/build.yml` (macOS bundle); at every release also rewrite `RELEASE_NOTES.md` whole (plain Italian, only that version's news: it becomes the GitHub Release text). Not pinned: Rust (no toolchain file; 1.100.0 msvc here, stable in CI) and CI's libmpv (latest zhongfly/mpv-winbuild release)
+- Pins: crates by `Cargo.lock`; app version in `Cargo.toml`, copied by hand twice in `.github/workflows/build.yml` (macOS bundle); at every release also rewrite `RELEASE_NOTES.md` whole (plain Italian, only that version's news: it becomes the GitHub Release text) and, last thing before the tag, run `PY scripts/check_secrets.py --config "$APPDATA/StreamFast/config.json"` (counts only; must say `RESULT: clean`). Not pinned: Rust (no toolchain file; 1.100.0 msvc here, stable in CI) and CI's libmpv (latest zhongfly/mpv-winbuild release)
 - Harness gotchas that bite here: cargo hides the output of passing tests: add `-- --nocapture` to see it
 
 ## External coders <!-- roles: claude expert planner -->

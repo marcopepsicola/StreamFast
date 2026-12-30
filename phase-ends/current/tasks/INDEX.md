@@ -8,3 +8,4 @@ T5 | done | Logo del titolo: mostrarlo in proporzione nel banner e nella scheda,
 T6 | done | Continua a guardare: mostrare l'immagine dell'episodio o quella orizzontale del film, mai il poster ritagliato | - | tasks/T6.md | logs/T6.md | R2.3-002,R2.3-004
 T7 | done | Chiave TMDB: leggerla dall'istanza, dire se manca e citare TMDB nelle Informazioni | - | tasks/T7.md | logs/T7.md | R2.3-004,R2.3-005,R2.3-006
 T8 | done | Ripiego TMDB: cercare lì solo loghi e immagini che l'istanza non manda | - | tasks/T8.md | logs/T8.md | R2.3-004,R2.3-005
+T9 | done | Prova completa e versione 1.3.0: rimisurare i tempi e preparare novità ed exe di prova | - | tasks/T9.md | logs/T9.md | R2.3-003

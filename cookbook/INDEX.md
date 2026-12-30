@@ -31,3 +31,4 @@ C0028 | Look at every logo case of the banner and the sheet, and test that nothi
 C0029 | Tell which source a painted picture came from, and prove the poster is never drawn | test,ui,images,landscape,poster,jellyfin | 2026-12-30 | 2.3/T6 | -
 C0030 | Keep a secret read from the server in memory only, and prove it does not leak | test,secrets,privacy,tmdb,jellyfin,logo | 2026-12-30 | 2.3/T7 | -
 C0031 | Search a second source only for pictures the server cannot give, once per session | images,tmdb,queue,http,secrets,test | 2026-12-30 | 2.3/T8 | -
+C0032 | Build a trial exe with libmpv inside and check commits for secrets before a release | release,build,libmpv,secrets,smoke-test,timing | 2026-12-30 | 2.3/T9 | -
