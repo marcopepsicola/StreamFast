@@ -9,3 +9,4 @@ T6 | done | Continua a guardare: mostrare l'immagine dell'episodio o quella oriz
 T7 | done | Chiave TMDB: leggerla dall'istanza, dire se manca e citare TMDB nelle Informazioni | - | tasks/T7.md | logs/T7.md | R2.3-004,R2.3-005,R2.3-006
 T8 | done | Ripiego TMDB: cercare lì solo loghi e immagini che l'istanza non manda | - | tasks/T8.md | logs/T8.md | R2.3-004,R2.3-005
 T9 | done | Prova completa e versione 1.3.0: rimisurare i tempi e preparare novità ed exe di prova | - | tasks/T9.md | logs/T9.md | R2.3-003
+T10 | done | Pulizia della fase: spostare ciò che serve ancora fuori da .run/2.3/ | - | tasks/T10.md | logs/T10.md | -
