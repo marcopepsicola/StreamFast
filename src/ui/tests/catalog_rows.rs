@@ -539,10 +539,11 @@ fn test_page_poster_requests_match_near_rect_and_visible_first() {
     for size in sizes() {
         let clip = Rect::from_min_size(Pos2::ZERO, size);
         let pad = theme::page_padding(size.x);
-        let near_row = clip.expand2(Vec2::new(
-            NEAR_CARDS_W.max(0.8 * size.x),
-            clip.height() * 0.5,
-        ));
+        let row_side = NEAR_CARDS_W.max(0.8 * size.x);
+        let near_row = Rect::from_min_max(
+            Pos2::new(clip.min.x - row_side, clip.min.y - clip.height() * 0.5),
+            Pos2::new(clip.max.x + row_side, clip.max.y + clip.height() * 1.5),
+        );
 
         let row_items: Vec<CatalogItem> = (0..30)
             .map(|i| {
@@ -694,7 +695,10 @@ fn test_page_poster_requests_match_near_rect_and_visible_first() {
             })
             .collect();
         let grid_pad = theme::page_padding(size.x);
-        let near_grid = clip.expand2(Vec2::new(NEAR_CARDS_W, clip.height() * 0.5));
+        let near_grid = Rect::from_min_max(
+            Pos2::new(clip.min.x - NEAR_CARDS_W, clip.min.y - clip.height() * 0.5),
+            Pos2::new(clip.max.x + NEAR_CARDS_W, clip.max.y + clip.height() * 1.5),
+        );
         for scroll in [0.0_f32, 600.0_f32] {
             let mut shelf = ImageShelf::new();
             let _ = draw_grid_frame(

@@ -3776,7 +3776,7 @@ impl StreamFastApp {
                             let clip_h = clip.height();
                             let near_clip = Rect::from_min_max(
                                 Pos2::new(clip.min.x, clip.min.y - clip_h),
-                                Pos2::new(clip.max.x, clip.max.y + clip_h),
+                                Pos2::new(clip.max.x, clip.max.y + clip_h * 4.0),
                             );
                             for cat in &catalogs {
                                 let show_top10 = should_show_top10(
@@ -3931,8 +3931,8 @@ impl StreamFastApp {
                         }
                     }
                     let clip = ui.clip_rect();
-                    let end_near =
-                        grid_empty || ui.cursor().top() < clip.bottom() + clip.height();
+                    let end_near = grid_empty
+                        || ui.cursor().top() < clip.bottom() + clip.height() * 4.0;
                     let page_ids: Vec<String> =
                         page_catalogs.iter().map(|c| c.id.clone()).collect();
                     if end_near {
@@ -6553,9 +6553,29 @@ fn draw_load_error(ui: &mut egui::Ui, text: &str) {
         });
 }
 
+/// How far below the view (in view heights) near posters reach on rows and grids.
+pub(crate) const NEAR_AHEAD_VIEW: f32 = 1.5;
+/// How far above the view (in view heights) the near rectangle reaches.
+pub(crate) const NEAR_BEHIND_VIEW: f32 = 0.5;
+
+/// The near rectangle around `clip`: `side` points sideways, `NEAR_BEHIND_VIEW` heights above
+/// and `ahead` heights below.
+pub(crate) fn near_rect_for(clip: Rect, side: f32, ahead: f32) -> Rect {
+    Rect::from_min_max(
+        Pos2::new(
+            clip.min.x - side,
+            clip.min.y - clip.height() * NEAR_BEHIND_VIEW,
+        ),
+        Pos2::new(
+            clip.max.x + side,
+            clip.max.y + clip.height() * ahead,
+        ),
+    )
+}
+
 pub(crate) fn near_rect(ui: &egui::Ui) -> Rect {
     let clip = ui.clip_rect();
-    clip.expand2(Vec2::new(NEAR_CARDS_W, clip.height() * 0.5))
+    near_rect_for(clip, NEAR_CARDS_W, NEAR_BEHIND_VIEW)
 }
 
 fn should_show_top10(
@@ -16393,10 +16413,11 @@ mod tests {
             Pos2::new(size.x - margin, size.y - margin),
         );
         let view_w = size.x - 2.0 * margin;
-        let near = clip.expand2(Vec2::new(
-            crate::home_view::NEAR_CARDS_W.max(0.8 * view_w),
-            clip.height() * 0.5,
-        ));
+        let near_side = crate::home_view::NEAR_CARDS_W.max(0.8 * view_w);
+        let near = Rect::from_min_max(
+            Pos2::new(clip.min.x - near_side, clip.min.y - clip.height() * 0.5),
+            Pos2::new(clip.max.x + near_side, clip.max.y + clip.height() * 1.5),
+        );
         let cards_top0 = base_header_top0 + theme::MIN_HIT + theme::ROW_TITLE_GAP;
         let mut expected = HashSet::new();
         for r in 0..36 {
@@ -16949,7 +16970,7 @@ mod tests {
                 app.images.bytes() <= max_bytes,
                 "shelf exceeded byte limit"
             );
-            assert!(app.images.in_flight() <= 6, "open downloads exceeded cap");
+            assert!(app.images.in_flight() <= 10, "open downloads exceeded cap");
             let all_loaded = {
                 let wanted = app.images.wanted();
                 !wanted.is_empty()
@@ -16977,7 +16998,7 @@ mod tests {
         let max_posters = 72;
         // The mock server sends 64x96 poster PNGs; the limit is that many posters in bytes.
         let max_bytes = max_posters * 64 * 96 * 4;
-        app.images = ImageShelf::with_limits(max_bytes, 6);
+        app.images = ImageShelf::with_limits(max_bytes, 10);
 
         let mut manifest = Manifest {
             id: "m".into(),
@@ -17046,7 +17067,7 @@ mod tests {
             );
             assert!(app.images.len() <= max_posters);
             assert!(app.images.bytes() <= max_bytes);
-            assert!(app.images.in_flight() <= 6);
+            assert!(app.images.in_flight() <= 10);
             assert!(
                 wait_for_current_posters(&mut app, &ctx, size, max_posters, max_bytes),
                 "step posters did not load"

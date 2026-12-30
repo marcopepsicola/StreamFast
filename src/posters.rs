@@ -5,7 +5,7 @@ use eframe::egui::TextureHandle;
 use crate::load_queue::LoadQueue;
 
 /// How many image downloads may run at the same time (whole app).
-pub const MAX_OPEN_IMAGES: usize = 6;
+pub const MAX_OPEN_IMAGES: usize = 10; // was 6
 /// How many bytes of image textures stay in memory at once.
 pub const MAX_IMAGE_BYTES: usize = 200 * 1024 * 1024;
 
@@ -66,12 +66,13 @@ impl ImageKey {
     }
 }
 
-/// Banner and open sheet; in view; close to the view.
+/// Banner and open sheet; in view; ahead vertically inside the view's width; outside it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Priority {
     Featured,
     Visible,
     Near,
+    Side,
 }
 
 /// One download to start: the key and the addresses to try in order.
@@ -127,6 +128,8 @@ pub struct ImageShelf {
     search_ready: bool,
     /// Downloads started from a TMDB address.
     download_from_tmdb: HashSet<ImageKey>,
+    /// Open downloads that were started as Near or Side (reserved places for Visible/Featured).
+    open_near: HashSet<ImageKey>,
 }
 
 impl ImageShelf {
@@ -156,6 +159,7 @@ impl ImageShelf {
             missing: Vec::new(),
             search_ready: false,
             download_from_tmdb: HashSet::new(),
+            open_near: HashSet::new(),
         }
     }
 
@@ -220,8 +224,10 @@ impl ImageShelf {
     /// Finishes the frame and returns the downloads to start now.
     ///
     /// The waiting list is rebuilt every frame: a picture no longer wanted loses its turn.
-    /// Featured and Visible come first, in call order, and are never cut; Near ones follow in
-    /// call order while the sum of the sizes taken stays within `max_bytes`.
+    /// Featured and Visible come first, in call order, and are never cut; Near and Side follow
+    /// in call order while the sum of the sizes taken stays within `max_bytes`. Near and Side
+    /// together may hold at most `max_open - 3` open downloads, leaving places for pictures that
+    /// come into view.
     pub fn end_frame(&mut self, can_load: bool) -> Vec<ImageJob> {
         self.frame += 1;
         self.gap_finished = self.gap_now;
@@ -234,7 +240,9 @@ impl ImageShelf {
         let mut used = 0usize;
         for entry in pending {
             let size = self.size_of(&entry.key);
-            if entry.priority == Priority::Near && used.saturating_add(size) > self.max_bytes {
+            if matches!(entry.priority, Priority::Near | Priority::Side)
+                && used.saturating_add(size) > self.max_bytes
+            {
                 break;
             }
             used = used.saturating_add(size);
@@ -252,8 +260,10 @@ impl ImageShelf {
             }
         }
         let mut from_tmdb = HashMap::new();
+        let mut priorities = HashMap::new();
         for entry in &chosen {
             from_tmdb.insert(entry.key.clone(), entry.from_tmdb);
+            priorities.insert(entry.key.clone(), entry.priority);
         }
         self.wanted = chosen
             .into_iter()
@@ -271,11 +281,23 @@ impl ImageShelf {
         self.queue.keep_waiting(|_| false);
         let mut out = Vec::new();
         if can_load {
+            let near_cap = self.max_open.saturating_sub(3);
+            let mut near_slots = near_cap.saturating_sub(self.open_near.len());
             for job in &self.wanted {
                 if job.urls.is_empty() || self.textures.contains_key(&job.key) {
                     continue;
                 }
-                self.queue.request(job.key.clone());
+                let priority = priorities
+                    .get(&job.key)
+                    .copied()
+                    .unwrap_or(Priority::Near);
+                let reserved = matches!(priority, Priority::Near | Priority::Side);
+                if reserved && near_slots == 0 {
+                    continue;
+                }
+                if self.queue.request(job.key.clone()) && reserved {
+                    near_slots -= 1;
+                }
             }
             while self.in_flight < self.max_open {
                 let Some(key) = self.queue.next() else {
@@ -292,6 +314,12 @@ impl ImageShelf {
                     continue;
                 }
                 self.in_flight += 1;
+                if matches!(
+                    priorities.get(&key).copied(),
+                    Some(Priority::Near | Priority::Side)
+                ) {
+                    self.open_near.insert(key.clone());
+                }
                 if from_tmdb.get(&key).copied().unwrap_or(false) {
                     self.download_from_tmdb.insert(key.clone());
                 } else {
@@ -311,6 +339,7 @@ impl ImageShelf {
     pub fn arrived(&mut self, key: ImageKey, texture: TextureHandle) {
         self.in_flight = self.in_flight.saturating_sub(1);
         self.download_from_tmdb.remove(&key);
+        self.open_near.remove(&key);
         self.queue.finish(&key);
         let size = texture.byte_size();
         let old_size = self.known_bytes.insert(key.clone(), size);
@@ -327,6 +356,7 @@ impl ImageShelf {
 
     pub fn failed(&mut self, key: &ImageKey) {
         self.in_flight = self.in_flight.saturating_sub(1);
+        self.open_near.remove(key);
         self.queue.finish(key);
         self.known_bytes.insert(key.clone(), 0);
         if !self.download_from_tmdb.remove(key) {
@@ -429,6 +459,7 @@ impl ImageShelf {
         self.instance_failed.clear();
         self.missing.clear();
         self.download_from_tmdb.clear();
+        self.open_near.clear();
     }
 
     fn size_of(&self, key: &ImageKey) -> usize {
@@ -549,7 +580,7 @@ mod tests {
         for i in 0..20 {
             want(&mut s, &format!("id{i}"), "u", Priority::Near);
         }
-        assert_eq!(s.end_frame(true).len(), 6);
+        assert_eq!(s.end_frame(true).len(), 7);
         for i in 0..20 {
             want(&mut s, &format!("id{i}"), "u", Priority::Near);
         }
@@ -560,8 +591,8 @@ mod tests {
             want(&mut s, &format!("id{i}"), "u", Priority::Near);
         }
         let jobs = s.end_frame(true);
-        assert_eq!(job_ids(&jobs), vec!["id6".to_string(), "id7".to_string()]);
-        assert_eq!(s.in_flight(), 6);
+        assert_eq!(job_ids(&jobs), vec!["id7".to_string(), "id8".to_string()]);
+        assert_eq!(s.in_flight(), 7);
     }
 
     #[test]
@@ -737,26 +768,26 @@ mod tests {
     #[test]
     fn i_clear_keeps_in_flight_until_old_connections_end() {
         let mut s = ImageShelf::new();
-        for i in 0..6 {
+        for i in 0..10 {
             want(&mut s, &format!("id{i}"), "u", Priority::Visible);
         }
-        assert_eq!(s.end_frame(true).len(), 6);
-        assert_eq!(s.in_flight(), 6);
+        assert_eq!(s.end_frame(true).len(), 10);
+        assert_eq!(s.in_flight(), 10);
         s.clear();
-        assert_eq!(s.in_flight(), 6);
+        assert_eq!(s.in_flight(), 10);
         assert!(s.is_empty());
 
-        for step in 0..6 {
-            assert_eq!(s.in_flight(), 6);
+        for step in 0..10 {
+            assert_eq!(s.in_flight(), 10);
             s.ended_for_old_connection();
-            assert_eq!(s.in_flight(), 5);
-            for i in 0..6 {
+            assert_eq!(s.in_flight(), 9);
+            for i in 0..10 {
                 want(&mut s, &format!("id{i}"), "u", Priority::Visible);
             }
             let jobs = s.end_frame(true);
             assert_eq!(jobs.len(), 1);
             assert_eq!(jobs[0].key.id, format!("id{step}"));
-            assert_eq!(s.in_flight(), 6);
+            assert_eq!(s.in_flight(), 10);
         }
     }
 

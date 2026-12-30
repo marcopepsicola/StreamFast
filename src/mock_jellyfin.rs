@@ -873,6 +873,7 @@ struct ServerState {
     requests: Mutex<Vec<RecordedRequest>>,
     open_image_requests: AtomicUsize,
     max_open_image_requests: AtomicUsize,
+    fail_w500_images: AtomicBool,
     image_delay_nanos: AtomicU64,
     tmdb_keys: Mutex<TmdbKeys>,
     tmdb_limited: AtomicBool,
@@ -986,6 +987,7 @@ impl MockJellyfinServer {
             requests: Mutex::new(Vec::new()),
             open_image_requests: AtomicUsize::new(0),
             max_open_image_requests: AtomicUsize::new(0),
+            fail_w500_images: AtomicBool::new(false),
             image_delay_nanos: AtomicU64::new(0),
             tmdb_keys: Mutex::new(TmdbKeys::Both),
             tmdb_limited: AtomicBool::new(false),
@@ -1085,6 +1087,13 @@ impl MockJellyfinServer {
         self.state
             .max_open_image_requests
             .load(Ordering::SeqCst)
+    }
+
+    /// While on, the images host answers 404 to `/t/p/w500/...` file requests.
+    pub fn set_w500_images_404(&self, on: bool) {
+        self.state
+            .fail_w500_images
+            .store(on, Ordering::Release);
     }
 
     pub fn set_tmdb_keys(&self, keys: TmdbKeys) {
@@ -2299,6 +2308,14 @@ fn dispatch_images(
         if let Some(rest) = path.strip_prefix("/t/p/") {
             if let Some((segment, file)) = rest.split_once('/') {
                 if !file.contains('/') {
+                    if segment == "w500"
+                        && state.fail_w500_images.load(Ordering::Acquire)
+                    {
+                        return Action::Response(HttpResponse::empty(
+                            "404 Not Found",
+                            "text/plain",
+                        ));
+                    }
                     if let Some(asset) = state.assets.images.get(file) {
                         let delay = state.image_delay();
                         if !delay.is_zero() {

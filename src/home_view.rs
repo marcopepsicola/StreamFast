@@ -11,7 +11,7 @@ use crate::posters::{ImageKind, ImageShelf, Priority};
 use crate::theme;
 use crate::title_logo::{self, TitleLogoWaits, TitleLook, BANNER_LOGO_MAX};
 use crate::types::CatalogItem;
-use crate::ui::{is_series, near_rect, show_item_menu};
+use crate::ui::{is_series, near_rect, near_rect_for, show_item_menu, NEAR_AHEAD_VIEW};
 use crate::widgets::{
     continue_card_height, continue_card_missing, continue_card_texture, hero, hero_facts,
     hero_name, hero_overview, loading_card, missing_image_card, poster_card_texture,
@@ -281,10 +281,11 @@ pub(crate) fn home_row(
     ui.add_space(theme::ROW_TITLE_GAP);
 
     let clip = ui.clip_rect();
-    let near = clip.expand2(Vec2::new(
+    let near = near_rect_for(
+        clip,
         NEAR_CARDS_W.max(row_step(view_width)),
-        clip.height() * 0.5,
-    ));
+        NEAR_AHEAD_VIEW,
+    );
 
     let mut scroll = egui::ScrollArea::horizontal()
         .id_salt(format!("row_{row_id}"))
@@ -329,10 +330,13 @@ pub(crate) fn draw_poster_card(
         ui.allocate_space(size);
         return false;
     }
-    let priority = if rect.intersects(ui.clip_rect()) {
+    let clip = ui.clip_rect();
+    let priority = if rect.intersects(clip) {
         view_priority
-    } else {
+    } else if rect.max.x > clip.min.x && rect.min.x < clip.max.x {
         Priority::Near
+    } else {
+        Priority::Side
     };
     images.want(
         ImageKind::Poster,
@@ -368,10 +372,11 @@ fn draw_placeholder_row(
     let _ = draw_row_header(ui, row_id, title, false, edges, view_width, pad);
     ui.add_space(theme::ROW_TITLE_GAP);
     let parent_clip = ui.clip_rect();
-    let near = parent_clip.expand2(Vec2::new(
+    let near = near_rect_for(
+        parent_clip,
         NEAR_CARDS_W.max(row_step(view_width)),
-        parent_clip.height() * 0.5,
-    ));
+        NEAR_AHEAD_VIEW,
+    );
     let strip_rect =
         Rect::from_min_size(ui.cursor().min, Vec2::new(view_width, theme::POSTER_H));
     if !strip_rect.intersects(near) {
@@ -482,38 +487,59 @@ pub(crate) fn draw_poster_grid(
     let poster_h = (card_w * theme::POSTER_H / theme::POSTER_W).round();
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing = Vec2::ZERO;
-        for chunk in items.chunks(cols) {
-            let line_w = pad
-                + chunk.len() as f32 * card_w
-                + gap * (chunk.len().saturating_sub(1) as f32);
-            let near = near_rect(ui);
-            let line_rect =
-                Rect::from_min_size(ui.cursor().min, Vec2::new(line_w, poster_h));
-            let line_near = line_rect.intersects(near);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                if !line_near {
-                    let _ = ui.allocate_space(Vec2::new(line_w, poster_h));
-                    return;
-                }
-                ui.add_space(pad);
-                for (i, item) in chunk.iter().enumerate() {
-                    if i > 0 {
-                        ui.add_space(gap);
+        let total = items.len().div_ceil(cols);
+        if total == 0 {
+            return;
+        }
+        let pitch = poster_h + gap;
+        let near = near_rect_for(ui.clip_rect(), NEAR_CARDS_W, NEAR_AHEAD_VIEW);
+        let start = ui.cursor().min;
+        let line_rect = |index: usize| {
+            let len = (items.len() - index * cols).min(cols);
+            let line_w =
+                pad + len as f32 * card_w + gap * (len.saturating_sub(1) as f32);
+            Rect::from_min_size(
+                Pos2::new(start.x, start.y + index as f32 * pitch),
+                Vec2::new(line_w, poster_h),
+            )
+        };
+        let Some(first) = (0..total).find(|&i| line_rect(i).intersects(near)) else {
+            ui.add_space(total as f32 * pitch);
+            return;
+        };
+        let last = (first..total)
+            .rev()
+            .find(|&i| line_rect(i).intersects(near))
+            .unwrap_or(first);
+        ui.add_space(first as f32 * pitch);
+        for index in first..=last {
+            let chunk = &items[index * cols..((index + 1) * cols).min(items.len())];
+            ui.push_id(("poster_grid_line", index), |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.add_space(pad);
+                    for (i, item) in chunk.iter().enumerate() {
+                        if i > 0 {
+                            ui.add_space(gap);
+                        }
+                        if draw_poster_card(
+                            ui,
+                            item,
+                            images,
+                            Priority::Visible,
+                            near,
+                            Vec2::new(card_w, poster_h),
+                        ) {
+                            clicked = Some(item.id.clone());
+                        }
                     }
-                    if draw_poster_card(
-                        ui,
-                        item,
-                        images,
-                        Priority::Visible,
-                        near,
-                        Vec2::new(card_w, poster_h),
-                    ) {
-                        clicked = Some(item.id.clone());
-                    }
-                }
+                });
             });
             ui.add_space(gap);
+        }
+        let below = total - 1 - last;
+        if below > 0 {
+            ui.add_space(below as f32 * pitch);
         }
     });
     clicked

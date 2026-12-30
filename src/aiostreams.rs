@@ -427,12 +427,80 @@ const JF_AUTH_HEADER: &str = concat!(
     "\""
 );
 
+/// True when the address is a `/Items/<id>/Images/Primary` request with `maxWidth=300`.
+fn is_primary_poster_300(url: &str) -> bool {
+    let Ok(uri) = url.parse::<ureq::http::Uri>() else {
+        return false;
+    };
+    let segments: Vec<&str> = uri.path().split('/').filter(|s| !s.is_empty()).collect();
+    let n = segments.len();
+    if n < 4
+        || segments[n - 4] != "Items"
+        || segments[n - 3].is_empty()
+        || segments[n - 2] != "Images"
+        || segments[n - 1] != "Primary"
+    {
+        return false;
+    }
+    let Some(query) = uri.query() else {
+        return false;
+    };
+    query.split('&').any(|part| {
+        let Some((name, value)) = part.split_once('=') else {
+            return false;
+        };
+        name.eq_ignore_ascii_case("maxWidth")
+            && value.parse::<u32>().ok() == Some(300)
+    })
+}
+
+/// True for a segment `original` or `w<number>` with the number over 500.
+fn segment_is_large(segment: &str) -> bool {
+    if segment == "original" {
+        return true;
+    }
+    let Some(digits) = segment.strip_prefix('w') else {
+        return false;
+    };
+    !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && digits.parse::<u64>().is_ok_and(|n| n > 500)
+}
+
+/// Address to ask instead of `redirect_url` when a primary poster request at `maxWidth=300`
+/// is redirected to another origin under `/t/p/<segment>/<file>` with a large segment:
+/// the same address with `w500` in place of the segment. `None` when it stays as it is.
+fn smaller_poster_redirect(start_url: &str, redirect_url: &str) -> Option<String> {
+    if !is_primary_poster_300(start_url) || same_origin(start_url, redirect_url) {
+        return None;
+    }
+    let uri: ureq::http::Uri = redirect_url.parse().ok()?;
+    let path = uri.path();
+    let rest = path.strip_prefix("/t/p/")?;
+    let (segment, file) = rest.split_once('/')?;
+    if segment.is_empty() || file.is_empty() || file.contains('/') || !segment_is_large(segment) {
+        return None;
+    }
+    let at = redirect_url.find(path)?;
+    let new_path = format!("/t/p/w500/{file}");
+    let mut out = String::with_capacity(redirect_url.len());
+    out.push_str(&redirect_url[..at]);
+    out.push_str(&new_path);
+    out.push_str(&redirect_url[at + path.len()..]);
+    Some(out)
+}
+
 pub(crate) fn new_agent() -> Agent {
     let crypto = Arc::new(rustls_rustcrypto::provider());
     Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(4)))
         .timeout_recv_response(Some(Duration::from_secs(8)))
         .timeout_recv_body(Some(Duration::from_secs(8)))
+        // ureq keeps 3 idle connections per host for 15 s by default, so with more
+        // downloads than that most pictures pay a new TLS handshake.
+        .max_idle_connections_per_host(10)
+        .max_idle_connections(24)
+        .max_idle_age(Duration::from_secs(60))
         .tls_config(
             TlsConfig::builder()
                 .provider(TlsProvider::Rustls)
@@ -1252,7 +1320,7 @@ impl AioStreamsClient {
                 .unwrap()
                 .as_ref()
                 .map(|s| s.access_token.clone());
-            self.jf_get_bytes(resolved, token.as_deref())
+            self.jf_get_image_bytes(resolved, token.as_deref())
                 .map_err(HttpError::into_string)
         } else {
             self.get_bytes(resolved, false)
@@ -1378,7 +1446,21 @@ impl AioStreamsClient {
     }
 
     fn jf_get_bytes(&self, url: &str, token: Option<&str>) -> Result<Vec<u8>, HttpError> {
-        let mut current = url.to_string();
+        self.jf_get_following(url, token, false, false)
+    }
+
+    fn jf_get_image_bytes(&self, url: &str, token: Option<&str>) -> Result<Vec<u8>, HttpError> {
+        self.jf_get_following(url, token, true, false)
+    }
+
+    fn jf_get_following(
+        &self,
+        start: &str,
+        token: Option<&str>,
+        smaller_poster: bool,
+        require_success: bool,
+    ) -> Result<Vec<u8>, HttpError> {
+        let mut current = start.to_string();
         for hop in 0..=JF_MAX_REDIRECTS {
             let same = same_origin(&self.config.base_url, &current);
             let req = self.agent.get(&current).config().max_redirects(0).build();
@@ -1411,8 +1493,20 @@ impl AioStreamsClient {
                     .limit(JF_REDIRECT_BODY_LIMIT)
                     .read_to_vec();
                 let location = location.ok_or(HttpError::Unreadable)?;
+                if smaller_poster && hop == 0 {
+                    if let Some(address) = smaller_poster_redirect(start, &location) {
+                        if let Ok(bytes) =
+                            self.jf_get_following(&address, token, false, true)
+                        {
+                            return Ok(bytes);
+                        }
+                    }
+                }
                 current = location;
                 continue;
+            }
+            if require_success && !(200..300).contains(&code) {
+                return Err(HttpError::Status(code));
             }
             return resp
                 .into_body()

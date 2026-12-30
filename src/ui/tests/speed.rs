@@ -20,7 +20,11 @@ const POSTER_SEGMENT: &str = "w1000_and_h1500_face";
 const CATALOG_DELAY: Duration = Duration::from_millis(800);
 const CATALOG_SIZE: usize = 200;
 const SCROLL_SPEED_PX_PER_S: f32 = 900.0;
+const SCROLL_SPEED_FAST_PX_PER_S: f32 = 2500.0;
 const FILM_SCROLL_SECS: f32 = 15.0;
+const FILM_FAST_SCROLL_SECS: f32 = 6.0;
+const LONG_PAGE_TITLES: usize = 6000;
+const LONG_PAGE_FRAMES: usize = 300;
 const END_QUIET: Duration = Duration::from_secs(2);
 const END_PAGE_LIMIT: Duration = Duration::from_secs(60);
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -362,7 +366,7 @@ struct HomeReport {
     ms_after_stop: f64,
 }
 
-fn run_home_scroll() -> HomeReport {
+fn run_home_scroll(speed: f32) -> HomeReport {
     let server = MockJellyfinServer::start().expect("start mock jellyfin");
     configure_speed_server(&server);
     let ctx = egui::Context::default();
@@ -403,7 +407,7 @@ fn run_home_scroll() -> HomeReport {
             .unwrap_or(FRAME_INTERVAL)
             .min(Duration::from_millis(100));
         prev_start = Some(frame_start);
-        let delta_y = -SCROLL_SPEED_PX_PER_S * dt.as_secs_f32();
+        let delta_y = -speed * dt.as_secs_f32();
         let out = run_frame(
             &ctx,
             size,
@@ -506,26 +510,31 @@ fn print_home_line(label: &str, r: &HomeReport) {
 #[test]
 #[ignore = "timing: run by hand, see HOW_WE_WORK.md"]
 fn speed_home_scroll() {
-    let mut runs = Vec::new();
-    for run in 1..=3 {
-        let report = run_home_scroll();
-        print_home_line(&format!("corsa {run}"), &report);
-        runs.push(report);
+    for (speed, label) in [
+        (SCROLL_SPEED_PX_PER_S, "900 px/s"),
+        (SCROLL_SPEED_FAST_PX_PER_S, "2500 px/s"),
+    ] {
+        let mut runs = Vec::new();
+        for run in 1..=3 {
+            let report = run_home_scroll(speed);
+            print_home_line(&format!("{label} corsa {run}"), &report);
+            runs.push(report);
+        }
+        let median = HomeReport {
+            placeholder_rows: median_usize(runs.iter().map(|r| r.placeholder_rows).collect()),
+            ms_with_any_placeholder: median_f64(
+                runs.iter().map(|r| r.ms_with_any_placeholder).collect(),
+            ),
+            longest_row_ms: median_f64(runs.iter().map(|r| r.longest_row_ms).collect()),
+            share_without_picture: median_f64(
+                runs.iter().map(|r| r.share_without_picture).collect(),
+            ),
+            pairs_missing: median_u64(runs.iter().map(|r| r.pairs_missing).collect()),
+            pairs_total: median_u64(runs.iter().map(|r| r.pairs_total).collect()),
+            ms_after_stop: median_f64(runs.iter().map(|r| r.ms_after_stop).collect()),
+        };
+        print_home_line(&format!("{label} mediana"), &median);
     }
-    let median = HomeReport {
-        placeholder_rows: median_usize(runs.iter().map(|r| r.placeholder_rows).collect()),
-        ms_with_any_placeholder: median_f64(
-            runs.iter().map(|r| r.ms_with_any_placeholder).collect(),
-        ),
-        longest_row_ms: median_f64(runs.iter().map(|r| r.longest_row_ms).collect()),
-        share_without_picture: median_f64(
-            runs.iter().map(|r| r.share_without_picture).collect(),
-        ),
-        pairs_missing: median_u64(runs.iter().map(|r| r.pairs_missing).collect()),
-        pairs_total: median_u64(runs.iter().map(|r| r.pairs_total).collect()),
-        ms_after_stop: median_f64(runs.iter().map(|r| r.ms_after_stop).collect()),
-    };
-    print_home_line("mediana", &median);
 }
 
 fn grid_cols_for_window() -> usize {
@@ -615,7 +624,7 @@ struct FilmScrollReport {
     ms_after_stop: f64,
 }
 
-fn run_film_scroll() -> FilmScrollReport {
+fn run_film_scroll(speed: f32, secs: f32) -> FilmScrollReport {
     let server = MockJellyfinServer::start().expect("start mock jellyfin");
     configure_speed_server(&server);
     let ctx = egui::Context::default();
@@ -638,7 +647,7 @@ fn run_film_scroll() -> FilmScrollReport {
     let mut prev_start: Option<Instant> = None;
     let mut prev_sample = Instant::now();
     let scroll_start = Instant::now();
-    let scroll_end = scroll_start + Duration::from_secs_f32(FILM_SCROLL_SECS);
+    let scroll_end = scroll_start + Duration::from_secs_f32(secs);
     let mut last_all = false;
     while Instant::now() < scroll_end {
         let now = Instant::now();
@@ -651,7 +660,7 @@ fn run_film_scroll() -> FilmScrollReport {
             .unwrap_or(FRAME_INTERVAL)
             .min(Duration::from_millis(100));
         prev_start = Some(frame_start);
-        let delta_y = -SCROLL_SPEED_PX_PER_S * dt.as_secs_f32();
+        let delta_y = -speed * dt.as_secs_f32();
         let out = run_frame(
             &ctx,
             size,
@@ -732,22 +741,112 @@ fn print_film_scroll_line(label: &str, r: &FilmScrollReport) {
 #[test]
 #[ignore = "timing: run by hand, see HOW_WE_WORK.md"]
 fn speed_film_scroll() {
-    let mut runs = Vec::new();
-    for run in 1..=3 {
-        let report = run_film_scroll();
-        print_film_scroll_line(&format!("corsa {run}"), &report);
-        runs.push(report);
+    for (speed, secs, label) in [
+        (SCROLL_SPEED_PX_PER_S, FILM_SCROLL_SECS, "900 px/s"),
+        (SCROLL_SPEED_FAST_PX_PER_S, FILM_FAST_SCROLL_SECS, "2500 px/s"),
+    ] {
+        let mut runs = Vec::new();
+        for run in 1..=3 {
+            let report = run_film_scroll(speed, secs);
+            print_film_scroll_line(&format!("{label} corsa {run}"), &report);
+            runs.push(report);
+        }
+        let median = FilmScrollReport {
+            share_without_picture: median_f64(
+                runs.iter().map(|r| r.share_without_picture).collect(),
+            ),
+            pairs_missing: median_u64(runs.iter().map(|r| r.pairs_missing).collect()),
+            pairs_total: median_u64(runs.iter().map(|r| r.pairs_total).collect()),
+            end_in_view_ms: median_f64(runs.iter().map(|r| r.end_in_view_ms).collect()),
+            ms_after_stop: median_f64(runs.iter().map(|r| r.ms_after_stop).collect()),
+        };
+        print_film_scroll_line(&format!("{label} mediana"), &median);
     }
-    let median = FilmScrollReport {
-        share_without_picture: median_f64(
-            runs.iter().map(|r| r.share_without_picture).collect(),
-        ),
-        pairs_missing: median_u64(runs.iter().map(|r| r.pairs_missing).collect()),
-        pairs_total: median_u64(runs.iter().map(|r| r.pairs_total).collect()),
-        end_in_view_ms: median_f64(runs.iter().map(|r| r.end_in_view_ms).collect()),
-        ms_after_stop: median_f64(runs.iter().map(|r| r.ms_after_stop).collect()),
-    };
-    print_film_scroll_line("mediana", &median);
+}
+
+/// Film page with 6000 titles put straight into `page_titles`, no server; scrolls to the
+/// middle and prints the median and longest ms spent in `draw_frame` over 300 frames.
+#[test]
+#[ignore = "timing: run by hand, see HOW_WE_WORK.md"]
+fn speed_long_page() {
+    let log = MockLog::default();
+    let status = Arc::new(Mutex::new(PlayerStatus::default()));
+    let nf = Arc::new(Mutex::new(None));
+    let mut app = make_test_app(Box::new(MockPlayer::new(log, status, nf)));
+    app.nav = NavFilter::Movies;
+    let items: Vec<CatalogItem> = (0..LONG_PAGE_TITLES)
+        .map(|i| {
+            let id = format!("lp{i:05}");
+            poster_test_item(
+                &id,
+                "movie",
+                &format!("Lungo {i:05}"),
+                &format!("/p/{id}.png"),
+            )
+        })
+        .collect();
+    app.page_titles.add(&items);
+    let ctx = egui::Context::default();
+    let size = window_size();
+    let gap = theme::POSTER_GAP_DESKTOP;
+    let pad = theme::page_padding(WINDOW_W);
+    let avail = (WINDOW_W - pad * 2.0).max(240.0);
+    let cols = ((avail + gap) / (theme::POSTER_W + gap)).round().max(2.0) as usize;
+    let card_w = ((avail - gap * (cols.saturating_sub(1) as f32)) / cols as f32)
+        .floor()
+        .clamp(140.0, 260.0);
+    let poster_h = (card_w * theme::POSTER_H / theme::POSTER_W).round();
+    let lines = (LONG_PAGE_TITLES + cols - 1) / cols;
+    let half = (lines as f32 * (poster_h + gap) * 0.5).round();
+    let _ = run_frame(&ctx, size, vec![egui::Event::PointerMoved(POINTER_POS)], |ctx| {
+        app.draw_frame(ctx)
+    });
+    let _ = run_frame(
+        &ctx,
+        size,
+        vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, -half),
+            modifiers: egui::Modifiers::NONE,
+        }],
+        |ctx| app.draw_frame(ctx),
+    );
+    let mut probe = None;
+    for _ in 0..2 {
+        probe = Some(run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx)));
+    }
+    let painted: Vec<usize> = probe
+        .as_ref()
+        .map(|out| {
+            text_shapes(out)
+                .into_iter()
+                .filter_map(|(text, _)| {
+                    text.strip_prefix("Lungo ")
+                        .and_then(|rest| rest.parse::<usize>().ok())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        !painted.is_empty() && painted.iter().min().copied().unwrap_or(0) > 500,
+        "long page did not scroll to the middle: painted {painted:?}"
+    );
+    let mut times = Vec::with_capacity(LONG_PAGE_FRAMES);
+    for _ in 0..LONG_PAGE_FRAMES {
+        let mut ms = 0.0;
+        let _ = run_frame(&ctx, size, vec![], |ctx| {
+            let start = Instant::now();
+            app.draw_frame(ctx);
+            ms = start.elapsed().as_secs_f64() * 1000.0;
+        });
+        times.push(ms);
+    }
+    let longest = times.iter().copied().fold(0.0, f64::max);
+    let median = median_f64(times);
+    println!(
+        "SPEED long_page: ms in draw_frame mediana {:.2}, massima {:.2} ({} frame, {} titoli)",
+        median, longest, LONG_PAGE_FRAMES, LONG_PAGE_TITLES
+    );
 }
 
 fn run_film_end(nav: NavFilter, fail: bool) -> (usize, usize, usize) {

@@ -403,7 +403,7 @@ fn test_cap_and_kinds_on_synthetic_home_with_sheet() {
         thread::sleep(Duration::from_millis(10));
     }
 
-    assert_eq!(server.max_open_image_requests(), 6);
+    assert_eq!(server.max_open_image_requests(), 10);
     let requests = instance_image_requests(&server);
     let primary_ns: HashSet<usize> = requests
         .iter()
@@ -505,8 +505,8 @@ fn test_all_five_kinds_load_through_shelf_with_cap() {
     }
     assert_eq!(app.images.in_flight(), 0);
     assert!(
-        server.max_open_image_requests() <= 6,
-        "more than 6 image downloads open together: {}",
+        server.max_open_image_requests() <= 10,
+        "more than 10 image downloads open together: {}",
         server.max_open_image_requests()
     );
     let failed_first = server.requests().iter().any(|r| {
@@ -677,15 +677,15 @@ fn test_wanted_cards_left_before_starting_are_not_downloaded() {
         |ctx| app.draw_frame(ctx),
     );
     let wanted = app.images.wanted().to_vec();
-    assert!(wanted.len() > 6, "expected more wanted jobs than slots");
+    assert!(wanted.len() > 10, "expected more wanted jobs than slots");
     let started: Vec<ImageKey> = wanted
         .iter()
         .filter(|job| !job.urls.is_empty())
-        .take(6)
+        .take(10)
         .map(|job| job.key.clone())
         .collect();
-    assert_eq!(started.len(), 6, "six downloads should have started");
-    assert_eq!(app.images.in_flight(), 6);
+    assert_eq!(started.len(), 10, "ten downloads should have started");
+    assert_eq!(app.images.in_flight(), 10);
     let started_keys: HashSet<ImageKey> = started.into_iter().collect();
     let central_clip = Rect::from_min_max(Pos2::new(0.0, 60.0), Pos2::new(1000.0, 1200.0));
     let mut unstarted_in_view = Vec::new();
@@ -765,7 +765,7 @@ fn test_memory_painted_pictures_held_and_top_evicted_then_returns() {
     let base = server.base_url().to_string();
     synth_home(&mut app, &base, 8, 12, 100, Some(9999));
     let max_bytes = 4 * 300 * 450 * 4;
-    app.images = ImageShelf::with_limits(max_bytes, 6);
+    app.images = ImageShelf::with_limits(max_bytes, 10);
     let size = Vec2::new(1000.0, 760.0);
     let pointer = Pos2::new(500.0, 400.0);
     let screen = Rect::from_min_size(Pos2::ZERO, size);
@@ -875,7 +875,7 @@ fn test_resume_card_loaded_landscape_wanted_stays_and_no_download_starts() {
     app.items_by_id.insert(id.to_string(), item.clone());
     app.resume_items = vec![item];
     app.client = Some(Arc::new(AioStreamsClient::new(closed_port_config())));
-    app.images = ImageShelf::with_limits(1, 6);
+    app.images = ImageShelf::with_limits(1, 10);
     let land_tex = ctx.load_texture(
         "land_res_land",
         ColorImage::new([1, 1], Color32::WHITE),
