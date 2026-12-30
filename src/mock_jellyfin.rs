@@ -834,6 +834,8 @@ struct ServerState {
     max_open_image_requests: AtomicUsize,
     image_delay_nanos: AtomicU64,
     tmdb_keys: Mutex<TmdbKeys>,
+    tmdb_limited: AtomicBool,
+    tmdb_rejects: AtomicBool,
     rotate_tokens: AtomicBool,
     login_seq: AtomicU64,
     issued_tokens: Mutex<HashSet<String>>,
@@ -896,6 +898,8 @@ impl MockJellyfinServer {
             max_open_image_requests: AtomicUsize::new(0),
             image_delay_nanos: AtomicU64::new(0),
             tmdb_keys: Mutex::new(TmdbKeys::Both),
+            tmdb_limited: AtomicBool::new(false),
+            tmdb_rejects: AtomicBool::new(false),
             rotate_tokens: AtomicBool::new(false),
             login_seq: AtomicU64::new(0),
             issued_tokens: Mutex::new(HashSet::new()),
@@ -987,6 +991,14 @@ impl MockJellyfinServer {
 
     pub fn set_tmdb_keys(&self, keys: TmdbKeys) {
         *self.state.tmdb_keys.lock().unwrap() = keys;
+    }
+
+    pub fn set_tmdb_limited(&self, on: bool) {
+        self.state.tmdb_limited.store(on, Ordering::Release);
+    }
+
+    pub fn set_tmdb_rejects(&self, on: bool) {
+        self.state.tmdb_rejects.store(on, Ordering::Release);
     }
 
     pub fn set_rotate_tokens(&self, rotate: bool) {
@@ -1903,6 +1915,25 @@ fn dispatch_instance(
                 resume_json(&state.assets.dataset),
             ));
         }
+        if segs.len() == 4 && segs[0] == "Users" && segs[2] == "Items" {
+            if !is_authorized(state, target, headers) {
+                return Action::Response(unauthorized());
+            }
+            if !user_exists(&segs[1]) {
+                return Action::Response(HttpResponse::empty("404 Not Found", "text/plain"));
+            }
+            let dataset = &state.assets.dataset;
+            if let Some(item) = dataset.items.get(&segs[3]) {
+                return Action::Response(HttpResponse::json("200 OK", movie_series_json(item)));
+            }
+            if let Some(ep) = dataset.episodes.get(&segs[3]) {
+                return Action::Response(HttpResponse::json(
+                    "200 OK",
+                    episode_json(dataset, ep),
+                ));
+            }
+            return Action::Response(HttpResponse::empty("404 Not Found", "text/plain"));
+        }
         if segs.len() == 3 && segs[0] == "Users" && segs[2] == "Items" {
             if !is_authorized(state, target, headers) {
                 return Action::Response(unauthorized());
@@ -2081,6 +2112,18 @@ fn dispatch_images(
         }
     }
     if path.starts_with("/3/") {
+        if state.tmdb_limited.load(Ordering::Acquire) {
+            return Action::Response(
+                HttpResponse::json(
+                    "429 Too Many Requests",
+                    json!({"success": false, "status_code": 25, "status_message": "Too many requests."}),
+                )
+                .with_header("Retry-After", "7".to_string()),
+            );
+        }
+        if state.tmdb_rejects.load(Ordering::Acquire) {
+            return Action::Response(tmdb_unauthorized());
+        }
         if !is_get {
             return Action::Response(tmdb_not_found());
         }

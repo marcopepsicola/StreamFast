@@ -353,6 +353,7 @@ pub fn load_catalogs_in(
                     cast: it.cast,
                     poster_rgba: None,
                     resume_position_secs: None,
+                    episode_of: None,
                 })
                 .collect();
             (k, v)

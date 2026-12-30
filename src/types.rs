@@ -85,6 +85,14 @@ pub struct Episode {
     pub premiere_date: Option<String>,
 }
 
+/// Series an episode card belongs to, with its season and episode numbers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EpisodeOf {
+    pub series_id: String,
+    pub season: Option<u32>,
+    pub number: Option<u32>,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CatalogItem {
     pub id: String,
@@ -109,6 +117,8 @@ pub struct CatalogItem {
     pub cast: Vec<String>,
     pub poster_rgba: Option<ImageRgba>,
     pub resume_position_secs: Option<f64>,
+    /// Series and episode numbers when this card is an episode.
+    pub episode_of: Option<EpisodeOf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

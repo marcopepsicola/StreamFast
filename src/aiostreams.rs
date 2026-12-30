@@ -10,8 +10,8 @@ use ureq::Agent;
 
 use crate::image_cache::ImageCache;
 use crate::types::{
-    AioConfig, AudioCodec, CatalogItem, CatalogRef, DynamicRange, Episode, ImageRgba, Manifest,
-    Profile, Season, StreamVersion, VideoCodec, MIXED_MEDIA_TYPE,
+    AioConfig, AudioCodec, CatalogItem, CatalogRef, DynamicRange, Episode, EpisodeOf, ImageRgba,
+    Manifest, Profile, Season, StreamVersion, VideoCodec, MIXED_MEDIA_TYPE,
 };
 use crate::tmdb::{from_user_answer, TmdbKeyState};
 use crate::web_address::{resolve_location, same_origin, without_api_key};
@@ -427,23 +427,27 @@ const JF_AUTH_HEADER: &str = concat!(
     "\""
 );
 
+pub(crate) fn new_agent() -> Agent {
+    let crypto = Arc::new(rustls_rustcrypto::provider());
+    Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(4)))
+        .timeout_recv_response(Some(Duration::from_secs(8)))
+        .timeout_recv_body(Some(Duration::from_secs(8)))
+        .tls_config(
+            TlsConfig::builder()
+                .provider(TlsProvider::Rustls)
+                .unversioned_rustls_crypto_provider(crypto)
+                .build(),
+        )
+        .build()
+        .new_agent()
+}
+
 impl AioStreamsClient {
     pub fn new(mut config: AioConfig) -> Self {
         let (normalized, is_jellyfin) = normalize_config_url(&mut config);
         config.base_url = normalized;
-        let crypto = Arc::new(rustls_rustcrypto::provider());
-        let agent = Agent::config_builder()
-            .timeout_connect(Some(Duration::from_secs(4)))
-            .timeout_recv_response(Some(Duration::from_secs(8)))
-            .timeout_recv_body(Some(Duration::from_secs(8)))
-            .tls_config(
-                TlsConfig::builder()
-                    .provider(TlsProvider::Rustls)
-                    .unversioned_rustls_crypto_provider(crypto)
-                    .build(),
-            )
-            .build()
-            .new_agent();
+        let agent = new_agent();
         Self {
             config,
             agent,
@@ -1086,6 +1090,31 @@ impl AioStreamsClient {
         Ok(dto.meta.map(|m| m.videos).unwrap_or_default())
     }
 
+    pub fn fetch_provider_ids(&self, item_id: &str) -> (Option<String>, Option<String>) {
+        if !self.is_jellyfin {
+            return (None, None);
+        }
+        let Ok(sess) = self.jf_ensure_session() else {
+            return (None, None);
+        };
+        let url = format!(
+            "{}/Users/{}/Items/{}?Fields=ProviderIds",
+            self.config.base_url,
+            percent_encode(&sess.user_id),
+            percent_encode(item_id),
+        );
+        let Ok(body) = self.jf_get_bytes(&url, Some(&sess.access_token)) else {
+            return (None, None);
+        };
+        let Ok(item) = parse_json::<JfItem>(&body) else {
+            return (None, None);
+        };
+        (
+            jf_provider_id(item.provider_ids.as_ref(), "Tmdb"),
+            jf_provider_id(item.provider_ids.as_ref(), "Imdb"),
+        )
+    }
+
     fn jf_fetch_seasons(&self, series_id: &str) -> Result<Vec<Season>, String> {
         let sess = self.jf_ensure_session()?;
         let url = format!(
@@ -1614,6 +1643,18 @@ impl AioStreamsClient {
             .take(5)
             .map(|p| p.name)
             .collect();
+        let episode_of = if is_episode {
+            it.series_id
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(|sid| EpisodeOf {
+                    series_id: sid.to_string(),
+                    season: it.parent_index_number,
+                    number: it.index_number,
+                })
+        } else {
+            None
+        };
         CatalogItem {
             id: it.id,
             media_type: item_media_type,
@@ -1633,6 +1674,7 @@ impl AioStreamsClient {
             cast,
             poster_rgba: None,
             resume_position_secs,
+            episode_of,
         }
     }
 
@@ -2207,6 +2249,7 @@ fn catalog_item_from_meta(m: CatalogMetaDto) -> CatalogItem {
         cast: Vec::new(),
         poster_rgba: None,
         resume_position_secs: None,
+        episode_of: None,
     }
 }
 
