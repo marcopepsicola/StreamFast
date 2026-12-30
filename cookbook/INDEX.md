@@ -28,3 +28,4 @@ C0025 | Follow redirects by hand so a secret header stays on our server | http,r
 C0026 | Read server lists so an odd field never loses the list | serde,json,jellyfin,stremio,errors | 2026-12-30 | 2.3/T3 | -
 C0027 | Test the image queue: cap, order, abandoned downloads and memory | test,images,queue,concurrency,memory,scroll,jellyfin | 2026-12-30 | 2.3/T4 | -
 C0028 | Look at every logo case of the banner and the sheet, and test that nothing moves | test,ui,logo,screenshot,layout,jellyfin,egui | 2026-12-30 | 2.3/T5 | -
+C0029 | Tell which source a painted picture came from, and prove the poster is never drawn | test,ui,images,landscape,poster,jellyfin | 2026-12-30 | 2.3/T6 | -

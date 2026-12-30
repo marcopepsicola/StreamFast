@@ -5,3 +5,4 @@ T2 | done | Immagini senza token: non mandarlo ad altri siti né scriverlo su di
 T3 | done | Dati delle immagini: leggere logo, immagine orizzontale e immagini della serie dagli elenchi | - | tasks/T3.md | logs/T3.md | R2.3-004
 T4 | done | Coda unica: scaricare prima le immagini in vista, con un solo tetto per tutte | - | tasks/T4.md | logs/T4.md | R2.3-002
 T5 | done | Logo del titolo: mostrarlo in proporzione nel banner e nella scheda, altrimenti il nome scritto | - | tasks/T5.md | logs/T5.md | R2.3-002
+T6 | done | Continua a guardare: mostrare l'immagine dell'episodio o quella orizzontale del film, mai il poster ritagliato | - | tasks/T6.md | logs/T6.md | R2.3-002,R2.3-004
