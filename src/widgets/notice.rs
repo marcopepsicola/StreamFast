@@ -50,14 +50,18 @@ pub fn notice(
         .min(available)
         .max(0.0);
     let text_w = (width - rest_w).max(0.0);
-    let galley = ui.fonts(|f| {
-        f.layout_job(egui::text::LayoutJob::simple(
-            text.to_owned(),
-            font.clone(),
-            TEXT_PRIMARY,
-            text_w,
-        ))
-    });
+    let galley = if natural_w <= width {
+        natural
+    } else {
+        ui.fonts(|f| {
+            f.layout_job(egui::text::LayoutJob::simple(
+                text.to_owned(),
+                font.clone(),
+                TEXT_PRIMARY,
+                text_w,
+            ))
+        })
+    };
     let text_h = galley.size().y;
     let height = (text_h + 2.0 * NOTICE_PAD).max(MIN_HIT);
     let (rect, bg_resp) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::hover());

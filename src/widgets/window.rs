@@ -66,12 +66,10 @@ pub fn window_frame<R>(
     }
 
     let contents_top = origin.y + MIN_HIT + WINDOW_TITLE_GAP;
+    let content_bottom = prepared.content_ui.max_rect().bottom().max(origin.y);
     let clip = Rect::from_min_max(
         Pos2::new(origin.x, origin.y),
-        Pos2::new(
-            origin.x + content_w,
-            ui.clip_rect().bottom().max(origin.y),
-        ),
+        Pos2::new(origin.x + content_w, content_bottom),
     );
     let contents_rect = Rect::from_min_max(
         Pos2::new(origin.x, contents_top),

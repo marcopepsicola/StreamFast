@@ -18,11 +18,14 @@ mod test_kit;
 mod tests;
 
 pub use buttons::{icon_button, plain_icon_button, primary_button, secondary_button};
-pub use cards::{continue_card, continue_card_texture, poster_card, poster_card_texture};
+pub use cards::{
+    continue_card, continue_card_texture, loading_card, missing_image_card, poster_card,
+    poster_card_texture, rank_number, rank_width,
+};
 pub use field::search_field;
 pub use icons::{draw_icon, Icon};
 pub use notice::{notice, NoticeKind, NoticeResponse};
 pub use paint::{cover_uv, paint_horizontal_gradient, paint_texture_cover, paint_vertical_gradient};
-pub use rows::section_header;
+pub use rows::{row_edges, row_header, RowEdges, RowHeader, RowStep, section_header};
 pub use top_bar::top_bar;
 pub use window::{window_frame, WindowFrame};

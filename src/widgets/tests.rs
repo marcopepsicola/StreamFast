@@ -1651,3 +1651,881 @@ fn test_plain_icon_button_focus_and_enter() {
         "plain icon",
     );
 }
+
+#[test]
+fn test_notice_uses_natural_galley_when_text_fits() {
+    let ctx = egui::Context::default();
+    crate::theme::load_fonts(&ctx);
+    let _ = run_ui(&ctx, vec![], |_ui| {});
+    const LETTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyz";
+    for i in 0..200usize {
+        let len = 1 + (i % 60);
+        let start = i % 26;
+        let text: String = (0..len)
+            .map(|k| LETTERS[(start + k) % 26] as char)
+            .collect();
+        let (n, out) = run_ui(&ctx, vec![], |ui| {
+            notice(ui, NoticeKind::Info, &text, 1000.0)
+        });
+        let shapes = clipped_shapes_of(&out);
+        let t = text_shape(&shapes, &text)
+            .unwrap_or_else(|| panic!("missing notice text of {len} letters"));
+        assert_eq!(
+            t.galley.rows.len(),
+            1,
+            "notice text of {len} letters wrapped into {} rows (notice {:?})",
+            t.galley.rows.len(),
+            n.rect
+        );
+        assert!(
+            t.galley.job.wrap.max_width.is_infinite(),
+            "notice text of {len} letters was laid out again inside {:?}",
+            t.galley.job.wrap.max_width
+        );
+    }
+}
+
+#[test]
+fn test_search_field_hint_hidden_on_first_typed_letter() {
+    let ctx = egui::Context::default();
+    let mut text = String::new();
+    let (r0, out0) = run_ui(&ctx, vec![], |ui| {
+        search_field(ui, "hint", &mut text, "Cerca", 240.0)
+    });
+    assert!(
+        text_shape(&clipped_shapes_of(&out0), "Cerca").is_some(),
+        "hint must paint while the field is empty"
+    );
+    r0.request_focus();
+    let (r1, out1) = run_ui(&ctx, vec![], |ui| {
+        search_field(ui, "hint", &mut text, "Cerca", 240.0)
+    });
+    assert!(r1.has_focus(), "text field should be focused");
+    assert!(
+        text_shape(&clipped_shapes_of(&out1), "Cerca").is_some(),
+        "hint must paint before typing"
+    );
+    let (_, out_typed) = run_ui(&ctx, vec![egui::Event::Text("a".to_owned())], |ui| {
+        search_field(ui, "hint", &mut text, "Cerca", 240.0)
+    });
+    assert_eq!(text, "a");
+    assert!(
+        text_shape(&clipped_shapes_of(&out_typed), "Cerca").is_none(),
+        "hint must not paint in the frame that receives the first letter"
+    );
+}
+
+#[test]
+fn test_window_scroll_contents_stay_within_ui_height() {
+    let ctx = egui::Context::default();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 400.0));
+    let (panel, _) = run_ui_at(&ctx, screen, vec![], |ui| {
+        window_frame(ui, "Titolo", 300.0, |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.allocate_space(Vec2::new(10.0, 2000.0));
+                });
+        })
+        .rect
+    });
+    assert!(
+        panel.bottom() <= screen.bottom() + 0.01,
+        "panel bottom {} passes ui bottom {}",
+        panel.bottom(),
+        screen.bottom()
+    );
+}
+
+#[test]
+fn test_row_edges() {
+    let start = row_edges(0.0, 1000.0, 300.0);
+    assert_eq!(
+        start,
+        RowEdges {
+            at_start: true,
+            at_end: false
+        }
+    );
+    let middle = row_edges(400.0, 1000.0, 300.0);
+    assert_eq!(
+        middle,
+        RowEdges {
+            at_start: false,
+            at_end: false
+        }
+    );
+    let end = row_edges(700.0, 1000.0, 300.0);
+    assert_eq!(
+        end,
+        RowEdges {
+            at_start: false,
+            at_end: true
+        }
+    );
+    assert!(row_edges(0.5, 1000.0, 300.0).at_start);
+    assert!(!row_edges(0.51, 1000.0, 300.0).at_start);
+    assert!(row_edges(699.5, 1000.0, 300.0).at_end);
+    assert!(!row_edges(699.49, 1000.0, 300.0).at_end);
+    let fits = row_edges(0.0, 200.0, 300.0);
+    assert!(fits.at_start && fits.at_end, "a row that fits is at both ends");
+    let empty = row_edges(0.0, 0.0, 300.0);
+    assert!(empty.at_start && empty.at_end, "empty content is at both ends");
+}
+
+#[test]
+fn test_row_cards_and_rank_measures() {
+    let ctx = egui::Context::default();
+    let ((available_w, header), out) = run_ui(&ctx, vec![], |ui| {
+        let aw = ui.available_width();
+        let h = row_header(
+            ui,
+            "Titolo",
+            true,
+            RowEdges {
+                at_start: false,
+                at_end: false,
+            },
+        );
+        (aw, h)
+    });
+    assert!(
+        (header.rect.width() - available_w).abs() < 1e-3,
+        "header width {} vs available {available_w}",
+        header.rect.width()
+    );
+    assert!((header.rect.height() - MIN_HIT).abs() < 1e-3);
+    let shapes = clipped_shapes_of(&out);
+    let mut icons: Vec<Rect> = shapes
+        .iter()
+        .filter_map(|(_, shape)| match shape {
+            egui::Shape::Path(_) => Some(shape.visual_bounding_rect()),
+            _ => None,
+        })
+        .collect();
+    icons.sort_by(|a, b| a.min.x.partial_cmp(&b.min.x).unwrap());
+    assert_eq!(icons.len(), 2, "expected back and forward arrow icons");
+    let back_slot = Rect::from_min_size(
+        Pos2::new(
+            header.rect.right() - 2.0 * MIN_HIT - ROW_ARROW_GAP,
+            header.rect.top(),
+        ),
+        Vec2::splat(MIN_HIT),
+    );
+    let forward_slot = Rect::from_min_size(
+        Pos2::new(header.rect.right() - MIN_HIT, header.rect.top()),
+        Vec2::splat(MIN_HIT),
+    );
+    for (icon, slot, name) in [
+        (icons[0], back_slot, "back"),
+        (icons[1], forward_slot, "forward"),
+    ] {
+        assert!(
+            icon.min.x >= slot.min.x - 0.01
+                && icon.max.x <= slot.max.x + 0.01
+                && icon.min.y >= slot.min.y - 0.01
+                && icon.max.y <= slot.max.y + 0.01,
+            "{name} icon {icon:?} outside its 36x36 slot {slot:?}"
+        );
+    }
+    let click_header = |pos: Pos2, edges: RowEdges| -> RowHeader {
+        let ctx = egui::Context::default();
+        ctx.style_mut(|s| s.interaction.interact_radius = 0.0);
+        click_at(&ctx, pos, |ui| row_header(ui, "Titolo", true, edges))
+    };
+    let middle = RowEdges {
+        at_start: false,
+        at_end: false,
+    };
+    let cy = header.rect.center().y;
+    let right = header.rect.right();
+    assert_eq!(
+        click_header(Pos2::new(right - 1.0, cy), middle).step,
+        Some(RowStep::Forward),
+        "forward arrow must reach the right edge"
+    );
+    assert_eq!(
+        click_header(Pos2::new(right - 35.0, cy), middle).step,
+        Some(RowStep::Forward),
+        "forward arrow must be 36 px wide"
+    );
+    assert_eq!(
+        click_header(Pos2::new(right - 36.5, cy), middle).step,
+        None,
+        "no arrow in the gap between the arrows"
+    );
+    assert_eq!(
+        click_header(Pos2::new(right - 1.0, header.rect.top() + 1.0), middle).step,
+        Some(RowStep::Forward),
+        "forward arrow must reach the row top"
+    );
+    assert_eq!(
+        click_header(Pos2::new(right - 1.0, header.rect.bottom() - 1.0), middle).step,
+        Some(RowStep::Forward),
+        "forward arrow must reach the row bottom"
+    );
+    let back_left_inside = right - 2.0 * MIN_HIT - ROW_ARROW_GAP + 1.0;
+    let back_right_inside = right - MIN_HIT - ROW_ARROW_GAP - 1.0;
+    assert_eq!(
+        click_header(Pos2::new(back_left_inside, cy), middle).step,
+        Some(RowStep::Back),
+        "back arrow must be 36 px wide"
+    );
+    assert_eq!(
+        click_header(Pos2::new(back_right_inside, cy), middle).step,
+        Some(RowStep::Back)
+    );
+    assert_eq!(
+        click_header(Pos2::new(back_left_inside - 2.0, cy), middle).step,
+        None,
+        "nothing to the left of the back arrow"
+    );
+
+    for size in [Vec2::new(212.0, 312.0), Vec2::new(304.0, 171.0)] {
+        let ctx = egui::Context::default();
+        let (r, _) = run_ui(&ctx, vec![], |ui| loading_card(ui, size));
+        assert!(
+            (r.rect.width() - size.x).abs() < 1e-3 && (r.rect.height() - size.y).abs() < 1e-3,
+            "loading card {:?} vs {size:?}",
+            r.rect
+        );
+        let ctx = egui::Context::default();
+        let (r, _) = run_ui(&ctx, vec![], |ui| missing_image_card(ui, size, "Film"));
+        assert!(
+            (r.rect.width() - size.x).abs() < 1e-3 && (r.rect.height() - size.y).abs() < 1e-3,
+            "missing card {:?} vs {size:?}",
+            r.rect
+        );
+    }
+
+    assert_eq!(rank_width(1), RANK_WIDTH);
+    assert_eq!(rank_width(9), RANK_WIDTH);
+    assert_eq!(rank_width(10), RANK_WIDTH_WIDE);
+    for (rank, expected_w) in [(1, RANK_WIDTH), (10, RANK_WIDTH_WIDE)] {
+        let ctx = egui::Context::default();
+        let (r, _) = run_ui(&ctx, vec![], |ui| rank_number(ui, rank, 312.0));
+        assert!((r.rect.width() - expected_w).abs() < 1e-3);
+        assert!((r.rect.height() - 312.0).abs() < 1e-3);
+    }
+}
+
+#[test]
+fn test_new_widgets_paint_inside_rect_at_rest_hover_focus() {
+    let long_title =
+        "Un titolo di riga davvero molto molto lungo che non entra tutto nel riquadro";
+    for width in [1240.0_f32, 300.0] {
+        let ctx = egui::Context::default();
+        ctx.style_mut(|s| s.interaction.tooltip_delay = 1000.0);
+        let mut render = |ui: &mut egui::Ui| -> Rect {
+            ui.allocate_ui(Vec2::new(width, MIN_HIT), |ui| {
+                row_header(
+                    ui,
+                    long_title,
+                    true,
+                    RowEdges {
+                        at_start: false,
+                        at_end: false,
+                    },
+                )
+                .rect
+            })
+            .inner
+        };
+        let (rest_rect, out0) = run_ui(&ctx, vec![], &mut render);
+        assert_shapes_inside(&out0, rest_rect, &format!("header {width} rest"));
+        let hover_pos = Pos2::new(rest_rect.left() + 10.0, rest_rect.center().y);
+        let (hover_rect, out_hover) = run_ui(
+            &ctx,
+            vec![egui::Event::PointerMoved(hover_pos)],
+            &mut render,
+        );
+        assert_shapes_inside(&out_hover, hover_rect, &format!("header {width} hover"));
+        let (focus_rect, out_focus) = run_ui(
+            &ctx,
+            vec![egui::Event::PointerGone, key_event(egui::Key::Tab)],
+            &mut render,
+        );
+        assert!(
+            has_focus_ring(&clipped_shapes_of(&out_focus)),
+            "header {width}: title focus ring missing"
+        );
+        assert_shapes_inside(&out_focus, focus_rect, &format!("header {width} focus"));
+    }
+
+    let ctx = egui::Context::default();
+    ctx.style_mut(|s| s.interaction.tooltip_delay = 1000.0);
+    let mut render = |ui: &mut egui::Ui| loading_card(ui, Vec2::new(212.0, 312.0)).rect;
+    let (rest_rect, out0) = run_ui(&ctx, vec![], &mut render);
+    assert_shapes_inside(&out0, rest_rect, "loading rest");
+    let (hover_rect, out_hover) = run_ui(
+        &ctx,
+        vec![egui::Event::PointerMoved(rest_rect.center())],
+        &mut render,
+    );
+    assert_shapes_inside(&out_hover, hover_rect, "loading hover");
+
+    let ctx = egui::Context::default();
+    ctx.style_mut(|s| s.interaction.tooltip_delay = 1000.0);
+    let mut render = |ui: &mut egui::Ui| {
+        missing_image_card(ui, Vec2::new(212.0, 312.0), "Film").rect
+    };
+    let (rest_rect, out0) = run_ui(&ctx, vec![], &mut render);
+    assert_shapes_inside(&out0, rest_rect, "missing rest");
+    let (hover_rect, out_hover) = run_ui(
+        &ctx,
+        vec![egui::Event::PointerMoved(rest_rect.center())],
+        &mut render,
+    );
+    assert_shapes_inside(&out_hover, hover_rect, "missing hover");
+    let (focus_rect, out_focus) = run_ui(
+        &ctx,
+        vec![egui::Event::PointerGone, key_event(egui::Key::Tab)],
+        &mut render,
+    );
+    assert!(
+        has_focus_ring(&clipped_shapes_of(&out_focus)),
+        "missing card focus ring missing"
+    );
+    assert_shapes_inside(&out_focus, focus_rect, "missing focus");
+
+    let ctx = egui::Context::default();
+    crate::theme::load_fonts(&ctx);
+    ctx.style_mut(|s| s.interaction.tooltip_delay = 1000.0);
+    let _ = run_ui(&ctx, vec![], |_ui| {});
+    for rank in 1..=10usize {
+        let mut render = |ui: &mut egui::Ui| rank_number(ui, rank, 312.0).rect;
+        let (rest_rect, out0) = run_ui(&ctx, vec![], &mut render);
+        assert_shapes_inside(&out0, rest_rect, &format!("rank {rank} rest"));
+        let (hover_rect, out_hover) = run_ui(
+            &ctx,
+            vec![egui::Event::PointerMoved(rest_rect.center())],
+            &mut render,
+        );
+        assert_shapes_inside(&out_hover, hover_rect, &format!("rank {rank} hover"));
+    }
+}
+
+#[test]
+fn test_row_header_clicks() {
+    let ctx = egui::Context::default();
+    let (row_rect, _) = run_ui(&ctx, vec![], |ui| {
+        row_header(
+            ui,
+            "Titolo",
+            true,
+            RowEdges {
+                at_start: false,
+                at_end: false,
+            },
+        )
+        .rect
+    });
+    let click_header = |pos: Pos2, opens: bool, edges: RowEdges| -> RowHeader {
+        let ctx = egui::Context::default();
+        ctx.style_mut(|s| s.interaction.interact_radius = 0.0);
+        click_at(&ctx, pos, |ui| row_header(ui, "Titolo", opens, edges))
+    };
+    let middle = RowEdges {
+        at_start: false,
+        at_end: false,
+    };
+    let title_pos = Pos2::new(row_rect.left() + 10.0, row_rect.center().y);
+    let title_clicked = click_header(title_pos, true, middle);
+    assert!(title_clicked.title_clicked, "title must click");
+    assert_eq!(title_clicked.step, None, "title click must not step");
+
+    let above = Pos2::new(
+        row_rect.left() + 10.0,
+        row_rect.center().y - 17.0,
+    );
+    let above_clicked = click_header(above, true, middle);
+    assert!(
+        above_clicked.title_clicked,
+        "click 17 px above the title centre must still click the title"
+    );
+    assert_eq!(above_clicked.step, None);
+
+    let plain = click_header(title_pos, false, middle);
+    assert!(!plain.title_clicked, "plain title must not click");
+    assert_eq!(plain.step, None);
+
+    let forward_pos = Pos2::new(row_rect.right() - MIN_HIT * 0.5, row_rect.center().y);
+    let back_pos = Pos2::new(
+        row_rect.right() - 1.5 * MIN_HIT - ROW_ARROW_GAP,
+        row_rect.center().y,
+    );
+    let back = click_header(back_pos, true, middle);
+    assert_eq!(back.step, Some(RowStep::Back));
+    assert!(!back.title_clicked);
+    let forward = click_header(forward_pos, true, middle);
+    assert_eq!(forward.step, Some(RowStep::Forward));
+    assert!(!forward.title_clicked);
+
+    let at_start = RowEdges {
+        at_start: true,
+        at_end: false,
+    };
+    let start_back = click_header(back_pos, true, at_start);
+    assert_eq!(start_back.step, None, "back arrow disabled at start");
+    assert!(!start_back.title_clicked);
+    let start_forward = click_header(forward_pos, true, at_start);
+    assert_eq!(
+        start_forward.step,
+        Some(RowStep::Forward),
+        "forward arrow must work at start"
+    );
+
+    let at_end = RowEdges {
+        at_start: false,
+        at_end: true,
+    };
+    let end_forward = click_header(forward_pos, true, at_end);
+    assert_eq!(end_forward.step, None, "forward arrow disabled at end");
+    assert!(!end_forward.title_clicked);
+    let end_back = click_header(back_pos, true, at_end);
+    assert_eq!(
+        end_back.step,
+        Some(RowStep::Back),
+        "back arrow must work at end"
+    );
+
+    let both = RowEdges {
+        at_start: true,
+        at_end: true,
+    };
+    let ctx_both = egui::Context::default();
+    let (_, out_both) = run_ui(&ctx_both, vec![], |ui| {
+        row_header(ui, "Titolo", true, both)
+    });
+    let shapes = clipped_shapes_of(&out_both);
+    let arrows_left = row_rect.right() - (2.0 * MIN_HIT + ROW_ARROW_GAP);
+    let arrow_shapes: Vec<_> = shapes
+        .iter()
+        .filter(|(_, shape)| {
+            let vb = shape.visual_bounding_rect();
+            vb.is_positive() && vb.center().x >= arrows_left - 0.5
+        })
+        .collect();
+    assert!(
+        arrow_shapes.is_empty(),
+        "no arrow must be painted at both edges: {arrow_shapes:?}"
+    );
+    let both_back = click_header(back_pos, true, both);
+    assert_eq!(both_back.step, None);
+    assert!(!both_back.title_clicked);
+    let both_forward = click_header(forward_pos, true, both);
+    assert_eq!(both_forward.step, None);
+    assert!(!both_forward.title_clicked);
+}
+
+#[test]
+fn test_row_header_title_stable_and_chevron() {
+    let long_title =
+        "Un titolo di riga davvero molto molto lungo che non entra tutto nel riquadro";
+    let ctx = egui::Context::default();
+    ctx.style_mut(|s| s.interaction.tooltip_delay = 1000.0);
+    let middle = RowEdges {
+        at_start: false,
+        at_end: false,
+    };
+    let arrows_w = 2.0 * MIN_HIT + ROW_ARROW_GAP;
+    let (row_rect, out_rest) = run_ui(&ctx, vec![], |ui| {
+        row_header(ui, "Titolo", true, middle).rect
+    });
+    let title_x = |out: &egui::FullOutput| -> f32 {
+        text_shape(&clipped_shapes_of(out), "Titolo")
+            .expect("missing title")
+            .pos
+            .x
+    };
+    let arrows_left = row_rect.right() - arrows_w;
+    let chevrons = |out: &egui::FullOutput| -> Vec<Rect> {
+        clipped_shapes_of(out)
+            .into_iter()
+            .filter_map(|(_, shape)| match &shape {
+                egui::Shape::Path(p)
+                    if matches!(
+                        p.stroke.color,
+                        egui::epaint::ColorMode::Solid(c) if c == TEXT_MUTED
+                    ) =>
+                {
+                    let r = shape.visual_bounding_rect();
+                    if r.is_positive() && r.center().x < arrows_left - 0.5 {
+                        Some(r)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let rest_x = title_x(&out_rest);
+    assert!(
+        chevrons(&out_rest).is_empty(),
+        "chevron must not show at rest"
+    );
+    let title_hover = Pos2::new(row_rect.left() + 10.0, row_rect.center().y);
+    let mut render_middle = |ui: &mut egui::Ui| {
+        row_header(ui, "Titolo", true, middle);
+    };
+    let (_, out_hover) = run_ui(
+        &ctx,
+        vec![egui::Event::PointerMoved(title_hover)],
+        &mut render_middle,
+    );
+    assert!((title_x(&out_hover) - rest_x).abs() < 1e-3, "title x moved on hover");
+    let hover_chevrons = chevrons(&out_hover);
+    assert_eq!(hover_chevrons.len(), 1, "chevron must show on hover");
+    assert!(hover_chevrons[0].width() <= ROW_CHEVRON + 1.0);
+    assert!(hover_chevrons[0].height() <= ROW_CHEVRON + 1.0);
+
+    let ctx_focus = egui::Context::default();
+    ctx_focus.style_mut(|s| s.interaction.tooltip_delay = 1000.0);
+    let _ = run_ui(&ctx_focus, vec![], |ui| {
+        row_header(ui, "Titolo", true, middle);
+    });
+    let mut render_focus = |ui: &mut egui::Ui| {
+        row_header(ui, "Titolo", true, middle);
+    };
+    let (_, out_focus) = run_ui(
+        &ctx_focus,
+        vec![key_event(egui::Key::Tab)],
+        &mut render_focus,
+    );
+    assert!((title_x(&out_focus) - rest_x).abs() < 1e-3, "title x moved on focus");
+    assert_eq!(chevrons(&out_focus).len(), 1, "chevron must show on focus");
+
+    for edges in [
+        RowEdges {
+            at_start: true,
+            at_end: false,
+        },
+        RowEdges {
+            at_start: false,
+            at_end: true,
+        },
+        RowEdges {
+            at_start: true,
+            at_end: true,
+        },
+    ] {
+        let ctx_e = egui::Context::default();
+        let (_, out_e) = run_ui(&ctx_e, vec![], |ui| {
+            row_header(ui, "Titolo", true, edges);
+        });
+        assert!(
+            (title_x(&out_e) - rest_x).abs() < 1e-3,
+            "title x moved at edges {edges:?}"
+        );
+    }
+
+    let ctx_plain = egui::Context::default();
+    ctx_plain.style_mut(|s| s.interaction.tooltip_delay = 1000.0);
+    let _ = run_ui(&ctx_plain, vec![], |ui| {
+        row_header(ui, "Titolo", false, middle);
+    });
+    let mut render_plain = |ui: &mut egui::Ui| {
+        row_header(ui, "Titolo", false, middle);
+    };
+    let (_, out_plain_hover) = run_ui(
+        &ctx_plain,
+        vec![egui::Event::PointerMoved(title_hover)],
+        &mut render_plain,
+    );
+    assert!(
+        chevrons(&out_plain_hover).is_empty(),
+        "a title that does not open has no chevron"
+    );
+
+    let ctx_long = egui::Context::default();
+    let (long_rect, out_long) = run_ui(&ctx_long, vec![], |ui| {
+        ui.allocate_ui(Vec2::new(300.0, MIN_HIT), |ui| {
+            row_header(ui, long_title, true, middle).rect
+        })
+        .inner
+    });
+    let shapes = clipped_shapes_of(&out_long);
+    let long_shape = text_shape(&shapes, long_title).expect("missing long title");
+    assert!(long_shape.galley.elided, "long title must be elided");
+    let long_arrows_left = long_rect.right() - arrows_w;
+    assert!(
+        long_shape.pos.x + long_shape.galley.size().x
+            <= long_arrows_left - ROW_CHEVRON_GAP - ROW_CHEVRON + 1e-3,
+        "long title right {} overlaps arrows at {long_arrows_left}",
+        long_shape.pos.x + long_shape.galley.size().x
+    );
+
+    let ctx_enter = egui::Context::default();
+    let (_, out0) = run_ui(&ctx_enter, vec![], |ui| {
+        row_header(ui, "Titolo", true, middle);
+    });
+    assert!(!has_focus_ring(&clipped_shapes_of(&out0)));
+    let mut render_enter = |ui: &mut egui::Ui| {
+        row_header(ui, "Titolo", true, middle)
+    };
+    let (_, out1) = run_ui(&ctx_enter, vec![key_event(egui::Key::Tab)], &mut render_enter);
+    assert!(
+        has_focus_ring(&clipped_shapes_of(&out1)),
+        "Tab must focus the row title"
+    );
+    let (enter, _) = run_ui(&ctx_enter, vec![key_event(egui::Key::Enter)], &mut render_enter);
+    assert!(enter.title_clicked, "Enter on focused title must click it");
+    assert_eq!(enter.step, None);
+}
+
+#[test]
+fn test_missing_image_card_click_focus_and_name() {
+    let ctx = egui::Context::default();
+    let (rect, _) = run_ui(&ctx, vec![], |ui| {
+        missing_image_card(ui, Vec2::new(212.0, 312.0), "Film").rect
+    });
+    let clicked = click_at(&ctx, rect.center(), |ui| {
+        missing_image_card(ui, Vec2::new(212.0, 312.0), "Film").clicked()
+    });
+    assert!(clicked, "missing image card must click");
+    assert_focus_and_enter(
+        |ui| missing_image_card(ui, Vec2::new(212.0, 312.0), "Film"),
+        "missing image card",
+    );
+
+    let forty_words = (0..40)
+        .map(|i| format!("parola{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let ctx = egui::Context::default();
+    let (_, out) = run_ui(&ctx, vec![], |ui| {
+        missing_image_card(ui, Vec2::new(212.0, 312.0), &forty_words)
+    });
+    let shapes = clipped_shapes_of(&out);
+    let t = text_shape(&shapes, &forty_words).expect("missing 40-word name");
+    assert!(
+        t.galley.rows.len() <= CARD_NAME_LINES,
+        "name used {} rows",
+        t.galley.rows.len()
+    );
+    assert!(t.galley.elided, "40-word name must be elided");
+
+    let ctx = egui::Context::default();
+    let (short_rect, out_short) = run_ui(&ctx, vec![], |ui| {
+        missing_image_card(ui, Vec2::new(304.0, 60.0), &forty_words).rect
+    });
+    assert_shapes_inside(&out_short, short_rect, "missing 304x60 long name");
+
+    let word = "M".repeat(100);
+    let ctx = egui::Context::default();
+    let (word_rect, out_word) = run_ui(&ctx, vec![], |ui| {
+        missing_image_card(ui, Vec2::new(304.0, 60.0), &word).rect
+    });
+    assert_shapes_inside(&out_word, word_rect, "missing unbroken word");
+    let word_shapes = clipped_shapes_of(&out_word);
+    let wt = text_shape(&word_shapes, &word).expect("missing unbroken word text");
+    assert!(
+        wt.galley.rows.len() <= CARD_NAME_LINES,
+        "unbroken word used {} rows",
+        wt.galley.rows.len()
+    );
+
+    let ctx = egui::Context::default();
+    let (short_name_rect, out_name) = run_ui(&ctx, vec![], |ui| {
+        missing_image_card(ui, Vec2::new(212.0, 312.0), "Film").rect
+    });
+    let name_shapes = clipped_shapes_of(&out_name);
+    let nt = text_shape(&name_shapes, "Film").expect("missing short name");
+    assert!(!nt.galley.elided, "short name must be painted whole");
+    assert_eq!(nt.galley.rows.len(), 1);
+    let chars: usize = nt
+        .galley
+        .rows
+        .iter()
+        .map(|r| r.char_count_excluding_newline())
+        .sum();
+    assert_eq!(chars, 4, "short name lost characters");
+    let painted = nt.galley.rect.translate(nt.pos.to_vec2());
+    assert!(
+        (painted.center().x - short_name_rect.center().x).abs() <= 1.0,
+        "name centre x {} vs card centre {}",
+        painted.center().x,
+        short_name_rect.center().x
+    );
+    assert!(
+        (painted.center().y - short_name_rect.center().y).abs() <= 1.0,
+        "name centre y {} vs card centre {}",
+        painted.center().y,
+        short_name_rect.center().y
+    );
+
+    let ctx = egui::Context::default();
+    let (_, out_empty) = run_ui(&ctx, vec![], |ui| {
+        missing_image_card(ui, Vec2::new(212.0, 312.0), "")
+    });
+    assert!(
+        clipped_shapes_of(&out_empty)
+            .iter()
+            .all(|(_, shape)| !matches!(shape, egui::Shape::Text(_))),
+        "empty name must paint no text"
+    );
+}
+
+#[test]
+fn test_loading_card_is_inert_and_static() {
+    let ctx = egui::Context::default();
+    let (r0, _) = run_ui(&ctx, vec![], |ui| {
+        loading_card(ui, Vec2::new(212.0, 312.0))
+    });
+    let clicked = click_at(&ctx, r0.rect.center(), |ui| {
+        loading_card(ui, Vec2::new(212.0, 312.0))
+    });
+    assert!(!clicked.clicked(), "loading card must not click");
+    assert!(!clicked.changed());
+    let mut render_loading = |ui: &mut egui::Ui| {
+        loading_card(ui, Vec2::new(212.0, 312.0))
+    };
+    let (_, out_hover) = run_ui(
+        &ctx,
+        vec![egui::Event::PointerMoved(r0.rect.center())],
+        &mut render_loading,
+    );
+    assert_ne!(
+        out_hover.platform_output.cursor_icon,
+        egui::CursorIcon::PointingHand,
+        "loading card must not show the hand cursor"
+    );
+
+    let ctx_tab = egui::Context::default();
+    let _ = run_ui(&ctx_tab, vec![], |ui| {
+        loading_card(ui, Vec2::new(212.0, 312.0));
+    });
+    let (r_tab, out_tab) = run_ui(
+        &ctx_tab,
+        vec![key_event(egui::Key::Tab)],
+        &mut render_loading,
+    );
+    assert!(!r_tab.has_focus(), "loading card must not be focusable");
+    assert!(!has_focus_ring(&clipped_shapes_of(&out_tab)));
+
+    let ctx_static = egui::Context::default();
+    for _ in 0..3 {
+        let _ = run_ui(&ctx_static, vec![], |ui| {
+            loading_card(ui, Vec2::new(212.0, 312.0));
+        });
+    }
+    let (_, out_static) = run_ui(&ctx_static, vec![], |ui| {
+        loading_card(ui, Vec2::new(212.0, 312.0));
+    });
+    assert_eq!(
+        out_static.viewport_output[&egui::ViewportId::ROOT].repaint_delay,
+        std::time::Duration::MAX,
+        "loading card must not request a repaint"
+    );
+}
+
+#[test]
+fn test_rank_number_click_tab_and_glyph_bounds() {
+    let ctx = egui::Context::default();
+    let (r0, _) = run_ui(&ctx, vec![], |ui| rank_number(ui, 1, 312.0));
+    let clicked = click_at(&ctx, r0.rect.center(), |ui| {
+        rank_number(ui, 1, 312.0).clicked()
+    });
+    assert!(clicked, "rank number must click");
+
+    let ctx_tab = egui::Context::default();
+    let _ = run_ui(&ctx_tab, vec![], |ui| rank_number(ui, 1, 312.0));
+    let mut render_rank = |ui: &mut egui::Ui| rank_number(ui, 1, 312.0);
+    let (r_tab, _) = run_ui(&ctx_tab, vec![key_event(egui::Key::Tab)], &mut render_rank);
+    assert!(!r_tab.has_focus(), "rank number must not be focusable");
+
+    let ctx_i = egui::Context::default();
+    crate::theme::load_fonts(&ctx_i);
+    let _ = run_ui(&ctx_i, vec![], |_ui| {});
+    let mut font_sizes = std::collections::HashMap::new();
+    for rank in 1..=10usize {
+        let (rect, out) = run_ui(&ctx_i, vec![], |ui| {
+            rank_number(ui, rank, 312.0).rect
+        });
+        let text = rank.to_string();
+        let shapes = clipped_shapes_of(&out);
+        let t = text_shape(&shapes, &text)
+            .unwrap_or_else(|| panic!("missing rank {rank} text"));
+        let glyphs = t.galley.mesh_bounds.translate(t.pos.to_vec2());
+        assert!(
+            (glyphs.max.y - rect.bottom()).abs() <= 1.0,
+            "rank {rank}: glyph bottom {} vs rect bottom {}",
+            glyphs.max.y,
+            rect.bottom()
+        );
+        assert!(
+            glyphs.min.x >= rect.left() - 1e-3 && glyphs.max.x <= rect.right() + 1e-3,
+            "rank {rank}: glyph x {:?} outside rect {:?}",
+            glyphs,
+            rect
+        );
+        assert!(
+            glyphs.min.y >= rect.top() - 1e-3,
+            "rank {rank}: glyph top {} above rect top {}",
+            glyphs.min.y,
+            rect.top()
+        );
+        let size = t.galley.job.sections[0].format.font_id.size;
+        font_sizes.insert(rank, size);
+    }
+    assert_eq!(
+        font_sizes[&9], font_sizes[&10],
+        "ranks 9 and 10 must use the same font size"
+    );
+}
+
+#[test]
+fn test_new_widgets_out_of_view_paint_nothing_and_keep_height() {
+    let ctx = egui::Context::default();
+    let long_title = "Titolo lunghissimo che non entra";
+    let mut rects: Vec<(&str, Rect)> = Vec::new();
+    let (_, out) = run_ui(&ctx, vec![], |ui| {
+        egui::ScrollArea::vertical()
+            .max_height(120.0)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                ui.add_space(400.0);
+                let row = row_header(
+                    ui,
+                    long_title,
+                    true,
+                    RowEdges {
+                        at_start: false,
+                        at_end: false,
+                    },
+                );
+                rects.push(("row", row.rect));
+                let loading = loading_card(ui, Vec2::new(212.0, 312.0));
+                rects.push(("loading", loading.rect));
+                let missing = missing_image_card(ui, Vec2::new(212.0, 312.0), "Film");
+                rects.push(("missing", missing.rect));
+                let rank = rank_number(ui, 1, 312.0);
+                rects.push(("rank", rank.rect));
+            });
+    });
+    for (name, rect) in &rects {
+        assert!(
+            rect.top() > 120.0,
+            "{name} should be below the visible scroll area: {rect:?}"
+        );
+    }
+    assert!((rects[0].1.height() - MIN_HIT).abs() < 1e-3);
+    assert!((rects[1].1.height() - 312.0).abs() < 1e-3);
+    assert!((rects[2].1.height() - 312.0).abs() < 1e-3);
+    assert!((rects[3].1.height() - 312.0).abs() < 1e-3);
+    assert!((rects[3].1.width() - RANK_WIDTH).abs() < 1e-3);
+    assert!(text_shape(&clipped_shapes_of(&out), long_title).is_none());
+    for (_, shape) in clipped_shapes_of(&out) {
+        let vb = shape.visual_bounding_rect();
+        if !vb.is_positive() {
+            continue;
+        }
+        for (name, rect) in &rects {
+            assert!(
+                !vb.intersects(*rect),
+                "{name}: off-screen widget painted shape {shape:?} at {vb:?}"
+            );
+        }
+    }
+}

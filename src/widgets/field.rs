@@ -43,15 +43,6 @@ pub fn search_field(
             Vec2::splat(FIELD_ICON),
         );
         draw_icon(&painter, lens_rect, Icon::Search, TEXT_MUTED);
-        if text.is_empty() {
-            let hint_painter = ui.painter().with_clip_rect(inner);
-            let hint_galley = one_line(&hint_painter, hint, font.clone(), TEXT_MUTED, inner.width());
-            let hint_pos = Pos2::new(
-                inner.left(),
-                inner.center().y - hint_galley.size().y * 0.5,
-            );
-            hint_painter.galley(hint_pos, hint_galley, TEXT_MUTED);
-        }
     }
 
     let mut text_resp = {
@@ -66,12 +57,22 @@ pub fn search_field(
             .frame(false)
             .margin(Margin::ZERO)
             .id(text_id)
-            .font(font)
+            .font(font.clone())
             .text_color(TEXT_PRIMARY)
             .desired_width(inner.width())
             .show(&mut text_ui)
             .response
     };
+
+    if ui.is_rect_visible(rect) && text.is_empty() {
+        let hint_painter = ui.painter().with_clip_rect(inner);
+        let hint_galley = one_line(&hint_painter, hint, font.clone(), TEXT_MUTED, inner.width());
+        let hint_pos = Pos2::new(
+            inner.left(),
+            inner.center().y - hint_galley.size().y * 0.5,
+        );
+        hint_painter.galley(hint_pos, hint_galley, TEXT_MUTED);
+    }
 
     let mut clear_resp = None;
     if !text.is_empty() {

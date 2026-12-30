@@ -164,3 +164,134 @@ pub fn poster_card_texture(
 ) -> Response {
     poster_card_impl(ui, size, Art::Texture(tex, 0.5))
 }
+
+/// Static placeholder card shown while an image loads; never clickable or focusable.
+pub fn loading_card(ui: &mut egui::Ui, size: Vec2) -> Response {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.painter()
+            .rect_filled(rect, Rounding::same(RADIUS_CARD), SURFACE);
+    }
+    response
+}
+
+/// Clickable card standing in for a missing image, showing its name centred in muted text.
+pub fn missing_image_card(ui: &mut egui::Ui, size: Vec2, name: &str) -> Response {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    if ui.is_rect_visible(rect) {
+        let hovered = ui.is_enabled() && response.hovered();
+        let rounding = RADIUS_CARD;
+        let bg = if hovered { SURFACE_HOVER } else { SURFACE };
+        let fg = if hovered { TEXT_PRIMARY } else { TEXT_MUTED };
+        let painter = ui.painter();
+        painter.rect_filled(rect, Rounding::same(rounding), bg);
+        if hovered {
+            paint_inset_stroke(painter, rect, rounding, 1.0, BORDER_HOVER);
+        }
+        if !name.is_empty() {
+            let font = FontId::new(FONT_CARD_TITLE, semi_family(ui.ctx()));
+            let row_h = ui.fonts(|f| f.row_height(&font));
+            let inner_w = (size.x - 2.0 * CARD_NAME_PAD).max(0.0);
+            let inner_h = (size.y - 2.0 * CARD_NAME_PAD).max(0.0);
+            let rows_fit = if row_h > 0.0 {
+                (inner_h / row_h).floor().max(0.0) as usize
+            } else {
+                0
+            };
+            let max_rows = CARD_NAME_LINES.min(rows_fit);
+            if max_rows > 0 {
+                let mut job = egui::text::LayoutJob::default();
+                job.halign = egui::Align::Center;
+                job.wrap = egui::text::TextWrapping {
+                    max_width: inner_w,
+                    max_rows,
+                    ..Default::default()
+                };
+                job.append(
+                    name,
+                    0.0,
+                    egui::text::TextFormat {
+                        font_id: font,
+                        color: fg,
+                        ..Default::default()
+                    },
+                );
+                let galley = ui.fonts(|f| f.layout_job(job));
+                let pos = Pos2::new(
+                    rect.center().x,
+                    rect.center().y - galley.size().y * 0.5,
+                );
+                painter.galley(pos, galley, fg);
+            }
+        }
+        if ui.is_enabled() && response.has_focus() {
+            paint_focus(painter, rect, rounding);
+        }
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Width of a rank number: narrow for one digit, wide for two or more.
+pub fn rank_width(rank: usize) -> f32 {
+    if rank < 10 {
+        RANK_WIDTH
+    } else {
+        RANK_WIDTH_WIDE
+    }
+}
+
+/// Large Top 10 rank number filling the bottom of its rect; clickable but not focusable.
+pub fn rank_number(ui: &mut egui::Ui, rank: usize, height: f32) -> Response {
+    let sense = Sense {
+        click: true,
+        drag: false,
+        focusable: false,
+    };
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(rank_width(rank), height), sense);
+    if ui.is_rect_visible(rect) {
+        let text = rank.to_string();
+        let base_spacing = if text.len() > 1 {
+            RANK_LETTER_SPACING
+        } else {
+            0.0
+        };
+        let layout = |font_size: f32, spacing: f32| {
+            let mut job = egui::text::LayoutJob::default();
+            job.append(
+                &text,
+                0.0,
+                egui::text::TextFormat {
+                    font_id: FontId::new(font_size, bold_family(ui.ctx())),
+                    extra_letter_spacing: spacing,
+                    color: RANK_COLOR,
+                    ..Default::default()
+                },
+            );
+            ui.fonts(|f| f.layout_job(job))
+        };
+        let mut galley = layout(RANK_FONT, base_spacing);
+        let bounds = galley.mesh_bounds;
+        if bounds.width() > rect.width() || bounds.height() > rect.height() {
+            let sx = if bounds.width() > 0.0 {
+                rect.width() / bounds.width()
+            } else {
+                1.0
+            };
+            let sy = if bounds.height() > 0.0 {
+                rect.height() / bounds.height()
+            } else {
+                1.0
+            };
+            let scale = sx.min(sy).min(1.0);
+            galley = layout(RANK_FONT * scale, base_spacing * scale);
+        }
+        let mb = galley.mesh_bounds;
+        let pos = Pos2::new(
+            rect.center().x - mb.center().x,
+            rect.bottom() - mb.max.y,
+        );
+        ui.painter().galley(pos, galley, RANK_COLOR);
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}

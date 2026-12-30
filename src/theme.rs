@@ -25,6 +25,8 @@ pub const BAR_TRACK: Color32 = Color32::from_rgba_premultiplied(9, 10, 15, 155);
 pub const SURFACE_HOVER: Color32 = Color32::from_rgb(27, 31, 42); // was lerp_color(SURFACE, BORDER_SUBTLE, 0.6)
 pub const BUTTON_HOVER: Color32 = Color32::from_rgb(35, 39, 51); // was lerp_color(SURFACE, BORDER_HOVER, 0.35)
 pub const ACCENT_HOVER: Color32 = Color32::from_rgb(234, 191, 124); // was lerp_color(ACCENT, Color32::WHITE, 0.10)
+/// Colour of a Top 10 rank number (value of `BORDER_HOVER`).
+pub const RANK_COLOR: Color32 = Color32::from_rgb(0x39, 0x40, 0x52);
 // No tint: pictures keep their colours.
 pub const IMAGE_TINT: Color32 = Color32::WHITE;
 
@@ -94,6 +96,24 @@ pub const NOTICE_MIN_W: f32 = 200.0;
 pub const WINDOW_PAD: f32 = 24.0;
 /// Gap between the window title row and its contents.
 pub const WINDOW_TITLE_GAP: f32 = 16.0;
+/// Gap between the two row arrows.
+pub const ROW_ARROW_GAP: f32 = 4.0;
+/// Size of the row title chevron.
+pub const ROW_CHEVRON: f32 = 14.0;
+/// Gap between a row title and its chevron.
+pub const ROW_CHEVRON_GAP: f32 = 6.0;
+/// Inner padding of a nameless card's name.
+pub const CARD_NAME_PAD: f32 = 12.0;
+/// Maximum rows of a nameless card's name.
+pub const CARD_NAME_LINES: usize = 4;
+/// Font size of a Top 10 rank number.
+pub const RANK_FONT: f32 = 112.0;
+/// Width of a one-digit rank number.
+pub const RANK_WIDTH: f32 = 76.0;
+/// Width of a two-digit rank number.
+pub const RANK_WIDTH_WIDE: f32 = 124.0;
+/// Letter spacing of a two-digit rank number.
+pub const RANK_LETTER_SPACING: f32 = -6.0;
 
 // Font sizes
 pub const FONT_BODY: f32 = 14.0;
