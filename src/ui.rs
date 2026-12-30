@@ -4105,26 +4105,13 @@ impl StreamFastApp {
             return;
         };
 
-        self.images.want(
-            ImageKind::Backdrop,
-            &item.id,
-            item.backdrop.as_slice(),
-            Priority::Featured,
-        );
+        let header_picture = want_wide_picture(&mut self.images, &item);
         self.images.want(
             ImageKind::Logo,
             &item.id,
             item.logo.as_slice(),
             Priority::Featured,
         );
-        if self.images.get(ImageKind::Backdrop, &item.id).is_none() {
-            self.images.want(
-                ImageKind::Poster,
-                &item.id,
-                item.poster.as_slice(),
-                Priority::Featured,
-            );
-        }
 
         let logo_tex = self.images.get(ImageKind::Logo, &item.id).cloned();
         let logo_failed = self.images.has_failed(ImageKind::Logo, &item.id);
@@ -4196,11 +4183,7 @@ impl StreamFastApp {
                                 let p = ui.painter();
                                 p.rect_filled(top_rect, Rounding::ZERO, BG_HERO);
 
-                                if let Some(tex) = self
-                                    .images
-                                    .get(ImageKind::Backdrop, &item.id)
-                                    .or_else(|| self.images.get(ImageKind::Poster, &item.id))
-                                {
+                                if let Some(tex) = header_picture.as_ref() {
                                     // Bias vertical crop upward (0.20) so actors' faces are never clipped.
                                     let uv = cover_uv_biased(tex.size_vec2(), top_rect.size(), 0.20);
                                     p.image(tex.id(), top_rect, uv, Color32::WHITE);
@@ -4858,7 +4841,7 @@ impl StreamFastApp {
                                                             ui,
                                                             sim,
                                                             &mut self.images,
-                                                            false,
+                                                            ImageKind::Poster,
                                                             Priority::Featured,
                                                             near,
                                                             sim_w,
@@ -6224,25 +6207,8 @@ impl StreamFastApp {
     }
 
     fn start_screen_picture(&mut self, item_id: &str) -> Option<TextureHandle> {
-        let Some(item) = self.items_by_id.get(item_id).cloned() else {
-            return None;
-        };
-        if self.images.get(ImageKind::Backdrop, item_id).is_some() {
-            self.images.want(
-                ImageKind::Backdrop,
-                item_id,
-                item.backdrop.as_slice(),
-                Priority::Featured,
-            );
-            return self.images.get(ImageKind::Backdrop, item_id).cloned();
-        }
-        self.images.want(
-            ImageKind::Poster,
-            item_id,
-            item.poster.as_slice(),
-            Priority::Featured,
-        );
-        self.images.get(ImageKind::Poster, item_id).cloned()
+        let item = self.items_by_id.get(item_id)?.clone();
+        want_wide_picture(&mut self.images, &item)
     }
 
     fn draw_frame(&mut self, ctx: &egui::Context) {
@@ -6527,7 +6493,7 @@ fn draw_landscape_row(
                     ui,
                     item,
                     images,
-                    true,
+                    ImageKind::Landscape,
                     Priority::Visible,
                     near,
                     LANDSCAPE_W,
@@ -6739,7 +6705,7 @@ fn draw_catalog_row(
                                 ui,
                                 item,
                                 images,
-                                false,
+                                ImageKind::Poster,
                                 Priority::Visible,
                                 near,
                                 POSTER_W,
@@ -6775,7 +6741,7 @@ fn draw_catalog_row(
                         ui,
                         item,
                         images,
-                        false,
+                        ImageKind::Poster,
                         Priority::Visible,
                         near,
                         POSTER_W,
@@ -6831,7 +6797,7 @@ fn draw_poster_grid(
                     ui,
                     item,
                     images,
-                    false,
+                    ImageKind::Poster,
                     Priority::Visible,
                     near,
                     card_w,
@@ -6846,11 +6812,56 @@ fn draw_poster_grid(
     clicked
 }
 
+/// The wide picture for the start screen and the detail sheet: backdrop first, then the landscape
+/// picture, then the poster only when neither can come.
+fn want_wide_picture(images: &mut ImageShelf, item: &CatalogItem) -> Option<TextureHandle> {
+    let id = item.id.as_str();
+    let cannot_come = |images: &ImageShelf, kind: ImageKind, urls: &[String]| {
+        images.get(kind, id).is_none()
+            && (urls.is_empty() || images.has_failed(kind, id))
+    };
+    images.want(
+        ImageKind::Backdrop,
+        id,
+        item.backdrop.as_slice(),
+        Priority::Featured,
+    );
+    if let Some(tex) = images.get(ImageKind::Backdrop, id) {
+        return Some(tex.clone());
+    }
+    let backdrop_cannot_come =
+        cannot_come(images, ImageKind::Backdrop, item.backdrop.as_slice());
+    let landscape_loaded = images.get(ImageKind::Landscape, id).is_some();
+    if landscape_loaded || backdrop_cannot_come {
+        images.want(
+            ImageKind::Landscape,
+            id,
+            item.landscape.as_slice(),
+            Priority::Featured,
+        );
+    }
+    if let Some(tex) = images.get(ImageKind::Landscape, id) {
+        return Some(tex.clone());
+    }
+    let landscape_cannot_come =
+        cannot_come(images, ImageKind::Landscape, item.landscape.as_slice());
+    if backdrop_cannot_come && landscape_cannot_come {
+        images.want(
+            ImageKind::Poster,
+            id,
+            item.poster.as_slice(),
+            Priority::Featured,
+        );
+        return images.get(ImageKind::Poster, id).cloned();
+    }
+    None
+}
+
 fn draw_poster_card(
     ui: &mut egui::Ui,
     item: &CatalogItem,
     images: &mut ImageShelf,
-    prefer_backdrop: bool,
+    kind: ImageKind,
     view_priority: Priority,
     near: Rect,
     card_w: f32,
@@ -6868,12 +6879,11 @@ fn draw_poster_card(
     } else {
         Priority::Near
     };
-    let use_backdrop = prefer_backdrop && images.get(ImageKind::Backdrop, &item.id).is_some();
-    if use_backdrop {
+    if kind == ImageKind::Landscape {
         images.want(
-            ImageKind::Backdrop,
+            ImageKind::Landscape,
             &item.id,
-            item.backdrop.as_slice(),
+            item.landscape.as_slice(),
             priority,
         );
     } else {
@@ -6884,8 +6894,8 @@ fn draw_poster_card(
             priority,
         );
     }
-    let tex = if use_backdrop {
-        images.get(ImageKind::Backdrop, &item.id)
+    let tex = if kind == ImageKind::Landscape {
+        images.get(ImageKind::Landscape, &item.id)
     } else {
         images.get(ImageKind::Poster, &item.id)
     };
@@ -7618,6 +7628,9 @@ pub(crate) fn detect_languages(text: &str) -> Vec<String> {
 fn fetch_first_image(client: &AioStreamsClient, job: &ImageJob) -> Option<ImageRgba> {
     for url in &job.urls {
         if let Ok(image) = client.fetch_image(url.as_str()) {
+            if job.key.kind == ImageKind::Landscape && image.height > image.width {
+                continue;
+            }
             let image = if job.key.kind == ImageKind::Logo {
                 match crate::title_logo::prepare_logo(image) {
                     Some(prepared) => prepared,
@@ -16965,12 +16978,14 @@ mod tests {
             let mut resume: Vec<CatalogItem> = (0..60)
                 .map(|i| {
                     let id = format!("res{i:02}");
-                    poster_test_item(
+                    let mut item = poster_test_item(
                         &id,
                         "movie",
                         &format!("Ripresa {i:02}"),
                         &format!("/p/{id}.png"),
-                    )
+                    );
+                    item.landscape = vec![format!("/l/{id}.png")];
+                    item
                 })
                 .collect();
             resume[0].backdrop = Some("/bd/res00.png".into());
@@ -16995,18 +17010,29 @@ mod tests {
                 size,
                 vec![egui::Event::PointerMoved(Pos2::new(500.0, 350.0))],
             );
+            let wanted_landscape: Vec<String> = app
+                .images
+                .wanted()
+                .iter()
+                .filter(|job| job.key.kind == ImageKind::Landscape)
+                .map(|job| job.key.id.clone())
+                .collect();
+            assert!(
+                wanted_landscape.iter().any(|id| id == "res01"),
+                "no visible resume card wanted: {wanted_landscape:?}"
+            );
+            assert!(
+                wanted_landscape.iter().any(|id| id == "res00"),
+                "card with loaded backdrop did not want its landscape: {wanted_landscape:?}"
+            );
+            assert!(
+                !wanted_landscape.iter().any(|id| id == "res59"),
+                "far resume card wanted: {wanted_landscape:?}"
+            );
             let wanted = wanted_ids(&app);
             assert!(
-                wanted.iter().any(|id| id == "res01"),
-                "no visible resume card wanted: {wanted:?}"
-            );
-            assert!(
-                !wanted.iter().any(|id| id == "res00"),
-                "backdrop card asked its poster: {wanted:?}"
-            );
-            assert!(
-                !wanted.iter().any(|id| id == "res59"),
-                "far resume card wanted: {wanted:?}"
+                !wanted.iter().any(|id| id.starts_with("res")),
+                "resume card asked its poster: {wanted:?}"
             );
         }
     }
@@ -19813,4 +19839,5 @@ mod tests {
     mod image_timing;
     mod image_queue;
     mod title_logo;
+    mod wide_pictures;
 }

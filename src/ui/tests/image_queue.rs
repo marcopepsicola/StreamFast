@@ -452,7 +452,11 @@ fn test_all_five_kinds_load_through_shelf_with_cap() {
         for i in 0..4 {
             let id = format!("{kind:?}_{i}").to_lowercase();
             let key = ImageKey::new(kind, id);
-            let good = primary_url(&base, n);
+            let good = if kind == ImageKind::Landscape {
+                format!("{base}/Items/{MOVIE_LOGO_WIDE}/Images/Thumb?maxWidth=560&n={n}")
+            } else {
+                primary_url(&base, n)
+            };
             let urls = if kind == ImageKind::Poster && i == 3 {
                 fallback_n = n;
                 vec![not_found_primary_url(&base, n), good]
@@ -568,7 +572,6 @@ fn test_wanted_order_banner_and_sheet_before_page_visible_before_near() {
         (ImageKind::Backdrop, "p0"),
         (ImageKind::Poster, "p0"),
         (ImageKind::Backdrop, series_id),
-        (ImageKind::Poster, series_id),
         (ImageKind::Episode, "sheet_ep00"),
         (ImageKind::Episode, "sheet_ep01"),
         (ImageKind::Episode, "sheet_ep02"),
@@ -577,6 +580,10 @@ fn test_wanted_order_banner_and_sheet_before_page_visible_before_near() {
             .unwrap_or_else(|| panic!("banner/sheet picture {:?} not wanted", key));
         banner_and_sheet.push(idx);
     }
+    assert!(
+        index_of(ImageKind::Poster, series_id).is_none(),
+        "sheet asked its poster while its backdrop was loading"
+    );
     let mut page_cards: Vec<(usize, String)> = Vec::new();
     for job in wanted {
         if job.key.kind == ImageKind::Poster
@@ -830,33 +837,35 @@ fn test_memory_painted_pictures_held_and_top_evicted_then_returns() {
 }
 
 #[test]
-fn test_resume_card_loaded_backdrop_wanted_stays_and_no_download_starts() {
+fn test_resume_card_loaded_landscape_wanted_stays_and_no_download_starts() {
     let ctx = egui::Context::default();
     let base = "http://127.0.0.1:9/jellyfin";
     let mut app = make_home_app(vec![], vec![]);
     app.nav = NavFilter::Home;
-    let id = "res_bd";
+    let id = "res_land";
+    let land_url = format!("{base}/Items/{MOVIE_LOGO_WIDE}/Images/Thumb?maxWidth=560");
     let mut item = poster_test_item(id, "movie", "Film Ripresa", &primary_url(base, 1));
     item.backdrop = Some(backdrop_url(base, 2));
+    item.landscape = vec![land_url.clone()];
     app.items_by_id.insert(id.to_string(), item.clone());
     app.resume_items = vec![item];
     app.client = Some(Arc::new(AioStreamsClient::new(closed_port_config())));
     app.images = ImageShelf::with_limits(1, 6);
-    let bd_tex = ctx.load_texture(
-        "bd_res_bd",
+    let land_tex = ctx.load_texture(
+        "land_res_land",
         ColorImage::new([1, 1], Color32::WHITE),
         TextureOptions::LINEAR,
     );
     app.images.want(
-        ImageKind::Backdrop,
+        ImageKind::Landscape,
         id,
-        &[backdrop_url(base, 2)],
+        &[land_url],
         Priority::Visible,
     );
     let _ = app.images.end_frame(false);
     app.images
-        .arrived(ImageKey::new(ImageKind::Backdrop, id), bd_tex);
-    assert!(app.images.get(ImageKind::Backdrop, id).is_some());
+        .arrived(ImageKey::new(ImageKind::Landscape, id), land_tex);
+    assert!(app.images.get(ImageKind::Landscape, id).is_some());
 
     let size = Vec2::new(1000.0, 760.0);
     let _ = run_frame(
@@ -868,28 +877,42 @@ fn test_resume_card_loaded_backdrop_wanted_stays_and_no_download_starts() {
     assert_eq!(
         app.images.in_flight(),
         0,
-        "a download started for a loaded backdrop"
+        "a download started for a loaded landscape picture"
     );
     {
         let wanted = app.images.wanted();
         let keys: Vec<ImageKey> = wanted.iter().map(|job| job.key.clone()).collect();
         assert!(
-            keys.contains(&ImageKey::new(ImageKind::Backdrop, id)),
-            "loaded backdrop not wanted while card in view: {keys:?}"
+            keys.contains(&ImageKey::new(ImageKind::Landscape, id)),
+            "loaded landscape not wanted while card in view: {keys:?}"
         );
         assert!(
             !keys.contains(&ImageKey::new(ImageKind::Poster, id)),
-            "card with loaded backdrop asked its poster: {keys:?}"
+            "card with loaded landscape asked its poster: {keys:?}"
+        );
+        assert!(
+            !keys.contains(&ImageKey::new(ImageKind::Backdrop, id)),
+            "card with loaded landscape asked its backdrop: {keys:?}"
         );
     }
     assert!(
-        app.images.get(ImageKind::Backdrop, id).is_some(),
-        "loaded backdrop was evicted under a 1-byte limit"
+        app.images.get(ImageKind::Landscape, id).is_some(),
+        "loaded landscape was evicted under a 1-byte limit"
     );
     for _ in 0..3 {
         let _ = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
         assert_eq!(app.images.in_flight(), 0);
-        assert!(app.images.get(ImageKind::Backdrop, id).is_some());
+        assert!(app.images.get(ImageKind::Landscape, id).is_some());
+        let wanted = app.images.wanted();
+        let keys: Vec<ImageKey> = wanted.iter().map(|job| job.key.clone()).collect();
+        assert!(
+            !keys.contains(&ImageKey::new(ImageKind::Poster, id)),
+            "poster asked on a later frame: {keys:?}"
+        );
+        assert!(
+            !keys.contains(&ImageKey::new(ImageKind::Backdrop, id)),
+            "backdrop asked on a later frame: {keys:?}"
+        );
     }
 }
 
