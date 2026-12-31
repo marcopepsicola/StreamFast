@@ -17,3 +17,4 @@ T14 | done | Flussi pronti dalla scheda: versioni cercate e primo flusso prepara
 T10 | review | Confronto prima e dopo: guardare ogni schermata e mostrarle allo sviluppatore | - | tasks/T10.md | logs/T10.md | -
 T11 | done | Correzioni e prova completa: applicare le sue osservazioni, misurare e preparare l'exe | - | tasks/T11.md | logs/T11.md | -
 T12 | done | Phase cleanup: move what the repo still needs out of .run/2.5/ | - | tasks/T12.md | logs/T12.md | -
+T18 | done | Misure adattate allo schermo | - | tasks/T18.md | logs/T18.md | -
