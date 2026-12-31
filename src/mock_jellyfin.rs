@@ -899,6 +899,8 @@ struct ServerState {
     refuse_unauthorized: AtomicBool,
     /// While true catalog queries list `-copy-1` items (new ids and names).
     catalog_changed: AtomicBool,
+    /// While true catalog queries list the titles in reverse order.
+    catalog_reversed: AtomicBool,
     /// Resume list per user id (a key with an empty list answers nothing).
     profile_resume: Mutex<HashMap<String, Vec<String>>>,
 }
@@ -1021,6 +1023,7 @@ impl MockJellyfinServer {
             close_connections: AtomicBool::new(false),
             refuse_unauthorized: AtomicBool::new(false),
             catalog_changed: AtomicBool::new(false),
+            catalog_reversed: AtomicBool::new(false),
             profile_resume: Mutex::new(HashMap::new()),
         });
         let instance_stop = Arc::clone(&stop);
@@ -1186,6 +1189,11 @@ impl MockJellyfinServer {
     /// While on, catalog queries return `-copy-1` items with new ids and names.
     pub fn set_catalog_changed(&self, on: bool) {
         self.state.catalog_changed.store(on, Ordering::Release);
+    }
+
+    /// While on, catalog queries list the titles in reverse order.
+    pub fn set_catalog_reversed(&self, on: bool) {
+        self.state.catalog_reversed.store(on, Ordering::Release);
     }
 
     /// Resume list of one user id; an empty `ids` answers no items.
@@ -2345,6 +2353,9 @@ fn handle_items_query(state: &ServerState, target: &str) -> Action {
                         .unwrap_or(0)
                 };
                 let changed = state.catalog_changed.load(Ordering::Acquire);
+                if state.catalog_reversed.load(Ordering::Acquire) {
+                    all.reverse();
+                }
                 all.into_iter()
                     .map(|id| {
                         if changed && made_item_origin(&id).is_none() {

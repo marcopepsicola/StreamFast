@@ -489,6 +489,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[test]
     fn test_saved_image_url_drops_both_spellings_of_the_key() {
         for name in ["api_key", "ApiKey", "apikey"] {
             let ours = format!("http://h/jellyfin/Items/m1/Images/Primary?tag=t&{name}=TOKEN123");

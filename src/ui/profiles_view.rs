@@ -1,7 +1,7 @@
 //! Profile choice page and top-bar profile drop-down in the Home style.
 
 use eframe::egui::scroll_area::ScrollBarVisibility;
-use eframe::egui::{self, FontId, Margin, Pos2, Rounding, Stroke, Vec2, Window};
+use eframe::egui::{self, FontId, Margin, Pos2, Rect, Rounding, Stroke, Vec2, Window};
 
 use crate::cache;
 use crate::config;
@@ -14,6 +14,9 @@ use super::{AppMode, StreamFastApp, View};
 impl StreamFastApp {
     pub(super) fn render_profiles(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mut chosen: Option<Profile> = None;
+        let page_layer = ui.layer_id();
+        let mut tile_rects: Vec<Rect> = Vec::new();
+        let mut scroll_clip: Option<Rect> = None;
         let page = ui.available_rect_before_wrap();
         let page_left = page.left();
         let page_w = page.width();
@@ -49,6 +52,7 @@ impl StreamFastApp {
             .auto_shrink([false, false])
             .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
             .show(ui, |ui| {
+                scroll_clip = Some(ui.clip_rect());
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 ui.add_space(top_pad);
                 let title = "Chi sta guardando?";
@@ -86,7 +90,9 @@ impl StreamFastApp {
                         ui.add_space(lead);
                         for (i, p) in row.iter().enumerate() {
                             let tex = self.profile_textures.get(&p.id);
-                            if profile_tile(ui, &p.name, tex, side).clicked() {
+                            let resp = profile_tile(ui, &p.name, tex, side);
+                            tile_rects.push(resp.rect);
+                            if resp.clicked() {
                                 chosen = Some(p.clone());
                             }
                             if i + 1 < row.len() {
@@ -103,6 +109,22 @@ impl StreamFastApp {
                     });
                 }
             });
+
+        let hover_pos = ctx.pointer_hover_pos();
+        let tile_hover = match (hover_pos, scroll_clip) {
+            (Some(pos), Some(clip)) => {
+                let layer_ok = ctx.layer_id_at(pos) == Some(page_layer);
+                clip.contains(pos)
+                    && layer_ok
+                    && tile_rects.iter().any(|rect| rect.contains(pos))
+            }
+            _ => false,
+        };
+        self.profile_hover_pos = hover_pos;
+        self.profile_tile_hover = tile_hover;
+        self.profile_tiles = tile_rects;
+        self.profile_clip = scroll_clip;
+        self.profile_layer = Some(page_layer);
 
         if let Some(p) = chosen {
             self.reload_for_profile(p, ctx);

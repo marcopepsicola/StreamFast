@@ -84,6 +84,27 @@ fn note_earliest_retry(slot: &mut Option<Instant>, at: Option<Instant>, now: Ins
     }
 }
 
+fn same_item_ids(old: &[CatalogItem], new: &[CatalogItem]) -> bool {
+    old.len() == new.len() && old.iter().zip(new.iter()).all(|(a, b)| a.id == b.id)
+}
+
+fn same_catalog_ids(old: &Manifest, new: &Manifest) -> bool {
+    old.catalogs.len() == new.catalogs.len()
+        && old
+            .catalogs
+            .iter()
+            .zip(new.catalogs.iter())
+            .all(|(a, b)| a.id == b.id)
+}
+
+fn same_profile_list(old: &[Profile], new: &[Profile]) -> bool {
+    old.len() == new.len()
+        && old
+            .iter()
+            .zip(new.iter())
+            .all(|(a, b)| a.id == b.id && a.name == b.name)
+}
+
 const PUBLIC_INSTANCES: &[(&str, &str)] = &[
     ("Personalizzato...", ""),
     (
@@ -136,6 +157,23 @@ enum View {
     Profiles,
     Browse,
     Player,
+}
+
+/// One block of the Home whose position under the mouse must stay put while answers arrive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HomeBlock {
+    Banner,
+    Resume,
+    Row(String),
+}
+
+/// A Home block drawn in the last frame: top relative to the scroll content and height with
+/// the gap below included.
+#[derive(Debug, Clone)]
+struct HomeBlockBox {
+    block: HomeBlock,
+    top: f32,
+    height: f32,
 }
 
 enum DemoServer {
@@ -355,8 +393,34 @@ pub struct StreamFastApp {
     catalogs_discard: bool, // the file must be deleted when the save in progress ends
     // The shown manifest and rows come from disk and were not confirmed by the server yet.
     home_from_disk: bool,
+    // The shown manifest came from disk and was not replaced by a server answer yet.
+    manifest_from_disk: bool,
     // Catalogs whose row came from disk and was not refreshed yet.
     saved_rows: HashSet<String>,
+    // "Continua a guardare" shown comes from disk and was not replaced by a server answer yet.
+    resume_from_disk: bool,
+    // The block under the mouse in the last Home frame, its relative top, the Home clip,
+    // the content top on screen, the page layer, the window size and the scroll offset.
+    home_hover: Option<HomeBlock>,
+    home_hover_top: Option<f32>,
+    home_hover_pos: Option<Pos2>,
+    home_blocks: Vec<HomeBlockBox>,
+    home_clip: Option<Rect>,
+    home_content_top: f32,
+    home_layer: Option<egui::LayerId>,
+    home_frame_size: Option<Vec2>,
+    home_scroll: f32,
+    // The mouse is on a profile tile of the profile page in the last frame.
+    profile_tile_hover: bool,
+    profile_hover_pos: Option<Pos2>,
+    profile_tiles: Vec<Rect>,
+    profile_clip: Option<Rect>,
+    profile_layer: Option<egui::LayerId>,
+    // Server answers that replace something shown from disk and wait for the mouse.
+    held_rows: HashMap<String, Vec<CatalogItem>>,
+    held_resume: Option<Vec<CatalogItem>>,
+    held_manifest: Option<Manifest>,
+    held_profiles: Option<Vec<Profile>>,
     resume_dirty: bool, // "Continua a guardare" changed since the last save started
     catalog_errors: HashMap<String, String>, // why a catalog is missing, by catalog id
     row_scroll_offsets: HashMap<String, f32>,
@@ -659,7 +723,27 @@ impl StreamFastApp {
             catalogs_saver: None,
             catalogs_discard: false,
             home_from_disk: false,
+            manifest_from_disk: false,
             saved_rows: HashSet::new(),
+            resume_from_disk: false,
+            home_hover: None,
+            home_hover_top: None,
+            home_hover_pos: None,
+            home_blocks: Vec::new(),
+            home_clip: None,
+            home_content_top: 0.0,
+            home_layer: None,
+            home_frame_size: None,
+            home_scroll: 0.0,
+            profile_tile_hover: false,
+            profile_hover_pos: None,
+            profile_tiles: Vec::new(),
+            profile_clip: None,
+            profile_layer: None,
+            held_rows: HashMap::new(),
+            held_resume: None,
+            held_manifest: None,
+            held_profiles: None,
             resume_dirty: false,
             catalog_errors: HashMap::new(),
             row_scroll_offsets: HashMap::new(),
@@ -864,6 +948,26 @@ impl StreamFastApp {
         self.page_titles.clear();
         self.items_by_id.clear();
         self.home_from_disk = false;
+        self.manifest_from_disk = false;
+        self.resume_from_disk = false;
+        self.held_rows.clear();
+        self.held_resume = None;
+        self.held_manifest = None;
+        self.held_profiles = None;
+        self.home_hover = None;
+        self.home_hover_top = None;
+        self.home_hover_pos = None;
+        self.home_blocks.clear();
+        self.home_clip = None;
+        self.home_content_top = 0.0;
+        self.home_layer = None;
+        self.home_frame_size = None;
+        self.home_scroll = 0.0;
+        self.profile_tile_hover = false;
+        self.profile_hover_pos = None;
+        self.profile_tiles.clear();
+        self.profile_clip = None;
+        self.profile_layer = None;
         self.saved_rows.clear();
         self.catalog_pages.clear();
         self.page_errors_h.clear();
@@ -916,6 +1020,7 @@ impl StreamFastApp {
                     }
                     self.saved_rows = self.catalog_rows.keys().cloned().collect();
                     self.home_from_disk = true;
+                    self.manifest_from_disk = true;
                     self.manifest_loading = false;
                 }
                 self.load_saved_resume();
@@ -943,6 +1048,8 @@ impl StreamFastApp {
         let Some(client) = self.client.clone() else {
             return;
         };
+        // A new attempt replaces the error of the previous list load, not of this one.
+        self.resume_error = None;
         let gen = self.generation;
         let active_pid = self.active_profile_id.clone();
         let watch = self.watch_target();
@@ -1010,6 +1117,8 @@ impl StreamFastApp {
             self.items_by_id.insert(it.id.clone(), it.clone());
         }
         self.resume_items = items;
+        self.resume_from_disk = true;
+        self.held_resume = None;
     }
 
     fn is_loading(&self) -> bool {
@@ -1126,12 +1235,18 @@ impl StreamFastApp {
             return;
         }
         let manifest = if save_catalogs {
-            self.manifest.clone()
+            self.held_manifest
+                .clone()
+                .or_else(|| self.manifest.clone())
         } else {
             None
         };
         let rows = if save_catalogs {
-            self.catalog_rows.clone()
+            let mut rows = self.catalog_rows.clone();
+            for (id, items) in &self.held_rows {
+                rows.insert(id.clone(), items.clone());
+            }
+            rows
         } else {
             HashMap::new()
         };
@@ -1143,7 +1258,11 @@ impl StreamFastApp {
                 &self.uuid,
                 owner.as_deref().unwrap_or(""),
             );
-            Some((owner, self.resume_items.clone()))
+            let items = self
+                .held_resume
+                .clone()
+                .unwrap_or_else(|| self.resume_items.clone());
+            Some((owner, items))
         } else {
             None
         };
@@ -1178,6 +1297,12 @@ impl StreamFastApp {
         self.resume_error = None;
         self.saved_rows.clear();
         self.home_from_disk = false;
+        self.manifest_from_disk = false;
+        self.resume_from_disk = false;
+        self.held_rows.clear();
+        self.held_resume = None;
+        self.held_manifest = None;
+        self.held_profiles = None;
         self.resume_dirty = false;
         self.profiles_from_disk = false;
         self.pending_profile_choice = None;
@@ -1606,7 +1731,13 @@ impl StreamFastApp {
         });
     }
 
-    fn reload_for_profile(&mut self, profile: Profile, ctx: &egui::Context) {
+    fn reload_for_profile(&mut self, mut profile: Profile, ctx: &egui::Context) {
+        if let Some(held) = self.held_profiles.take() {
+            self.apply_profiles_list(held);
+            if let Some(fresh) = self.profiles.iter().find(|p| p.id == profile.id).cloned() {
+                profile = fresh;
+            }
+        }
         if self.profiles_from_disk && !profile.uuid.is_empty() && profile.uuid != self.uuid {
             self.pending_profile_choice = Some(profile.id);
             return;
@@ -1625,6 +1756,8 @@ impl StreamFastApp {
         self.show_profile_menu = false;
         self.save_preferences();
         self.resume_dirty = false;
+        self.held_resume = None;
+        self.resume_from_disk = false;
         if self.manifest.is_some() {
             if account_changed {
                 self.connect(ctx);
@@ -2166,7 +2299,6 @@ impl StreamFastApp {
                         }
                         self.profiles_account =
                             Some(saved_home::account_key(&self.base_url, &self.uuid));
-                        self.profiles_from_disk = false;
                         for p in &profiles {
                             if let Some(ref img) = p.avatar_rgba {
                                 let tex =
@@ -2174,26 +2306,18 @@ impl StreamFastApp {
                                 self.profile_textures.insert(p.id.clone(), tex);
                             }
                         }
-                        let had_no_profile = self.active_profile_id.is_none();
-                        if self.active_profile_id.is_none() {
-                            self.active_profile_id = profiles.first().map(|p| p.id.clone());
-                        }
-                        if had_no_profile && self.active_profile_id.is_some() {
-                            self.open_title_index();
-                        }
-                        self.profiles = profiles;
-                        if let Some(id) = self.pending_profile_choice.take() {
-                            if let Some(p) =
-                                self.profiles.iter().find(|p| p.id == id).cloned()
-                            {
-                                self.reload_for_profile(p, ctx);
-                            }
-                        }
-                        if self.mode != AppMode::SmokeTest
-                            && !self.profile_picked
-                            && !self.profiles.is_empty()
-                        {
-                            self.view = View::Profiles;
+                        let from_disk = self.profiles_from_disk;
+                        let same = !from_disk || same_profile_list(&self.profiles, &profiles);
+                        let wait = from_disk
+                            && !same
+                            && self.pending_profile_choice.is_none()
+                            && (self.show_profile_menu
+                                || self.profile_tile_under_pointer(ctx));
+                        if wait {
+                            self.held_profiles = Some(profiles);
+                        } else {
+                            self.apply_profiles_list(profiles);
+                            self.resolve_pending_profile_choice(ctx);
                         }
                     }
                     Err(e) => {
@@ -2228,56 +2352,52 @@ impl StreamFastApp {
                         self.status_text = format!("{} cataloghi", manifest.catalogs.len());
                         self.save_preferences();
                         self.manifest_loading = false;
-                        if had_manifest {
-                            // A retry with a Home already in memory never moves the view and
-                            // leaves the resume error to the new resume answer.
-                            self.resume_error = None;
-                        }
-                        let was_home_from_disk = self.home_from_disk;
-                        if was_home_from_disk {
+                        let was_from_disk = self.manifest_from_disk;
+                        let same_list = !was_from_disk
+                            || self
+                                .manifest
+                                .as_ref()
+                                .is_some_and(|old| same_catalog_ids(old, &manifest));
+                        let hover = self.home_hover_now(ctx);
+                        let wait = was_from_disk
+                            && !same_list
+                            && self.manifest_change_waits(&manifest, hover.as_ref());
+                        if was_from_disk {
                             self.home_from_disk = false;
                             self.images.retry_failed();
-                            let valid: HashSet<String> = manifest
+                        }
+                        if wait {
+                            self.held_manifest = Some(manifest);
+                            self.catalogs_dirty = true;
+                            if let Some(shown) = self.manifest.as_ref() {
+                                let first_ids: Vec<String> = shown
+                                    .catalogs
+                                    .iter()
+                                    .take(FIRST_CATALOGS)
+                                    .map(|c| c.id.clone())
+                                    .collect();
+                                for id in first_ids {
+                                    self.catalog_queue.request(id);
+                                }
+                            }
+                        } else {
+                            let first_ids: Vec<String> = manifest
                                 .catalogs
                                 .iter()
+                                .take(FIRST_CATALOGS)
                                 .map(|c| c.id.clone())
                                 .collect();
-                            let gone: Vec<String> = self
-                                .saved_rows
-                                .iter()
-                                .filter(|id| !valid.contains(*id))
-                                .cloned()
-                                .collect();
-                            for id in &gone {
-                                self.saved_rows.remove(id);
-                                self.catalog_rows.remove(id);
+                            self.held_manifest = None;
+                            self.apply_manifest(manifest, was_from_disk, was_from_disk);
+                            for id in first_ids {
+                                self.catalog_queue.request(id);
                             }
-                            if !gone.is_empty() {
-                                let mut page_titles = PageTitles::default();
-                                for cat in &manifest.catalogs {
-                                    if let Some(items) = self.catalog_rows.get(&cat.id) {
-                                        page_titles.add(items);
-                                    }
+                            if !had_manifest && self.view != View::Player {
+                                if self.mode == AppMode::SmokeTest || self.profile_picked {
+                                    self.view = View::Browse;
+                                } else if !self.profiles.is_empty() {
+                                    self.view = View::Profiles;
                                 }
-                                self.page_titles = page_titles;
-                            }
-                            self.catalogs_dirty = true;
-                        }
-                        let first_ids: Vec<String> = manifest
-                            .catalogs
-                            .iter()
-                            .take(FIRST_CATALOGS)
-                            .map(|c| c.id.clone())
-                            .collect();
-                        self.manifest = Some(manifest);
-                        for id in first_ids {
-                            self.catalog_queue.request(id);
-                        }
-                        if !had_manifest && self.view != View::Player {
-                            if self.mode == AppMode::SmokeTest || self.profile_picked {
-                                self.view = View::Browse;
-                            } else if !self.profiles.is_empty() {
-                                self.view = View::Profiles;
                             }
                         }
                         self.start_catalogs(ctx);
@@ -2339,9 +2459,24 @@ impl StreamFastApp {
                                 }
                                 store.set_server_points(profile, server_points);
                             }
-                            self.resume_items = items;
                             self.resume_error = None;
                             self.resume_dirty = true;
+                            if self.resume_from_disk {
+                                let same = same_item_ids(&self.resume_items, &items);
+                                let hover = self.home_hover_now(ctx);
+                                let wait = !same
+                                    && self.resume_change_waits(&items, hover.as_ref());
+                                if wait {
+                                    self.held_resume = Some(items);
+                                } else {
+                                    self.held_resume = None;
+                                    self.resume_items = items;
+                                    self.resume_from_disk = false;
+                                }
+                            } else {
+                                self.held_resume = None;
+                                self.resume_items = items;
+                            }
                         }
                         Err(e) => {
                             self.resume_error = Some(format!(
@@ -2382,7 +2517,25 @@ impl StreamFastApp {
                             for it in &items {
                                 self.items_by_id.insert(it.id.clone(), it.clone());
                             }
-                            self.catalog_rows.insert(catalog_id, items);
+                            if was_saved {
+                                let same = same_item_ids(&old_row, &items);
+                                let hover = self.home_hover_now(ctx);
+                                let wait = !same
+                                    && self.row_change_waits(
+                                        &catalog_id,
+                                        &items,
+                                        hover.as_ref(),
+                                    );
+                                if wait {
+                                    self.held_rows.insert(catalog_id, items);
+                                } else {
+                                    self.held_rows.remove(&catalog_id);
+                                    self.catalog_rows.insert(catalog_id, items);
+                                }
+                            } else {
+                                self.held_rows.remove(&catalog_id);
+                                self.catalog_rows.insert(catalog_id, items);
+                            }
                             self.catalogs_dirty = true;
                         }
                         Err(e) => {
@@ -3292,6 +3445,13 @@ impl StreamFastApp {
     }
 
     fn render_browse(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let page_layer = ui.layer_id();
+        let prev_home_hover = self.home_hover.clone();
+        let prev_home_top = self.home_hover_top;
+        let prev_home_size = self.home_frame_size;
+        let mut home_blocks_drawn: Vec<HomeBlockBox> = Vec::new();
+        let mut home_content_top_now = 0.0_f32;
+        let mut home_clip_now: Option<Rect> = None;
         let catalogs = self.filtered_catalogs();
         let search_active = !self.search_submitted.is_empty();
 
@@ -3343,6 +3503,8 @@ impl StreamFastApp {
         let out = scroll_area
             .show(ui, |ui| {
                 let content_top = ui.cursor().top();
+                home_content_top_now = content_top;
+                home_clip_now = Some(ui.clip_rect());
                 if hero_item.is_none() {
                     ui.add_space(12.0);
                 }
@@ -3408,9 +3570,15 @@ impl StreamFastApp {
                         ui.spacing_mut().item_spacing = Vec2::ZERO;
                         let pad = theme::page_padding(ui.available_width());
                         if let Some(ref hero) = hero_item {
+                            let top_rel = ui.cursor().top() - content_top;
                             banner_click =
                                 draw_banner(ui, hero, &mut self.images, &mut self.title_logos);
                             ui.add_space(theme::SECTION_GAP - 8.0);
+                            home_blocks_drawn.push(HomeBlockBox {
+                                block: HomeBlock::Banner,
+                                top: top_rel,
+                                height: ui.cursor().top() - content_top - top_rel,
+                            });
                         }
                         let resume_top = ui.cursor().top();
                         home_resume_top_rel = resume_top - content_top;
@@ -3429,6 +3597,14 @@ impl StreamFastApp {
                                 &mut self.row_scroll_offsets,
                             );
                             ui.add_space(theme::SECTION_GAP);
+                        }
+                        let resume_height = ui.cursor().top() - resume_top;
+                        if resume_height > 0.0 {
+                            home_blocks_drawn.push(HomeBlockBox {
+                                block: HomeBlock::Resume,
+                                top: home_resume_top_rel,
+                                height: resume_height,
+                            });
                         }
                         let error_texts = self.catalog_error_texts(&catalogs, self.is_loading());
                         let common_error = self
@@ -3525,6 +3701,11 @@ impl StreamFastApp {
                                         }
                                         ui.add_space(theme::SECTION_GAP);
                                     }
+                                    home_blocks_drawn.push(HomeBlockBox {
+                                        block: HomeBlock::Row(cat.id.clone()),
+                                        top: top - content_top,
+                                        height: ui.cursor().top() - top,
+                                    });
                                     if is_saved {
                                         let row_rect = Rect::from_min_size(
                                             Pos2::new(0.0, top),
@@ -3566,6 +3747,11 @@ impl StreamFastApp {
                                     }
                                     page_message(ui, PageMessage::Error, text, pad);
                                     ui.add_space(theme::SECTION_GAP);
+                                    home_blocks_drawn.push(HomeBlockBox {
+                                        block: HomeBlock::Row(cat.id.clone()),
+                                        top: top - content_top,
+                                        height: ui.cursor().top() - top,
+                                    });
                                 } else {
                                     let top = ui.cursor().top();
                                     if !self.catalog_errors.contains_key(&cat.id) {
@@ -3598,6 +3784,11 @@ impl StreamFastApp {
                                         &mut open_catalog,
                                     );
                                     ui.add_space(theme::SECTION_GAP);
+                                    home_blocks_drawn.push(HomeBlockBox {
+                                        block: HomeBlock::Row(cat.id.clone()),
+                                        top: top - content_top,
+                                        height: ui.cursor().top() - top,
+                                    });
                                 }
                             }
                             ui.add_space(16.0);
@@ -3812,27 +4003,87 @@ impl StreamFastApp {
                 ctx.request_discard("errors above the grid changed height");
             }
             self.page_errors_h.insert(self.nav, page_errors_h_now);
+            self.clear_home_hover();
         } else if home_blocks_rendered {
             let old_offset = out.state.offset.y;
-            let resume_delta = home_resume_h_now - old_home_resume_h;
-            let loading_delta = home_loading_h_now - old_home_loading_h;
+            let window_size = ctx.screen_rect().size();
+            let hovered_drawn = prev_home_hover.as_ref().and_then(|prev| {
+                if prev_home_size != Some(window_size) {
+                    return None;
+                }
+                prev_home_top.and_then(|prev_top| {
+                    home_blocks_drawn
+                        .iter()
+                        .find(|b| &b.block == prev)
+                        .map(|b| b.top - prev_top)
+                })
+            });
             let mut delta = 0.0;
-            if resume_delta.abs() > 0.5 && old_offset > home_resume_top_rel + old_home_resume_h {
-                delta += resume_delta;
+            if let Some(d) = hovered_drawn {
+                delta = d;
+            } else {
+                let resume_delta = home_resume_h_now - old_home_resume_h;
+                let loading_delta = home_loading_h_now - old_home_loading_h;
+                if resume_delta.abs() > 0.5
+                    && old_offset > home_resume_top_rel + old_home_resume_h
+                {
+                    delta += resume_delta;
+                }
+                if loading_delta.abs() > 0.5
+                    && old_offset > home_loading_top_rel + old_home_loading_h
+                {
+                    delta += loading_delta;
+                }
             }
-            if loading_delta.abs() > 0.5
-                && old_offset > home_loading_top_rel + old_home_loading_h
-            {
-                delta += loading_delta;
-            }
+            let mut final_offset = old_offset;
             if delta.abs() > 0.5 {
                 let mut state = out.state;
                 state.offset.y = (state.offset.y + delta).max(0.0);
+                final_offset = state.offset.y;
                 state.store(ctx, out.id);
                 ctx.request_discard("home block above the rows changed height");
             }
             self.page_errors_h.insert(NavFilter::Home, home_resume_h_now);
             self.home_loading_h = home_loading_h_now;
+            let hover_pos = ctx.pointer_hover_pos();
+            let current_hover =
+                if let (Some(pos), Some(clip), Some(content_top)) =
+                    (hover_pos, home_clip_now, Some(home_content_top_now))
+                {
+                    let layer_ok = ctx.layer_id_at(pos) == Some(page_layer);
+                    if clip.contains(pos) && layer_ok && !content_top.is_nan() {
+                        let rel_y = pos.y - content_top;
+                        home_blocks_drawn
+                            .iter()
+                            .find(|b| {
+                                b.height > 0.0
+                                    && rel_y >= b.top
+                                    && rel_y < b.top + b.height
+                            })
+                            .map(|b| b.block.clone())
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+            let hover_top = current_hover.as_ref().and_then(|hovered| {
+                home_blocks_drawn
+                    .iter()
+                    .find(|b| &b.block == hovered)
+                    .map(|b| b.top)
+            });
+            self.home_blocks = home_blocks_drawn;
+            self.home_clip = home_clip_now;
+            self.home_content_top = home_content_top_now;
+            self.home_layer = Some(page_layer);
+            self.home_frame_size = Some(window_size);
+            self.home_scroll = final_offset;
+            self.home_hover_pos = hover_pos;
+            self.home_hover = current_hover;
+            self.home_hover_top = hover_top;
+        } else {
+            self.clear_home_hover();
         }
 
         if !search_active
@@ -4698,6 +4949,9 @@ impl StreamFastApp {
                 {
                     self.resume_positions.remove(&item_id);
                     self.resume_items.retain(|it| it.id != item_id);
+                    if let Some(held) = self.held_resume.as_mut() {
+                        held.retain(|it| it.id != item_id);
+                    }
                     self.resume_dirty = true;
                     if let Some(it) = self.items_by_id.get_mut(&item_id) {
                         it.progress_percent = None;
@@ -4722,8 +4976,362 @@ impl StreamFastApp {
         want_wide_picture(&mut self.images, &item)
     }
 
+    fn hero_key(&self) -> Option<(String, String)> {
+        self.hero_item().map(|it| (it.id, it.name))
+    }
+
+    fn hero_key_with_row(&self, id: &str, items: &[CatalogItem]) -> Option<(String, String)> {
+        let manifest = self.manifest.as_ref()?;
+        manifest.catalogs.iter().find_map(|cat| {
+            let item = if cat.id == id {
+                items.first()
+            } else {
+                self.catalog_rows.get(&cat.id).and_then(|row| row.first())
+            };
+            item.map(|it| (it.id.clone(), it.name.clone()))
+        })
+    }
+
+    fn hero_key_in_manifest(&self, manifest: &Manifest) -> Option<(String, String)> {
+        manifest.catalogs.iter().find_map(|cat| {
+            self.catalog_rows
+                .get(&cat.id)
+                .and_then(|row| row.first())
+                .map(|it| (it.id.clone(), it.name.clone()))
+        })
+    }
+
+    fn block_index(&self, block: &HomeBlock) -> Option<usize> {
+        self.home_blocks.iter().position(|b| &b.block == block)
+    }
+
+    fn block_is_below(&self, hovered: &HomeBlock, block: &HomeBlock) -> bool {
+        match (self.block_index(hovered), self.block_index(block)) {
+            (Some(h), Some(b)) => h > b,
+            _ => false,
+        }
+    }
+
+    fn block_height(&self, block: &HomeBlock) -> Option<f32> {
+        self.home_blocks
+            .iter()
+            .find(|b| &b.block == block)
+            .map(|b| b.height)
+    }
+
+    fn row_change_waits(
+        &self,
+        id: &str,
+        items: &[CatalogItem],
+        hover: Option<&HomeBlock>,
+    ) -> bool {
+        if self
+            .catalog_modal
+            .as_ref()
+            .is_some_and(|(shown, _)| shown == id)
+        {
+            return true;
+        }
+        let Some(hover) = hover else {
+            return false;
+        };
+        if hover == &HomeBlock::Row(id.to_string()) {
+            return true;
+        }
+        if hover == &HomeBlock::Banner && self.hero_key_with_row(id, items) != self.hero_key() {
+            return true;
+        }
+        if items.is_empty() {
+            let row = HomeBlock::Row(id.to_string());
+            if self.block_is_below(hover, &row) {
+                let lost = self.block_height(&row).unwrap_or(0.0);
+                if self.home_scroll + 0.5 < lost {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn resume_change_waits(&self, items: &[CatalogItem], hover: Option<&HomeBlock>) -> bool {
+        if hover == Some(&HomeBlock::Resume) {
+            return true;
+        }
+        if items.is_empty() {
+            if let Some(hover) = hover {
+                if matches!(hover, HomeBlock::Row(_))
+                    && self.block_is_below(hover, &HomeBlock::Resume)
+                {
+                    let lost = self.block_height(&HomeBlock::Resume).unwrap_or(0.0);
+                    if self.home_scroll + 0.5 < lost {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn predicted_row_height(&self, id: &str) -> f32 {
+        if let Some(height) = self.block_height(&HomeBlock::Row(id.to_string())) {
+            return height;
+        }
+        match self.catalog_rows.get(id) {
+            Some(items) if items.is_empty() => 0.0,
+            Some(_) => CATALOG_ROW_H + theme::SECTION_GAP,
+            None => CATALOG_ROW_H + theme::SECTION_GAP,
+        }
+    }
+
+    fn predicted_top_in_manifest(&self, manifest: &Manifest, hover: &HomeBlock) -> Option<f32> {
+        let HomeBlock::Row(id) = hover else {
+            return self.home_hover_top;
+        };
+        let banner_h = if self.hero_key_in_manifest(manifest).is_some() {
+            self.block_height(&HomeBlock::Banner).unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let resume_h = self.block_height(&HomeBlock::Resume).unwrap_or(0.0);
+        let mut top = banner_h + resume_h;
+        for cat in &manifest.catalogs {
+            if &cat.id == id {
+                return Some(top);
+            }
+            top += self.predicted_row_height(&cat.id);
+        }
+        None
+    }
+
+    fn manifest_change_waits(&self, manifest: &Manifest, hover: Option<&HomeBlock>) -> bool {
+        let Some(hover) = hover else {
+            return false;
+        };
+        let new_ids: HashSet<&str> = manifest.catalogs.iter().map(|c| c.id.as_str()).collect();
+        if let HomeBlock::Row(id) = hover {
+            if !new_ids.contains(id.as_str()) {
+                return true;
+            }
+        }
+        if hover == &HomeBlock::Banner
+            && self.hero_key_in_manifest(manifest) != self.hero_key()
+        {
+            return true;
+        }
+        if matches!(hover, HomeBlock::Row(_)) {
+            if let (Some(old_top), Some(new_top)) =
+                (self.home_hover_top, self.predicted_top_in_manifest(manifest, hover))
+            {
+                if old_top - new_top > self.home_scroll + 0.5 {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn home_hover_now(&self, ctx: &egui::Context) -> Option<HomeBlock> {
+        let pos = ctx.pointer_hover_pos()?;
+        if self.home_hover_pos == Some(pos) {
+            return self.home_hover.clone();
+        }
+        let clip = self.home_clip?;
+        if !clip.contains(pos) {
+            return None;
+        }
+        if let (Some(page), Some(under)) = (self.home_layer, ctx.layer_id_at(pos)) {
+            if under != page {
+                return None;
+            }
+        }
+        let rel_y = pos.y - self.home_content_top;
+        self.home_blocks
+            .iter()
+            .find(|b| b.height > 0.0 && rel_y >= b.top && rel_y < b.top + b.height)
+            .map(|b| b.block.clone())
+    }
+
+    fn profile_tile_under_pointer(&self, ctx: &egui::Context) -> bool {
+        let Some(pos) = ctx.pointer_hover_pos() else {
+            return false;
+        };
+        if self.profile_hover_pos == Some(pos) {
+            return self.profile_tile_hover;
+        }
+        let Some(clip) = self.profile_clip else {
+            return false;
+        };
+        if !clip.contains(pos) {
+            return false;
+        }
+        if let (Some(page), Some(under)) = (self.profile_layer, ctx.layer_id_at(pos)) {
+            if under != page {
+                return false;
+            }
+        }
+        self.profile_tiles.iter().any(|r| r.contains(pos))
+    }
+
+    fn apply_manifest(&mut self, manifest: Manifest, drop_gone: bool, dirty: bool) {
+        if drop_gone {
+            let valid: HashSet<String> =
+                manifest.catalogs.iter().map(|c| c.id.clone()).collect();
+            let gone: Vec<String> = self
+                .catalog_rows
+                .keys()
+                .filter(|id| !valid.contains(*id))
+                .cloned()
+                .collect();
+            for id in &gone {
+                self.saved_rows.remove(id);
+                self.catalog_rows.remove(id);
+                self.held_rows.remove(id);
+            }
+            if dirty {
+                self.catalogs_dirty = true;
+            }
+            if !gone.is_empty() && self.nav == NavFilter::Home {
+                let mut page_titles = PageTitles::default();
+                for cat in &manifest.catalogs {
+                    if let Some(items) = self.catalog_rows.get(&cat.id) {
+                        page_titles.add(items);
+                    }
+                }
+                self.page_titles = page_titles;
+            }
+        }
+        self.manifest_from_disk = false;
+        self.manifest = Some(manifest);
+    }
+
+    fn apply_profiles_list(&mut self, profiles: Vec<Profile>) {
+        self.profiles_from_disk = false;
+        let had_no_profile = self.active_profile_id.is_none();
+        if self.active_profile_id.is_none() {
+            self.active_profile_id = profiles.first().map(|p| p.id.clone());
+        }
+        if had_no_profile && self.active_profile_id.is_some() {
+            self.open_title_index();
+        }
+        self.profiles = profiles;
+        if self.mode != AppMode::SmokeTest
+            && !self.profile_picked
+            && !self.profiles.is_empty()
+        {
+            self.view = View::Profiles;
+        }
+    }
+
+    fn resolve_pending_profile_choice(&mut self, ctx: &egui::Context) {
+        if let Some(id) = self.pending_profile_choice.take() {
+            if let Some(p) = self.profiles.iter().find(|p| p.id == id).cloned() {
+                self.reload_for_profile(p, ctx);
+            }
+        }
+    }
+
+    fn apply_held(&mut self, ctx: &egui::Context) {
+        let hover = self.home_hover_now(ctx);
+        if let Some(manifest) = self.held_manifest.take() {
+            if self.manifest_change_waits(&manifest, hover.as_ref()) {
+                self.held_manifest = Some(manifest);
+            } else {
+                self.apply_manifest(manifest, true, false);
+            }
+        }
+        let row_ids: Vec<String> = self.held_rows.keys().cloned().collect();
+        for id in row_ids {
+            let Some(items) = self.held_rows.get(&id).cloned() else {
+                continue;
+            };
+            if !self.catalog_rows.contains_key(&id) {
+                self.held_rows.remove(&id);
+                continue;
+            }
+            if self.row_change_waits(&id, &items, hover.as_ref()) {
+                continue;
+            }
+            self.held_rows.remove(&id);
+            self.catalog_rows.insert(id, items);
+        }
+        if let Some(items) = self.held_resume.take() {
+            if self.resume_change_waits(&items, hover.as_ref()) {
+                self.held_resume = Some(items);
+            } else {
+                self.resume_items = items;
+                self.resume_from_disk = false;
+            }
+        }
+        if let Some(profiles) = self.held_profiles.take() {
+            let wait = self.pending_profile_choice.is_none()
+                && (self.show_profile_menu || self.profile_tile_under_pointer(ctx));
+            if wait {
+                self.held_profiles = Some(profiles);
+            } else {
+                self.apply_profiles_list(profiles);
+                self.resolve_pending_profile_choice(ctx);
+            }
+        }
+    }
+
+    fn held_any(&self) -> bool {
+        !self.held_rows.is_empty()
+            || self.held_resume.is_some()
+            || self.held_manifest.is_some()
+            || self.held_profiles.is_some()
+    }
+
+    fn clear_home_hover(&mut self) {
+        self.home_hover = None;
+        self.home_hover_top = None;
+        self.home_hover_pos = None;
+        self.home_blocks.clear();
+        self.home_clip = None;
+        self.home_content_top = 0.0;
+        self.home_layer = None;
+        self.home_frame_size = None;
+    }
+
+    fn clear_profile_hover(&mut self) {
+        self.profile_tile_hover = false;
+        self.profile_hover_pos = None;
+        self.profile_tiles.clear();
+        self.profile_clip = None;
+        self.profile_layer = None;
+    }
+
+    fn held_ready_exists(&self, ctx: &egui::Context) -> bool {
+        let hover = self.home_hover_now(ctx);
+        if let Some(manifest) = self.held_manifest.as_ref() {
+            if !self.manifest_change_waits(manifest, hover.as_ref()) {
+                return true;
+            }
+        }
+        for (id, items) in &self.held_rows {
+            if self.catalog_rows.contains_key(id)
+                && !self.row_change_waits(id, items, hover.as_ref())
+            {
+                return true;
+            }
+        }
+        if let Some(items) = self.held_resume.as_ref() {
+            if !self.resume_change_waits(items, hover.as_ref()) {
+                return true;
+            }
+        }
+        if self.held_profiles.is_some() {
+            let wait = self.pending_profile_choice.is_none()
+                && (self.show_profile_menu || self.profile_tile_under_pointer(ctx));
+            if !wait {
+                return true;
+            }
+        }
+        false
+    }
+
     fn draw_frame(&mut self, ctx: &egui::Context) {
         self.process_messages(ctx);
+        self.apply_held(ctx);
         if let Some(at) = self.server_retry_at {
             let now = Instant::now();
             if now >= at {
@@ -4761,6 +5369,8 @@ impl StreamFastApp {
 
         let had_start_screen = self.start_screen.is_some();
         if had_start_screen {
+            self.clear_home_hover();
+            self.clear_profile_hover();
             let (item_id, title, opened) = {
                 let ss = self.start_screen.as_ref().unwrap();
                 (ss.item_id.clone(), ss.title.clone(), ss.opened)
@@ -4800,6 +5410,8 @@ impl StreamFastApp {
             }
         } else {
             if self.view == View::Player {
+                self.clear_home_hover();
+                self.clear_profile_hover();
                 self.render_player(ctx, &status);
             } else {
                 self.render_top_bar(ctx);
@@ -4807,9 +5419,19 @@ impl StreamFastApp {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::none().fill(theme::BG))
                     .show(ctx, |ui| match current_view {
-                        View::Login => self.render_login(ui, ctx),
-                        View::Profiles => self.render_profiles(ui, ctx),
-                        View::Browse => self.render_browse(ui, ctx),
+                        View::Login => {
+                            self.clear_home_hover();
+                            self.clear_profile_hover();
+                            self.render_login(ui, ctx)
+                        }
+                        View::Profiles => {
+                            self.clear_home_hover();
+                            self.render_profiles(ui, ctx)
+                        }
+                        View::Browse => {
+                            self.clear_profile_hover();
+                            self.render_browse(ui, ctx)
+                        }
                         View::Player => {}
                     });
             }
@@ -4865,6 +5487,9 @@ impl StreamFastApp {
             self.info_notice =
                 Some((MISSING_NOTICE.to_string(), Instant::now() + Duration::from_secs(10)));
             self.tmdb_notice_shown = true;
+            ctx.request_repaint();
+        }
+        if self.held_any() && self.held_ready_exists(ctx) {
             ctx.request_repaint();
         }
     }
@@ -4928,7 +5553,11 @@ impl eframe::App for StreamFastApp {
                     let owner =
                         title_index::owner_key(&self.base_url, &self.uuid, profile);
                     let secrets = vec![self.password.clone()];
-                    saved_home::save_resume_in(dir, &owner, &self.resume_items, &secrets);
+                    let items = self
+                        .held_resume
+                        .clone()
+                        .unwrap_or_else(|| self.resume_items.clone());
+                    saved_home::save_resume_in(dir, &owner, &items, &secrets);
                 }
             }
         }
@@ -5898,7 +6527,27 @@ mod tests {
             catalogs_saver: None,
             catalogs_discard: false,
             home_from_disk: false,
+            manifest_from_disk: false,
             saved_rows: HashSet::new(),
+            resume_from_disk: false,
+            home_hover: None,
+            home_hover_top: None,
+            home_hover_pos: None,
+            home_blocks: Vec::new(),
+            home_clip: None,
+            home_content_top: 0.0,
+            home_layer: None,
+            home_frame_size: None,
+            home_scroll: 0.0,
+            profile_tile_hover: false,
+            profile_hover_pos: None,
+            profile_tiles: Vec::new(),
+            profile_clip: None,
+            profile_layer: None,
+            held_rows: HashMap::new(),
+            held_resume: None,
+            held_manifest: None,
+            held_profiles: None,
             resume_dirty: false,
             catalog_errors: HashMap::new(),
             row_scroll_offsets: HashMap::new(),
