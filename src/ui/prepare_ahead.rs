@@ -149,14 +149,6 @@ impl StreamFastApp {
             );
             return None;
         };
-        if !aiostreams::ready_on_server(version) {
-            self.start_timing.not_prepared(
-                item_id,
-                timing_log::NotPreparedReason::NotReady,
-                now,
-            );
-            return None;
-        }
         if !self.start_timing.is_off() {
             let ready = match version.server_cached {
                 Some(true) => timing_log::ServerReady::Yes,
@@ -172,6 +164,14 @@ impl StreamFastApp {
                 address,
                 now,
             );
+        }
+        if !aiostreams::ready_on_server(version) {
+            self.start_timing.not_prepared(
+                item_id,
+                timing_log::NotPreparedReason::NotReady,
+                now,
+            );
+            return None;
         }
         Some((idx, version.url.clone()))
     }

@@ -122,7 +122,7 @@ fn sheet_to_first_picture_logs_lines_in_order_with_preparata_si() {
         complete_line_with(text, "prima immagine dopo ")
     });
     let lines = messages(&content);
-    assert_eq!(lines.len(), 12, "log:\n{content}");
+    assert_eq!(lines.len(), 11, "log:\n{content}");
     assert_eq!(lines[0], "scheda aperta");
     let pos = |needle: &str| {
         lines
@@ -134,10 +134,9 @@ fn sheet_to_first_picture_logs_lines_in_order_with_preparata_si() {
     let asked = pos("versioni chieste (in anticipo)");
     let arrived = pos("versioni arrivate: 1, attesa ");
     let choice = pos("da preparare: versione 1, pronta per il server: non detto, segnata nel titolo: sì, indirizzo: riproduzione AIOStreams");
-    let waiting = pos("non preparata: in attesa dei limiti");
+    let waiting = pos("non preparata: in attesa (pausa iniziale o limiti)");
     let started = pos("preparazione iniziata");
     let ready = pos("preparazione finita: pronta, durata ");
-    let already = pos("non preparata: già preparata");
     let pressed = pos("Riproduci premuto: versioni già arrivate");
     let video = pos("video avviato: versione 1, indirizzo: riproduzione AIOStreams, preparata: sì, ripresa da metà: no");
     let opened = pos("file aperto dopo ");
@@ -152,9 +151,11 @@ fn sheet_to_first_picture_logs_lines_in_order_with_preparata_si() {
     assert!(pressed < video, "log:\n{content}");
     assert!(video < opened, "log:\n{content}");
     assert!(opened < picture, "log:\n{content}");
-    assert!(already < pressed, "log:\n{content}");
-    assert_eq!(content.matches("non preparata: già preparata").count(), 1);
-    assert_eq!(content.matches("non preparata: in attesa dei limiti").count(), 1);
+    assert_eq!(content.matches("già chiesta poco fa").count(), 0);
+    assert_eq!(
+        content.matches("non preparata: in attesa (pausa iniziale o limiti)").count(),
+        1
+    );
     assert!(content.lines().next().unwrap().starts_with("--- StreamFast "));
     assert!(content.lines().next().unwrap().ends_with(", preparazione accesa ---"));
 
@@ -173,6 +174,109 @@ fn sheet_to_first_picture_logs_lines_in_order_with_preparata_si() {
     ] {
         assert!(!content.contains(needle), "log contains {needle:?}:\n{content}");
     }
+    drop(t);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_version_not_ready_logs_choice_then_not_prepared() {
+    let dir = log_dir("not_ready");
+    let log_path = dir.join("tempi-avvio.log");
+    let server = PrepServer::start(false, "http://127.0.0.1:1");
+    let mut t = timed_app(&server.base_url, false);
+    attach(&mut t, &log_path, true);
+    t.app
+        .items_by_id
+        .insert("m1".into(), make_resume_card_item("m1", "movie", "Titolo Riservato"));
+    let ctx = egui::Context::default();
+    t.app.open_detail("m1".into(), &ctx);
+    let status = PlayerStatus::default();
+    let logged = pump_until(&mut t.app, &ctx, &status, Duration::from_secs(5), |_| {
+        line_ends_with(&read_log(&log_path), "non preparata: non segnata pronta")
+    });
+    assert!(logged, "not-ready lines missing:\n{}", read_log(&log_path));
+    pump_for(&mut t.app, &ctx, &status, Duration::from_millis(80));
+    let content = read_log(&log_path);
+    let lines = messages(&content);
+    let choice = lines
+        .iter()
+        .position(|line| {
+            line.contains(
+                "da preparare: versione 1, pronta per il server: non detto, segnata nel titolo: no, indirizzo: riproduzione AIOStreams",
+            )
+        })
+        .unwrap_or_else(|| panic!("missing choice line in {lines:?}"));
+    let not_ready = lines
+        .iter()
+        .position(|line| line.contains("non preparata: non segnata pronta"))
+        .unwrap_or_else(|| panic!("missing not-ready line in {lines:?}"));
+    assert!(choice < not_ready, "log:\n{content}");
+    assert_eq!(content.matches("da preparare:").count(), 1);
+    assert_eq!(content.matches("non preparata: non segnata pronta").count(), 1);
+    assert!(!content.contains("preparazione iniziata"), "log:\n{content}");
+    drop(t);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reopened_sheet_after_finished_preparation_logs_already_asked_then_preparata_si() {
+    let dir = log_dir("reopen");
+    let log_path = dir.join("tempi-avvio.log");
+    let server = PrepServer::start(true, "http://127.0.0.1:1");
+    let mut t = timed_app(&server.base_url, false);
+    attach(&mut t, &log_path, true);
+    t.app
+        .items_by_id
+        .insert("m1".into(), make_resume_card_item("m1", "movie", "Titolo Riservato"));
+    let ctx = egui::Context::default();
+    t.app.open_detail("m1".into(), &ctx);
+    let status = PlayerStatus::default();
+    let prepared = pump_until(&mut t.app, &ctx, &status, Duration::from_secs(7), |_| {
+        complete_line_with(&read_log(&log_path), "preparazione finita: pronta")
+    });
+    assert!(prepared, "preparation did not finish:\n{}", read_log(&log_path));
+    pump_for(&mut t.app, &ctx, &status, Duration::from_millis(80));
+
+    t.app.show_detail_modal = false;
+    pump_for(&mut t.app, &ctx, &status, Duration::from_millis(20));
+    t.app.open_detail("m1".into(), &ctx);
+    let reopened = pump_until(&mut t.app, &ctx, &status, Duration::from_secs(3), |_| {
+        line_ends_with(&read_log(&log_path), "non preparata: già chiesta poco fa")
+    });
+    assert!(reopened, "reopen line missing:\n{}", read_log(&log_path));
+    pump_for(&mut t.app, &ctx, &status, Duration::from_millis(80));
+    let content = read_log(&log_path);
+    assert_eq!(content.matches("non preparata: già chiesta poco fa").count(), 1);
+
+    click_text(&ctx, Vec2::new(1000.0, 900.0), "Riproduci", |ctx| {
+        t.app.render_detail_modal(ctx)
+    });
+    assert!(t.app.show_versions_modal);
+    click_text(&ctx, Vec2::new(1000.0, 900.0), "Versione m1", |ctx| {
+        t.app.render_versions_modal(ctx)
+    });
+    assert_eq!(t.app.view, View::Player);
+    let content = wait_log_where(&log_path, |text| {
+        line_ends_with(
+            text,
+            "video avviato: versione 1, indirizzo: riproduzione AIOStreams, preparata: sì, ripresa da metà: no",
+        )
+    });
+    let lines = messages(&content);
+    let already = lines
+        .iter()
+        .position(|line| line.contains("non preparata: già chiesta poco fa"))
+        .unwrap_or_else(|| panic!("missing already-asked line in {lines:?}"));
+    let video = lines
+        .iter()
+        .position(|line| {
+            line.contains(
+                "video avviato: versione 1, indirizzo: riproduzione AIOStreams, preparata: sì, ripresa da metà: no",
+            )
+        })
+        .unwrap_or_else(|| panic!("missing video line in {lines:?}"));
+    assert!(already < video, "log:\n{content}");
+    assert_eq!(content.matches("non preparata: già chiesta poco fa").count(), 1);
     drop(t);
     let _ = fs::remove_dir_all(&dir);
 }

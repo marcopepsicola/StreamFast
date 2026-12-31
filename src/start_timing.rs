@@ -106,8 +106,8 @@ impl NotPreparedReason {
             NotPreparedReason::NoVersion => "nessuna versione",
             NotPreparedReason::RememberedMissing => "quella ricordata non c'è",
             NotPreparedReason::NotReady => "non segnata pronta",
-            NotPreparedReason::AlreadyPrepared => "già preparata",
-            NotPreparedReason::WaitingLimits => "in attesa dei limiti",
+            NotPreparedReason::AlreadyPrepared => "già chiesta poco fa",
+            NotPreparedReason::WaitingLimits => "in attesa (pausa iniziale o limiti)",
         }
     }
 }
@@ -147,6 +147,7 @@ struct ItemEntry {
     last_choice: Option<ChoiceValue>,
     last_not_prepared: Option<NotPreparedReason>,
     prep: HashMap<u32, PrepState>,
+    prep_started_this_opening: bool,
 }
 
 impl ItemEntry {
@@ -158,6 +159,7 @@ impl ItemEntry {
             last_choice: None,
             last_not_prepared: None,
             prep: HashMap::new(),
+            prep_started_this_opening: false,
         }
     }
 }
@@ -210,7 +212,12 @@ impl State {
     fn start_sheet(&mut self, id: &str, now: Instant) -> (u32, Instant) {
         self.next_number += 1;
         let number = self.next_number;
-        self.items.insert(id.to_string(), ItemEntry::new(number, now));
+        let previous = self.items.remove(id);
+        let mut entry = ItemEntry::new(number, now);
+        if let Some(previous) = previous {
+            entry.prep = previous.prep;
+        }
+        self.items.insert(id.to_string(), entry);
         self.current_sheet = Some(id.to_string());
         (number, now)
     }
@@ -408,6 +415,9 @@ impl StartTiming {
         };
         let mut st = inner.state.lock().unwrap_or_else(|e| e.into_inner());
         let entry = st.item_mut(item_id, now);
+        if reason == NotPreparedReason::AlreadyPrepared && entry.prep_started_this_opening {
+            return;
+        }
         if entry.last_not_prepared == Some(reason) {
             return;
         }
@@ -424,6 +434,7 @@ impl StartTiming {
         let mut st = inner.state.lock().unwrap_or_else(|e| e.into_inner());
         let entry = st.item_mut(item_id, now);
         entry.prep.insert(version, PrepState::InProgress);
+        entry.prep_started_this_opening = true;
         let (number, started) = (entry.number, entry.started);
         st.pending.insert(
             prep_key,
@@ -729,9 +740,9 @@ mod tests {
             content.matches("da preparare: versione 1, pronta per il server: sì, segnata nel titolo: sì, indirizzo: riproduzione AIOStreams").count(),
             1
         );
-        assert_eq!(content.matches("non preparata: in attesa dei limiti").count(), 1);
+        assert_eq!(content.matches("non preparata: in attesa (pausa iniziale o limiti)").count(), 1);
         assert!(content.contains("da preparare: versione 2, pronta per il server: no, segnata nel titolo: no, indirizzo: proxy AIOStreams"));
-        assert!(content.contains("non preparata: già preparata"));
+        assert!(content.contains("non preparata: già chiesta poco fa"));
         drop(t);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -841,8 +852,8 @@ mod tests {
              [1] +8100 ms  non preparata: nessuna versione\n\
              [1] +8100 ms  non preparata: quella ricordata non c'è\n\
              [1] +8100 ms  non preparata: non segnata pronta\n\
-             [1] +8100 ms  non preparata: già preparata\n\
-             [1] +8100 ms  non preparata: in attesa dei limiti\n\
+             [1] +8100 ms  non preparata: già chiesta poco fa\n\
+             [1] +8100 ms  non preparata: in attesa (pausa iniziale o limiti)\n\
              [1] +8200 ms  da preparare: versione 1, pronta per il server: no, segnata nel titolo: no, indirizzo: proxy AIOStreams\n\
              [1] +8201 ms  da preparare: versione 1, pronta per il server: sì, segnata nel titolo: sì, indirizzo: server\n\
              [1] +8202 ms  da preparare: versione 2, pronta per il server: sì, segnata nel titolo: sì, indirizzo: esterno\n\
