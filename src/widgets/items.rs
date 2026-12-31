@@ -1,7 +1,7 @@
 //! Hand-painted list components: sidebar entries, clickable list rows, right-click menu
 //! entries and separators, tags and loading lines.
 
-use eframe::egui::{self, Color32, FontId, Pos2, Rect, Response, Rounding, Sense, Vec2};
+use eframe::egui::{self, FontId, Pos2, Rect, Response, Rounding, Sense, Vec2};
 
 use crate::theme::*;
 
@@ -10,10 +10,6 @@ use super::paint::{one_line, paint_focus, paint_focus_outside, paint_texture_cov
 
 fn body_font() -> FontId {
     FontId::new(FONT_BODY, egui::FontFamily::Proportional)
-}
-
-fn meta_font() -> FontId {
-    FontId::new(FONT_META, egui::FontFamily::Proportional)
 }
 
 /// Sidebar entry: `SIDEBAR_ITEM_H` high, full available width, `ITEM_PAD` padding, radius
@@ -173,33 +169,19 @@ pub fn menu_separator(ui: &mut egui::Ui) {
     }
 }
 
-/// Tag label: `FONT_META` `TEXT_PRIMARY` on a `fill` background, radius `RADIUS_CONTROL`, no
-/// border, padding `TAG_PAD_X` and `TAG_PAD_Y`, sizes rounded up to whole pixels. Always a
-/// single line (line breaks become spaces). In a `horizontal_wrapped` a tag that does not fit
-/// goes whole to the next line; only a tag wider than the whole line is cut with an ellipsis.
-/// Senses hover only.
-pub fn tag(ui: &mut egui::Ui, text: &str, fill: Color32) -> Response {
-    tag_styled(ui, text, fill, TEXT_PRIMARY, meta_font())
-}
-
-/// Strong tag label: like [`tag`] with a `BUTTON_LIGHT` fill and `BUTTON_LIGHT_TEXT` text in
-/// the semi-bold family.
+/// Strong tag label: `FONT_META` `BUTTON_LIGHT_TEXT` on a `BUTTON_LIGHT` background in the
+/// semi-bold family, radius `RADIUS_CONTROL`, no border, side padding `TAG_PAD_X`, height
+/// `BADGE_H`, width rounded up to whole pixels and rect on whole pixels. Always a single line
+/// (line breaks become spaces). In a `horizontal_wrapped` a tag that does not fit goes whole
+/// to the next line; only a tag wider than the whole line is cut with an ellipsis. Senses
+/// hover only.
 pub fn tag_strong(ui: &mut egui::Ui, text: &str) -> Response {
     let font = FontId::new(FONT_META, semi_family(ui.ctx()));
-    tag_styled(ui, text, BUTTON_LIGHT, BUTTON_LIGHT_TEXT, font)
-}
-
-fn tag_styled(
-    ui: &mut egui::Ui,
-    text: &str,
-    fill: Color32,
-    color: Color32,
-    font: FontId,
-) -> Response {
+    let fill = BUTTON_LIGHT;
+    let color = BUTTON_LIGHT_TEXT;
     let single = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
     let natural = ui.fonts(|f| f.layout_no_wrap(single.clone(), font.clone(), color));
     let natural_w = (natural.size().x + 2.0 * TAG_PAD_X).ceil();
-    let height = (natural.size().y + 2.0 * TAG_PAD_Y).ceil();
     let line_w = ui.max_rect().width().max(0.0);
     let (width, galley) = if natural_w <= line_w {
         (natural_w, natural)
@@ -207,7 +189,8 @@ fn tag_styled(
         let text_w = (line_w - 2.0 * TAG_PAD_X).max(0.0);
         (line_w, one_line(ui.painter(), &single, font, color, text_w))
     };
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, BADGE_H), Sense::hover());
+    let rect = ui.painter().round_rect_to_pixels(rect);
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         painter.rect_filled(rect, Rounding::same(RADIUS_CONTROL), fill);

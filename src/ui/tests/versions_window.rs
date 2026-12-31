@@ -548,21 +548,17 @@ fn versions_window_row_hover_and_copia_keeps_play_sign_muted() {
 
 // ------------------------------------------------------------------- E
 
-fn is_badge_fill(color: Color32) -> bool {
-    color == theme::BADGE_PROBED
-        || color == theme::BADGE_GUESSED
-        || color == theme::BADGE_SOURCE
-        || color == theme::BADGE_HDR
-        || color == theme::BADGE_ATMOS
-        || color == theme::BADGE_CACHE
-        || color == theme::BADGE_NEUTRAL
-}
-
 #[test]
 fn versions_window_scroll_stays_clipped_inside_list_and_rows_do_not_overlap() {
     for &size in &SIZES {
         let ctx = egui::Context::default();
-        let (mut app, _) = versions_app_with(long_versions(30));
+        let streams = long_versions(30);
+        let badge_labels: Vec<String> =
+            crate::version_badges::version_badges(&streams[0], "IT")
+                .iter()
+                .map(|b| b.label())
+                .collect();
+        let (mut app, _) = versions_app_with(streams);
         let out = versions_settled(&mut app, &ctx, size);
         let area = list_area(&out);
         assert!(
@@ -625,16 +621,22 @@ fn versions_window_scroll_stays_clipped_inside_list_and_rows_do_not_overlap() {
                             if text.starts_with("Versione ") {
                                 headlines.push(rect);
                             }
+                            if badge_labels.iter().any(|label| *label == text) {
+                                let badge_rect = Rect::from_center_size(
+                                    rect.center(),
+                                    Vec2::new(rect.width(), theme::BADGE_H),
+                                );
+                                if text == "Cache" {
+                                    cached.push(badge_rect);
+                                }
+                                badges.push(rect);
+                                // The badge widget is `BADGE_H` tall and centres its text;
+                                // include that full height in the row extent as before.
+                                items.push(badge_rect);
+                            }
                             texts.push((text, rect));
                             items.push(rect);
                         }
-                    }
-                    egui::epaint::Shape::Rect(r) if is_badge_fill(r.fill) => {
-                        if r.fill == theme::BADGE_CACHE {
-                            cached.push(r.rect);
-                        }
-                        badges.push(r.rect);
-                        items.push(r.rect);
                     }
                     _ => {}
                 }
@@ -964,42 +966,120 @@ fn versions_window_filter_matches_service_badge() {
     }
 }
 
+fn painted_texts(output: &egui::FullOutput) -> Vec<(String, Color32)> {
+    let mut out = Vec::new();
+    for leaf in leaves(output) {
+        if let egui::epaint::Shape::Text(t) = &leaf.shape {
+            let color = t
+                .galley
+                .job
+                .sections
+                .first()
+                .map(|s| s.format.color)
+                .unwrap_or(t.fallback_color);
+            out.push((t.galley.text().to_owned(), color));
+        }
+    }
+    out
+}
+
 #[test]
-fn versions_window_aiostreams_language_badge_color() {
+fn versions_window_badges_certain_and_deduced() {
     for &size in &SIZES {
         let ctx = egui::Context::default();
-        let mut guessed = sample_stream("AIO", "Versione 1");
-        guessed.from_aiostreams = true;
-        guessed.media_info_quality = Some("indexer".into());
-        guessed.probed_audio_langs = vec!["IT".into()];
-        let mut probe = sample_stream("AIO", "Versione 2");
-        probe.from_aiostreams = true;
-        probe.media_info_quality = Some("probe".into());
-        probe.probed_audio_langs = vec!["EN".into()];
-        let (mut app, _) = versions_app_with(vec![guessed, probe]);
+        let mut deduced = sample_stream("AIO", "Versione 1");
+        deduced.from_aiostreams = true;
+        deduced.media_info_quality = Some("indexer".into());
+        deduced.probed_audio_langs = vec!["IT".into()];
+        deduced.probed_sub_langs = vec!["FR".into()];
+        deduced.probed_audio_channels = Some(6);
+        let mut probed = sample_stream("AIO", "Versione 2");
+        probed.from_aiostreams = true;
+        probed.media_info_quality = Some("probe".into());
+        probed.probed_audio_langs = vec!["EN".into()];
+        probed.probed_sub_langs = vec!["DE".into()];
+        probed.probed_audio_channels = Some(8);
+        let (mut app, _) = versions_app_with(vec![deduced, probed]);
         let out = versions_settled(&mut app, &ctx, size);
-        let (rects, texts) = collect_output(&out);
-        let badge_fill_for = |text: &str| -> Color32 {
-            let t = texts
+        let texts = painted_texts(&out);
+        let colors_of = |text: &str| -> Vec<Color32> {
+            texts
                 .iter()
-                .find(|t| t.text == text)
-                .unwrap_or_else(|| panic!("badge text {text:?} not painted at {size:?}"));
-            rects
-                .iter()
-                .filter(|r| is_badge_fill(r.fill) && r.rect.contains(t.rect.center()))
-                .min_by(|a, b| a.rect.area().partial_cmp(&b.rect.area()).unwrap())
-                .unwrap_or_else(|| panic!("no badge background for {text:?} at {size:?}"))
-                .fill
+                .filter(|(t, _)| t == text)
+                .map(|(_, c)| *c)
+                .collect()
         };
-        assert_eq!(
-            badge_fill_for("IT"),
-            theme::BADGE_GUESSED,
-            "indexer languages are guessed at {size:?}"
-        );
-        assert_eq!(
-            badge_fill_for("EN"),
-            theme::BADGE_PROBED,
-            "probe languages are probed at {size:?}"
-        );
+        for wanted in ["IT?", "SUB FR?", "5.1?"] {
+            let colors = colors_of(wanted);
+            assert!(
+                !colors.is_empty(),
+                "deduced badge {wanted:?} not painted at {size:?}: {texts:?}"
+            );
+            assert!(
+                colors.iter().all(|c| *c == theme::BADGE_INFERRED),
+                "deduced badge {wanted:?} colours {colors:?} at {size:?}"
+            );
+        }
+        for plain in ["IT", "SUB FR", "5.1"] {
+            assert!(
+                colors_of(plain).is_empty(),
+                "deduced version painted {plain:?} without ? at {size:?}"
+            );
+        }
+        for wanted in ["EN", "SUB DE", "7.1"] {
+            let colors = colors_of(wanted);
+            assert!(
+                !colors.is_empty(),
+                "certain badge {wanted:?} not painted at {size:?}: {texts:?}"
+            );
+            assert!(
+                colors.iter().all(|c| *c != theme::BADGE_INFERRED),
+                "certain badge {wanted:?} colours {colors:?} at {size:?}"
+            );
+        }
+        for suffixed in ["EN?", "SUB DE?", "7.1?"] {
+            assert!(
+                colors_of(suffixed).is_empty(),
+                "probed version painted {suffixed:?} with ? at {size:?}"
+            );
+        }
     }
+}
+
+#[test]
+fn versions_window_remembered_row_tag_and_first_badge_share_vertical_centre() {
+    let size = Vec2::new(1240.0, 760.0);
+    let ctx = egui::Context::default();
+    theme::load_fonts(&ctx);
+    let streams = long_versions(3);
+    let first_label = crate::version_badges::version_badges(&streams[1], "IT")
+        .first()
+        .map(|b| b.label())
+        .expect("remembered version has badges");
+    let (mut app, _) = versions_app_with(streams);
+    app.last_versions.entry("p1".into()).or_default().insert(
+        "m1".into(),
+        LastVersion {
+            version_id: Some("v2".into()),
+            release: Some("r2".into()),
+        },
+    );
+    let _ = run_frame(&ctx, size, vec![], |_| {});
+    let out = versions_settled(&mut app, &ctx, size);
+    let tag_rect = text_rect(&out, "Ultima versione");
+    let (_, texts) = collect_output(&out);
+    let badge_rect = texts
+        .iter()
+        .filter(|t| t.text == first_label)
+        .min_by(|a, b| {
+            let da = (a.rect.center().y - tag_rect.center().y).abs();
+            let db = (b.rect.center().y - tag_rect.center().y).abs();
+            da.partial_cmp(&db).unwrap()
+        })
+        .expect("first badge painted")
+        .rect;
+    assert!(
+        (tag_rect.center().y - badge_rect.center().y).abs() <= 0.5,
+        "tag and first badge centres differ: tag {tag_rect:?} badge {badge_rect:?}"
+    );
 }

@@ -7,12 +7,10 @@ use eframe::egui::{
 
 use crate::theme;
 use crate::types::StreamVersion;
-use crate::version_badges::{
-    stream_matches_filter, version_badges, BadgeGroup, BadgeKind, VersionBadge,
-};
+use crate::version_badges::{stream_matches_filter, version_badges};
 use crate::widgets::{
-    compact_button, draw_icon, list_row, loading_line, search_field_on_window, tag, tag_strong,
-    window_frame, Icon,
+    compact_button, draw_icon, list_row, loading_line, search_field_on_window, tag_strong,
+    version_badge, window_frame, Icon,
 };
 
 use super::{clean_display_text, find_last_version, truncate_text, StreamFastApp, View};
@@ -429,35 +427,12 @@ fn centered_loading(ui: &mut egui::Ui, area: Rect, text: &str) {
     loading_line(&mut line_ui, text);
 }
 
-fn badge(ui: &mut egui::Ui, label: &str, fill: egui::Color32) {
-    tag(ui, &truncate_text(label, 32), fill);
-}
-
-fn badge_fill(badge: &VersionBadge) -> egui::Color32 {
-    match badge.group() {
-        BadgeGroup::Languages | BadgeGroup::Subtitles | BadgeGroup::Channels => {
-            if badge.inferred {
-                theme::BADGE_GUESSED
-            } else {
-                theme::BADGE_PROBED
-            }
-        }
-        BadgeGroup::Source => theme::BADGE_SOURCE,
-        BadgeGroup::Hdr => theme::BADGE_HDR,
-        _ => match badge.kind {
-            BadgeKind::Atmos => theme::BADGE_ATMOS,
-            BadgeKind::Cache => theme::BADGE_CACHE,
-            _ => theme::BADGE_NEUTRAL,
-        },
-    }
-}
-
 pub(super) fn draw_version_badges(
     ui: &mut egui::Ui,
     stream: &StreamVersion,
     preferred_sub: &str,
 ) {
     for b in version_badges(stream, preferred_sub) {
-        badge(ui, &b.text, badge_fill(&b));
+        version_badge(ui, &b);
     }
 }

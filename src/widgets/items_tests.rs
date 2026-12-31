@@ -329,7 +329,7 @@ fn list_row_inner_button_clicks_alone_and_label_or_tag_clicks_row() {
         list_row(ui, 48.0, false, |ui| {
             let btn = secondary_button(ui, "Vai", None);
             let lbl = ui.label("Etichetta");
-            let tg = tag(ui, "Tag", CONTROL);
+            let tg = tag_strong(ui, "Tag");
             (btn, lbl, tg)
         })
     };
@@ -690,9 +690,9 @@ fn menu_separator_look_and_disabled() {
 // ----------------------------------------------------------------------- tag
 
 fn natural_tag_width(ctx: &egui::Context, text: &str) -> f32 {
-    let font = FontId::new(FONT_META, egui::FontFamily::Proportional);
+    let font = FontId::new(FONT_META, semi_family(ctx));
     let w = ctx.fonts(|f| {
-        f.layout_no_wrap(text.to_owned(), font, TEXT_PRIMARY)
+        f.layout_no_wrap(text.to_owned(), font, BUTTON_LIGHT_TEXT)
             .size()
             .x
     });
@@ -702,25 +702,27 @@ fn natural_tag_width(ctx: &egui::Context, text: &str) -> f32 {
 #[test]
 fn tag_look_single_line_click_and_disabled() {
     let ctx = egui::Context::default();
+    load_fonts(&ctx);
     let scr = screen(300.0, 100.0);
-    let (r, out) = run_ui_at(&ctx, scr, vec![], |ui| tag(ui, "Etichetta", CONTROL));
+    let _ = run_ui_at(&ctx, scr, vec![], |_| {});
+    let (r, out) = run_ui_at(&ctx, scr, vec![], |ui| tag_strong(ui, "Etichetta"));
     let shapes = clipped_shapes_of(&out);
     let t = find_text(&shapes, "Etichetta");
     assert!(approx(r.rect.width(), (t.galley.size().x + 2.0 * TAG_PAD_X).ceil()));
-    assert!(approx(r.rect.height(), (t.galley.size().y + 2.0 * TAG_PAD_Y).ceil()));
+    assert!(approx(r.rect.height(), BADGE_H));
     let (size, family, color) = font_of(t);
     assert!(approx(size, FONT_META));
-    assert_eq!(family, egui::FontFamily::Proportional);
-    assert_eq!(color, TEXT_PRIMARY);
+    assert_eq!(family, semi_family(&ctx));
+    assert_eq!(color, BUTTON_LIGHT_TEXT);
     assert!(approx(t.pos.x, r.rect.left() + TAG_PAD_X));
     assert!(approx(t.pos.y + t.galley.size().y * 0.5, r.rect.center().y));
-    assert!(has_rect(&out, |r| r.fill == CONTROL
+    assert!(has_rect(&out, |r| r.fill == BUTTON_LIGHT
         && r.rounding == Rounding::same(RADIUS_CONTROL)
         && r.stroke.width == 0.0));
     assert_no_color(&out, ACCENT);
 
     // Hover only: clicking does not click it.
-    let mut render = |ui: &mut egui::Ui| tag(ui, "Etichetta", CONTROL);
+    let mut render = |ui: &mut egui::Ui| tag_strong(ui, "Etichetta");
     let (r0, _) = run_ui_at(&ctx, scr, vec![], &mut render);
     let (r_h, _) = run_ui_at(
         &ctx,
@@ -734,21 +736,25 @@ fn tag_look_single_line_click_and_disabled() {
 
     // Line breaks become spaces and stay one line.
     let ctx = egui::Context::default();
-    let (r_nl, out_nl) = run_ui_at(&ctx, scr, vec![], |ui| tag(ui, "Prima\nSeconda", CONTROL));
+    load_fonts(&ctx);
+    let _ = run_ui_at(&ctx, scr, vec![], |_| {});
+    let (r_nl, out_nl) = run_ui_at(&ctx, scr, vec![], |ui| tag_strong(ui, "Prima\nSeconda"));
     let shapes = clipped_shapes_of(&out_nl);
     let t = find_text(&shapes, "Prima Seconda");
     assert_eq!(t.galley.rows.len(), 1);
     assert!(!t.galley.elided);
-    assert!(approx(r_nl.rect.height(), (t.galley.size().y + 2.0 * TAG_PAD_Y).ceil()));
+    assert!(approx(r_nl.rect.height(), BADGE_H));
     assert_no_color(&out_nl, ACCENT);
 
     // Disabled: only fades.
     let ctx = egui::Context::default();
-    let mut render = |ui: &mut egui::Ui| disabled(ui, |ui| tag(ui, "Etichetta", CONTROL));
+    load_fonts(&ctx);
+    let mut render = |ui: &mut egui::Ui| disabled(ui, |ui| tag_strong(ui, "Etichetta"));
+    let _ = run_ui(&ctx, vec![], |_| {});
     let (r0, out0) = run_ui(&ctx, vec![], &mut render);
-    assert!(!has_rect(&out0, |r| r.fill == CONTROL));
+    assert!(!has_rect(&out0, |r| r.fill == BUTTON_LIGHT));
     let shapes = clipped_shapes_of(&out0);
-    assert_ne!(find_text(&shapes, "Etichetta").fallback_color, TEXT_PRIMARY);
+    assert_ne!(find_text(&shapes, "Etichetta").fallback_color, BUTTON_LIGHT_TEXT);
     let (r_h, _) = run_ui(
         &ctx,
         vec![egui::Event::PointerMoved(r0.rect.center())],
@@ -761,6 +767,7 @@ fn tag_look_single_line_click_and_disabled() {
 #[test]
 fn tag_wraps_whole_and_cuts_only_when_wider_than_line() {
     let ctx = egui::Context::default();
+    load_fonts(&ctx);
     let _ = run_ui(&ctx, vec![], |_| {});
     let gap = 8.0;
     let wa = natural_tag_width(&ctx, "Primo");
@@ -776,10 +783,10 @@ fn tag_wraps_whole_and_cuts_only_when_wider_than_line() {
             |ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 ui.horizontal_wrapped(|ui| {
-                    let a = tag(ui, "Primo", SELECTION);
-                    let b = tag(ui, "Secondo", SELECTION);
-                    let c = tag(ui, "Terzo", SELECTION);
-                    let d = tag(ui, long, SELECTION);
+                    let a = tag_strong(ui, "Primo");
+                    let b = tag_strong(ui, "Secondo");
+                    let c = tag_strong(ui, "Terzo");
+                    let d = tag_strong(ui, long);
                     (a, b, c, d)
                 })
                 .inner
@@ -935,7 +942,7 @@ fn tag_strong_look_ellipsis_and_borderless() {
     assert_eq!(rect_shape.rounding, Rounding::same(RADIUS_CONTROL));
     assert_eq!(rect_shape.stroke.width, 0.0);
     assert!(approx(rect.width(), (t.galley.size().x + 2.0 * TAG_PAD_X).ceil()));
-    assert!(approx(rect.height(), (t.galley.size().y + 2.0 * TAG_PAD_Y).ceil()));
+    assert!(approx(rect.height(), BADGE_H));
     assert!(approx(rect.width(), r.rect.width()));
     assert!(approx(rect.height(), r.rect.height()));
     assert!(approx(t.pos.x, rect.left() + TAG_PAD_X));

@@ -50,20 +50,6 @@ pub const PLAYER_TRACK: Color32 = Color32::from_rgba_premultiplied(77, 77, 77, 7
 pub const START_SCRIM: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 176);
 // No tint: pictures keep their colours.
 pub const IMAGE_TINT: Color32 = Color32::WHITE;
-/// Badge fill for metadata probed from the server's media streams.
-pub const BADGE_PROBED: Color32 = Color32::from_rgb(28, 128, 72);
-/// Badge fill for languages guessed from the stream title.
-pub const BADGE_GUESSED: Color32 = Color32::from_rgb(176, 126, 20);
-/// Badge fill for the release source (REMUX, WEB-DL, ...).
-pub const BADGE_SOURCE: Color32 = Color32::from_rgb(38, 76, 118);
-/// Badge fill for every HDR dynamic-range kind.
-pub const BADGE_HDR: Color32 = Color32::from_rgb(154, 72, 24);
-/// Badge fill for Dolby Atmos audio.
-pub const BADGE_ATMOS: Color32 = Color32::from_rgb(112, 48, 146);
-/// Badge fill for a cached stream.
-pub const BADGE_CACHE: Color32 = Color32::from_rgb(24, 96, 114);
-/// Badge fill for resolution, audio codec, video codec and size.
-pub const BADGE_NEUTRAL: Color32 = Color32::from_rgb(84, 84, 94);
 /// Badge colour for channels.
 pub const BADGE_LIGHT: Color32 = Color32::from_rgb(242, 242, 242);
 /// Badge colour for subtitles.
@@ -271,8 +257,6 @@ pub const ITEM_PAD: f32 = 12.0;
 pub const MENU_SEPARATOR_GAP: f32 = 4.0;
 /// Side padding of a tag.
 pub const TAG_PAD_X: f32 = 8.0;
-/// Top and bottom padding of a tag.
-pub const TAG_PAD_Y: f32 = 3.0;
 /// Side of the loading spinner.
 pub const SPINNER: f32 = 16.0;
 /// Gap between the loading spinner and its text.

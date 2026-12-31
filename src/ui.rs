@@ -7002,6 +7002,7 @@ mod tests {
         text: String,
         rows: usize,
         rect: Rect,
+        color: Color32,
     }
 
     #[derive(Clone)]
@@ -7024,10 +7025,18 @@ mod tests {
             }
             egui::epaint::Shape::Text(t) => {
                 let rect = Rect::from_min_size(t.pos, t.galley.size());
+                let color = t
+                    .galley
+                    .job
+                    .sections
+                    .first()
+                    .map(|s| s.format.color)
+                    .unwrap_or(t.fallback_color);
                 texts.push(PaintedText {
                     text: t.galley.job.text.clone(),
                     rows: t.galley.rows.len(),
                     rect,
+                    color,
                 });
             }
             egui::epaint::Shape::Vec(v) => {
@@ -7769,7 +7778,7 @@ mod tests {
     }
 
     #[test]
-    fn test_version_badges_single_line_and_colors() {
+    fn test_version_badges_single_line_certain_and_inferred() {
         let mut probed = sample_stream("AIO", "Movie.2024.4K.REMUX.HEVC");
         probed.has_probed_media_streams = true;
         probed.probed_audio_langs = vec!["IT".into(), "EN".into()];
@@ -7785,11 +7794,10 @@ mod tests {
 
         let inferred = sample_stream("AIO", "Movie.2024.ITA.ENG.5.1.DDP.Atmos.2160p.DV [18.4 GB]");
 
-        let probed_col = theme::BADGE_PROBED;
-        let title_col = theme::BADGE_GUESSED;
-
         for width in [200.0, 560.0] {
             let ctx = egui::Context::default();
+            theme::load_fonts(&ctx);
+            let _ = run_frame(&ctx, Vec2::new(width, 400.0), vec![], |_| {});
             let out = run_frame(&ctx, Vec2::new(width, 400.0), vec![], |ctx| {
                 egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
                     ui.set_max_width(width);
@@ -7799,19 +7807,22 @@ mod tests {
                     });
                 });
             });
-            let (rects, texts) = collect_output(&out);
+            let (_, texts) = collect_output(&out);
             for t in &texts {
                 assert_eq!(t.rows, 1, "badge wrapped vertically at {width}px: {:?}", t.text);
                 assert!(t.rect.height() <= 24.0, "badge too tall: {} for {:?}", t.rect.height(), t.text);
             }
-            assert!(texts.iter().any(|t| t.text == "SUB IT"), "preferred sub IT must be prioritized");
-            assert!(texts.iter().any(|t| t.text == "+6"), "expected +6 overflow sub badge");
-            assert!(rects.iter().any(|r| r.fill == probed_col), "expected green probed badges");
+            for wanted in ["IT", "EN", "SUB IT", "+6", "7.1", "H265 MAIN10"] {
+                assert!(
+                    texts.iter().any(|t| t.text == wanted),
+                    "missing certain badge {wanted:?} at {width}px: {:?}",
+                    texts.iter().map(|t| &t.text).collect::<Vec<_>>()
+                );
+            }
             assert!(
-                !rects.iter().any(|r| r.fill == title_col),
-                "probed stream should not emit yellow title-inferred badges"
+                !texts.iter().any(|t| t.text.ends_with('?')),
+                "certain stream must not emit deduced badges at {width}px"
             );
-            assert!(texts.iter().any(|t| t.text == "H265 MAIN10"), "newline must be sanitized to space");
 
             let out_inf = run_frame(&ctx, Vec2::new(width, 400.0), vec![], |ctx| {
                 egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
@@ -7821,17 +7832,26 @@ mod tests {
                     });
                 });
             });
-            let (inf_rects, inf_texts) = collect_output(&out_inf);
+            let (_, inf_texts) = collect_output(&out_inf);
             for t in &inf_texts {
                 assert_eq!(t.rows, 1);
             }
-            assert!(inf_rects.iter().any(|r| r.fill == title_col), "inferred stream must use yellow badges");
-            assert!(!inf_rects.iter().any(|r| r.fill == probed_col), "inferred stream must not use green");
-            assert!(
-                inf_texts.iter().any(|t| t.text == "5.1"),
-                "expected yellow 5.1 channel badge on dot-separated title: {:?}",
-                inf_texts.iter().map(|t| &t.text).collect::<Vec<_>>()
-            );
+            for wanted in ["IT?", "EN?", "5.1?"] {
+                let t = inf_texts
+                    .iter()
+                    .find(|t| t.text == wanted)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "missing deduced badge {wanted:?} at {width}px: {:?}",
+                            inf_texts.iter().map(|t| &t.text).collect::<Vec<_>>()
+                        )
+                    });
+                assert_eq!(
+                    t.color,
+                    theme::BADGE_INFERRED,
+                    "deduced badge {wanted:?} colour at {width}px"
+                );
+            }
         }
     }
 

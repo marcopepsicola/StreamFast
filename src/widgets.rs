@@ -50,7 +50,7 @@ pub use hero::{hero, hero_facts, hero_name, hero_overview, sheet_picture, HeroPi
 pub use icons::{draw_icon, Icon};
 pub use items::{
     list_row, loading_line, menu_item, menu_separator, profile_menu_item, profile_tile,
-    sidebar_item, tag, tag_strong, ListRow,
+    sidebar_item, tag_strong, ListRow,
 };
 pub use notice::{notice, NoticeKind, NoticeResponse};
 pub use paint::{cover_uv, paint_texture_cover, paint_vertical_gradient};
