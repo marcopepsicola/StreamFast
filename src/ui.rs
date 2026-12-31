@@ -19146,6 +19146,7 @@ mod tests {
     mod access_pages;
     mod player_controls;
     mod instant_search;
+    mod tmdb_titles;
     mod start_timing;
     mod saved_start;
     mod series_open;
