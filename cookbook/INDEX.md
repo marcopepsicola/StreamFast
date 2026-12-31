@@ -66,3 +66,4 @@ C0063 | What preparing a stream really saves: mpv openings, seeks and address ki
 C0064 | Titles found on TMDB while typing, opened by a computed AIOStreams id | search,tmdb,aiostreams,jellyfin,ids,filters,concurrency | 2026-12-31 | 2.5/T22 | -
 C0065 | Decide sizes of badges and icons with an HTML sheet beside the reference SVGs, before the brief | ui,svg,badge,screenshot,brief | 2026-12-31 | 2.6/T4 | -
 C0066 | Per-row work repeated at every frame: measure against an old commit, then keep it beside a clone of the list | ui,egui,timing,speed,cache,test | 2026-12-31 | 2.6/T5 | -
+C0067 | Date limit tests that pass for the wrong reason: choose today, then break each rule | test,date,limits,mutation,brief | 2026-12-31 | 2.7/T1 | -
