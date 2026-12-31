@@ -228,7 +228,7 @@ const SCENES: &[SceneDef] = &[
     },
     SceneDef {
         name: "impostazioni-4-esplorazione",
-        expected: "Manuale",
+        expected: "Voto medio minimo",
         expected_narrow: "Voto medio minimo",
         connect: true,
         loading: false,
@@ -236,7 +236,7 @@ const SCENES: &[SceneDef] = &[
     SceneDef {
         name: "impostazioni-4-filtri-aperti",
         expected: "Tutte le lingue indiane",
-        expected_narrow: "Tutte le lingue indiane",
+        expected_narrow: "Voto medio minimo",
         connect: true,
         loading: false,
     },

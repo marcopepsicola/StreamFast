@@ -12,7 +12,7 @@ use crate::title_index::owner_key;
 use crate::tmdb::{from_user_answer, TmdbKeyState};
 use crate::tmdb_search::{TmdbClient, TmdbHosts};
 use crate::tmdb_titles::title_id;
-use crate::types::{CatalogItem, CatalogRef};
+use crate::types::{CatalogItem, CatalogRef, SearchSource};
 
 use super::*;
 
@@ -1624,4 +1624,535 @@ fn tmdb_answers_asked_with_other_filters_do_not_enter_the_page_or_the_memory() {
     app.process_messages(&ctx);
     assert_eq!(app.search_results.len(), 1);
     assert_eq!(app.tmdb_index.len(), 1);
+}
+
+#[test]
+fn solo_tmdb_searches_only_tmdb_and_hides_local_titles() {
+    let ctx = egui::Context::default();
+    crate::theme::load_fonts(&ctx);
+    let server = TestServer::start(Arc::new(|target| {
+        let path = path_of(target);
+        if target.contains("/search=") {
+            Reply::ok(metas(&[("i1", "Film Istanza")]))
+        } else if path == "/3/search/multi" {
+            Reply::ok(search_body(vec![
+                movie_result(500, "Film TMDB", "en", 100, 10.0, "2020-01-01"),
+                movie_result(501, "Film Escluso", "hi", 100, 10.0, "2020-01-01"),
+            ]))
+        } else if path == "/3/movie/500" {
+            Reply::ok(movie_details("tt0133093", "en", true))
+        } else {
+            Reply::status(404, "{}")
+        }
+    }));
+    let mut app = make_home_app(vec![], vec![]);
+    app.search_source = SearchSource::Tmdb;
+    app.title_index.add(&[doc_item("l1", "Film Locale")]);
+    attach_client(&mut app, &server, &["cat"]);
+    attach_tmdb(&mut app, &server);
+    app.search_query = "film".into();
+    app.trigger_search(&ctx, true);
+    wait_search(&mut app, &ctx, "solo TMDB", |a| {
+        a.search_results.iter().any(|it| it.name == "Film TMDB")
+    });
+    assert!(
+        server.recorded().iter().all(|p| !p.contains("/search=")),
+        "instance asked on Solo TMDB: {:?}",
+        server.recorded()
+    );
+    assert!(server.tmdb_search_requests() >= 1);
+    let names: Vec<String> = app.search_results.iter().map(|it| it.name.clone()).collect();
+    assert_eq!(names, vec!["Film TMDB".to_string()]);
+}
+
+#[test]
+fn solo_aiostreams_searches_only_the_instance_and_hides_tmdb_index_titles() {
+    let ctx = egui::Context::default();
+    crate::theme::load_fonts(&ctx);
+    let server = TestServer::start(Arc::new(|target| {
+        let path = path_of(target);
+        if target.contains("/search=") {
+            Reply::ok(metas(&[("i1", "Film Istanza")]))
+        } else if path == "/3/search/multi" {
+            Reply::ok(search_body(vec![movie_result(
+                500,
+                "Film TMDB",
+                "en",
+                100,
+                10.0,
+                "2020-01-01",
+            )]))
+        } else {
+            Reply::status(404, "{}")
+        }
+    }));
+    let mut app = make_home_app(vec![], vec![]);
+    app.search_source = SearchSource::AioStreams;
+    app.title_index.add(&[doc_item("l1", "Film Locale")]);
+    app.tmdb_index.add(&[doc_item("tmdb-only", "Film TMDB")]);
+    attach_client(&mut app, &server, &["cat"]);
+    attach_tmdb(&mut app, &server);
+    app.search_query = "film".into();
+    app.trigger_search(&ctx, true);
+    wait_search(&mut app, &ctx, "solo AIOStreams", |a| {
+        a.search_results.iter().any(|it| it.name == "Film Locale")
+            && a.search_results.iter().any(|it| it.name == "Film Istanza")
+    });
+    assert!(
+        server.recorded().iter().all(|p| !p.contains("/3/")),
+        "TMDB asked on Solo AIOStreams: {:?}",
+        server.recorded()
+    );
+    let names: Vec<String> = app.search_results.iter().map(|it| it.name.clone()).collect();
+    assert!(names.iter().any(|n| n == "Film Locale"), "names: {names:?}");
+    assert!(names.iter().any(|n| n == "Film Istanza"), "names: {names:?}");
+    assert!(
+        !names.iter().any(|n| n == "Film TMDB"),
+        "tmdb_index title shown on Solo AIOStreams: {names:?}"
+    );
+}
+
+#[test]
+fn changing_the_search_source_refreshes_the_open_search_and_saves_the_choice() {
+    let ctx = egui::Context::default();
+    crate::theme::load_fonts(&ctx);
+    let server = TestServer::start(Arc::new(|target| {
+        let path = path_of(target);
+        if target.contains("/search=") {
+            Reply::ok(metas(&[("i1", "Film Istanza")]))
+        } else if path == "/3/search/multi" {
+            Reply::ok(search_body(vec![movie_result(
+                500,
+                "Film TMDB",
+                "en",
+                100,
+                10.0,
+                "2020-01-01",
+            )]))
+        } else if path == "/3/movie/500" {
+            Reply::ok(movie_details("tt0133093", "en", true))
+        } else {
+            Reply::status(404, "{}")
+        }
+    }));
+    let mut app = make_home_app(vec![], vec![]);
+    app.title_index.add(&[doc_item("l1", "Film Locale")]);
+    attach_client(&mut app, &server, &["cat"]);
+    attach_tmdb(&mut app, &server);
+    app.search_query = "film".into();
+    app.trigger_search(&ctx, true);
+    wait_search(&mut app, &ctx, "both sources", |a| {
+        ["Film Locale", "Film Istanza", "Film TMDB"]
+            .iter()
+            .all(|name| a.search_results.iter().any(|it| it.name == *name))
+    });
+    let names = |app: &StreamFastApp| -> Vec<String> {
+        let mut v: Vec<String> = app.search_results.iter().map(|it| it.name.clone()).collect();
+        v.sort();
+        v
+    };
+    assert_eq!(names(&app), vec!["Film Istanza", "Film Locale", "Film TMDB"]);
+
+    let base = std::env::var_os("STREAMFAST_TEST_TMPDIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join(format!("sf_t24_source_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.json");
+
+    app.show_settings_modal = true;
+    app.settings_tab = 4;
+    let size = Vec2::new(1200.0, 1800.0);
+    let pick = |ctx: &egui::Context, app: &mut StreamFastApp, option: &str| {
+        click_row_control(ctx, size, "Fonte della ricerca", |ctx| {
+            app.render_settings_modal(ctx)
+        });
+        click_popup_option(ctx, size, "Fonte della ricerca", option, |ctx| {
+            app.render_settings_modal(ctx)
+        });
+    };
+
+    pick(&ctx, &mut app, "Solo TMDB");
+    assert_eq!(app.search_source, SearchSource::Tmdb);
+    assert_eq!(names(&app), vec!["Film TMDB"]);
+
+    pick(&ctx, &mut app, "Solo AIOStreams");
+    assert_eq!(app.search_source, SearchSource::AioStreams);
+    assert_eq!(names(&app), vec!["Film Istanza", "Film Locale"]);
+    crate::config::save_config_at(&path, &app.current_config()).unwrap();
+    let loaded = crate::config::load_config_at(&path).expect("saved config should load");
+    assert_eq!(loaded.search_source, SearchSource::AioStreams);
+
+    pick(&ctx, &mut app, "Entrambi");
+    assert_eq!(app.search_source, SearchSource::Both);
+    assert_eq!(names(&app), vec!["Film Istanza", "Film Locale", "Film TMDB"]);
+    crate::config::save_config_at(&path, &app.current_config()).unwrap();
+    let loaded = crate::config::load_config_at(&path).expect("saved config should load");
+    assert_eq!(loaded.search_source, SearchSource::Both);
+    assert_eq!(app.search_query, "film");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn solo_tmdb_without_usable_key_falls_back_and_notread_waits_for_the_key() {
+    let ctx = egui::Context::default();
+    crate::theme::load_fonts(&ctx);
+    let size = Vec2::new(1200.0, 1800.0);
+
+    // Missing, Unreadable and Rejected keys use the instance and paint their line.
+    for (state, line) in [
+        (
+            TmdbKeyState::Missing,
+            "Manca la chiave TMDB: per ora la ricerca usa solo AIOStreams. Vedi Informazioni.",
+        ),
+        (
+            TmdbKeyState::Unreadable,
+            "La chiave TMDB non si è potuta leggere: per ora la ricerca usa solo AIOStreams. Vedi Informazioni.",
+        ),
+        (
+            TmdbKeyState::Rejected,
+            "TMDB ha rifiutato la chiave: per ora la ricerca usa solo AIOStreams. Vedi Informazioni.",
+        ),
+    ] {
+        let server = TestServer::start(Arc::new(|target| {
+            if target.contains("/search=") {
+                Reply::ok(metas(&[("i1", "Film Istanza")]))
+            } else {
+                Reply::status(500, "{}")
+            }
+        }));
+        let mut app = make_home_app(vec![], vec![]);
+        app.search_source = SearchSource::Tmdb;
+        app.tmdb_key = state;
+        attach_client(&mut app, &server, &["cat"]);
+        app.show_settings_modal = true;
+        app.settings_tab = 4;
+        let out = run_settled_frame(&ctx, size, |ctx| app.render_settings_modal(ctx));
+        let (_, texts) = collect_output(&out);
+        let painted: Vec<String> = texts.into_iter().map(|t| t.text).collect();
+        assert!(
+            painted.iter().any(|t| t == line),
+            "key line missing [{line}]: {painted:?}"
+        );
+        assert!(!painted
+            .iter()
+            .any(|t| t == "Serve la chiave TMDB: vedi Informazioni."));
+        app.show_settings_modal = false;
+        app.search_query = "film".into();
+        app.trigger_search(&ctx, true);
+        wait_search(&mut app, &ctx, "fallback to the instance", |a| {
+            a.search_results.iter().any(|it| it.name == "Film Istanza")
+        });
+        assert!(
+            server.recorded().iter().any(|p| p.contains("/search=")),
+            "instance not asked: {:?}",
+            server.recorded()
+        );
+        assert!(
+            server.recorded().iter().all(|p| !p.contains("/3/")),
+            "TMDB asked without a usable key: {:?}",
+            server.recorded()
+        );
+        let names: Vec<String> = app.search_results.iter().map(|it| it.name.clone()).collect();
+        assert_eq!(names, vec!["Film Istanza".to_string()]);
+    }
+
+    // NotRead waits for the key; Present then searches TMDB only, sheet stays open.
+    let present_server = TestServer::start(Arc::new(|target| {
+        let path = path_of(target);
+        if target.contains("/search=") {
+            Reply::ok(metas(&[("i1", "Film Istanza")]))
+        } else if path == "/3/search/multi" {
+            Reply::ok(search_body(vec![movie_result(
+                500,
+                "Film TMDB",
+                "en",
+                100,
+                10.0,
+                "2020-01-01",
+            )]))
+        } else if path == "/3/movie/500" {
+            Reply::ok(movie_details("tt0133093", "en", true))
+        } else {
+            Reply::status(404, "{}")
+        }
+    }));
+    let mut app = make_home_app(vec![], vec![]);
+    app.search_source = SearchSource::Tmdb;
+    app.tmdb_hosts = Some(TmdbHosts {
+        api: present_server.base_url.clone(),
+        images: present_server.base_url.clone(),
+    });
+    attach_client(&mut app, &present_server, &["cat"]);
+    app.search_query = "film".into();
+    app.trigger_search(&ctx, true);
+    assert_eq!(app.search_route(), SearchRoute::WaitKey);
+    assert!(app.search_submitted == "film");
+    assert!(
+        present_server
+            .recorded()
+            .iter()
+            .all(|p| !p.contains("/search=") && !p.contains("/3/")),
+        "asked before the key was read: {:?}",
+        present_server.recorded()
+    );
+    let painted = frame_texts(&mut app, &ctx, Vec2::new(1000.0, 1400.0), vec![]);
+    assert!(
+        painted.iter().any(|t| t == "Ricerca in corso..."),
+        "waiting for key not shown as loading: {painted:?}"
+    );
+    app.show_detail_modal = true;
+    app.selected_item_id = Some("l1".into());
+    let read = app.tmdb_read;
+    app.tx
+        .send(WorkerMsg::TmdbKeyRead {
+            read,
+            state: key_state("test-tmdb-key", "test-tmdb-token"),
+        })
+        .unwrap();
+    app.process_messages(&ctx);
+    assert!(app.show_detail_modal, "title sheet closed by the key read");
+    wait_search(&mut app, &ctx, "TMDB after key Present", |a| {
+        a.search_results.iter().any(|it| it.name == "Film TMDB")
+    });
+    assert!(app.show_detail_modal, "title sheet closed by the route refresh");
+    assert!(
+        present_server
+            .recorded()
+            .iter()
+            .all(|p| !p.contains("/search=")),
+        "instance asked after key Present: {:?}",
+        present_server.recorded()
+    );
+    assert!(present_server.tmdb_search_requests() >= 1);
+
+    // NotRead then Missing: nobody asked before, then the instance is asked.
+    let missing_server = TestServer::start(Arc::new(|target| {
+        if target.contains("/search=") {
+            Reply::ok(metas(&[("i1", "Film Istanza")]))
+        } else {
+            Reply::status(500, "{}")
+        }
+    }));
+    let mut app = make_home_app(vec![], vec![]);
+    app.search_source = SearchSource::Tmdb;
+    app.tmdb_hosts = Some(TmdbHosts {
+        api: missing_server.base_url.clone(),
+        images: missing_server.base_url.clone(),
+    });
+    attach_client(&mut app, &missing_server, &["cat"]);
+    app.search_query = "film".into();
+    app.trigger_search(&ctx, true);
+    assert_eq!(app.search_route(), SearchRoute::WaitKey);
+    assert!(
+        missing_server
+            .recorded()
+            .iter()
+            .all(|p| !p.contains("/search=") && !p.contains("/3/")),
+        "asked before the key was read: {:?}",
+        missing_server.recorded()
+    );
+    app.show_detail_modal = true;
+    app.selected_item_id = Some("l2".into());
+    let read = app.tmdb_read;
+    app.tx
+        .send(WorkerMsg::TmdbKeyRead {
+            read,
+            state: TmdbKeyState::Missing,
+        })
+        .unwrap();
+    app.process_messages(&ctx);
+    assert!(app.show_detail_modal, "title sheet closed by the key read");
+    wait_search(&mut app, &ctx, "instance after key Missing", |a| {
+        a.search_results.iter().any(|it| it.name == "Film Istanza")
+    });
+    assert!(app.show_detail_modal, "title sheet closed by the route refresh");
+    assert!(
+        missing_server
+            .recorded()
+            .iter()
+            .any(|p| p.contains("/search=")),
+        "instance not asked: {:?}",
+        missing_server.recorded()
+    );
+    assert!(
+        missing_server
+            .recorded()
+            .iter()
+            .all(|p| !p.contains("/3/")),
+        "TMDB asked with key Missing: {:?}",
+        missing_server.recorded()
+    );
+}
+
+#[test]
+fn solo_tmdb_mid_search_401_falls_back_while_429_and_500_paint_their_messages() {
+    let ctx = egui::Context::default();
+    crate::theme::load_fonts(&ctx);
+    let size = Vec2::new(1000.0, 1400.0);
+
+    // 401 in the middle: the key is rejected, the instance answers.
+    let rejected = TestServer::start(Arc::new(|target| {
+        let path = path_of(target);
+        if target.contains("/search=") {
+            Reply::ok(metas(&[("i1", "Film Istanza")]))
+        } else if path == "/3/search/multi" {
+            Reply::status(401, json!({"status_message": "Chiave rifiutata"}).to_string())
+        } else {
+            Reply::status(404, "{}")
+        }
+    }));
+    let mut app = make_home_app(vec![], vec![]);
+    app.search_source = SearchSource::Tmdb;
+    attach_client(&mut app, &rejected, &["cat"]);
+    attach_tmdb(&mut app, &rejected);
+    app.search_query = "film".into();
+    app.trigger_search(&ctx, true);
+    wait_search(&mut app, &ctx, "instance after 401", |a| {
+        a.search_results.iter().any(|it| it.name == "Film Istanza")
+    });
+    assert!(rejected.recorded().iter().any(|p| p.contains("/search=")));
+    assert!(rejected.tmdb_search_requests() >= 1);
+    let painted = frame_texts(&mut app, &ctx, size, vec![]);
+    assert!(
+        !painted
+            .iter()
+            .any(|t| t == "TMDB non risponde. Riprova tra poco."),
+        "failure message after 401: {painted:?}"
+    );
+    assert!(
+        !painted
+            .iter()
+            .any(|t| t == "TMDB ha ricevuto troppe richieste. Riprova tra poco."),
+        "limited message after 401: {painted:?}"
+    );
+    assert!(painted.iter().any(|t| t == "Film Istanza"), "painted: {painted:?}");
+
+    // 429 and 500: message painted, instance never asked.
+    for (status, message) in [
+        (429u16, "TMDB ha ricevuto troppe richieste. Riprova tra poco."),
+        (500u16, "TMDB non risponde. Riprova tra poco."),
+    ] {
+        let server = TestServer::start(Arc::new(move |target| {
+            let path = path_of(target);
+            if target.contains("/search=") {
+                Reply::ok(metas(&[("i1", "Film Istanza")]))
+            } else if path == "/3/search/multi" {
+                Reply::status(status, json!({"status_message": "Errore"}).to_string())
+            } else {
+                Reply::status(404, "{}")
+            }
+        }));
+        let mut app = make_home_app(vec![], vec![]);
+        app.search_source = SearchSource::Tmdb;
+        attach_client(&mut app, &server, &["cat"]);
+        attach_tmdb(&mut app, &server);
+        app.search_query = "film".into();
+        app.trigger_search(&ctx, true);
+        assert!(
+            pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
+                server.tmdb_search_requests() >= 1
+                    && !a.tmdb_searching
+                    && !a.search_loading
+            }),
+            "TMDB {status} did not settle"
+        );
+        assert_eq!(app.search_error.as_deref(), Some(message), "status {status}");
+        assert!(
+            server
+                .recorded()
+                .iter()
+                .all(|p| !p.contains("/search=")),
+            "instance asked on {status}: {:?}",
+            server.recorded()
+        );
+        let painted = frame_texts(&mut app, &ctx, size, vec![]);
+        assert!(
+            painted.iter().any(|t| t == message),
+            "message missing on {status}: {painted:?}"
+        );
+        assert!(
+            !painted.iter().any(|t| t == "Film Istanza"),
+            "instance title painted on {status}: {painted:?}"
+        );
+    }
+}
+
+#[test]
+fn jellyfin_without_packed_id_solo_tmdb_refuses_then_tmdb_starts_once_one_is_known() {
+    let ctx = egui::Context::default();
+    crate::theme::load_fonts(&ctx);
+    let size = Vec2::new(1000.0, 1400.0);
+    let tmdb = TestServer::start(Arc::new(|target| {
+        let path = path_of(target);
+        if path == "/3/search/multi" {
+            Reply::ok(search_body(vec![movie_result(
+                500,
+                "Film Packed",
+                "en",
+                100,
+                10.0,
+                "2020-01-01",
+            )]))
+        } else if path == "/3/movie/500" {
+            Reply::ok(movie_details("tt0133093", "en", true))
+        } else {
+            Reply::status(404, "{}")
+        }
+    }));
+    let jf = MockJellyfinServer::start().expect("mock jellyfin");
+    let mut app = make_home_app(vec![], vec![]);
+    let cfg = jf.default_config();
+    app.base_url = cfg.base_url.clone();
+    app.uuid = cfg.uuid.clone();
+    app.password = cfg.password.clone();
+    app.active_profile_id = cfg.active_profile_id.clone();
+    app.client = Some(Arc::new(AioStreamsClient::new(cfg)));
+    app.search_source = SearchSource::Tmdb;
+    attach_tmdb(&mut app, &tmdb);
+    app.search_query = "packed".into();
+    app.trigger_search(&ctx, true);
+    let cannot_open = "I titoli di TMDB non si possono ancora aprire: StreamFast aspetta i primi titoli dei tuoi cataloghi. Per cercare subito scegli Entrambi in Impostazioni, Esplorazione.";
+    assert_eq!(app.search_route(), SearchRoute::CannotOpen);
+    assert_eq!(app.search_error.as_deref(), Some(cannot_open));
+    assert!(!app.search_loading);
+    assert!(!app.tmdb_searching);
+    assert_eq!(tmdb.tmdb_search_requests(), 0, "TMDB asked without packed id");
+    assert!(
+        jf.requests().is_empty(),
+        "instance asked without packed id: {:?}",
+        jf.requests()
+    );
+    let painted = frame_texts(&mut app, &ctx, size, vec![]);
+    assert!(
+        painted.iter().any(|t| t == cannot_open),
+        "cannot-open message missing: {painted:?}"
+    );
+    assert!(
+        !painted.iter().any(|t| t == "Nessun risultato trovato."),
+        "empty text instead of the message: {painted:?}"
+    );
+
+    let known_packed = title_id(true, false, "tt0000001").unwrap();
+    app.title_index.add(&[CatalogItem {
+        id: known_packed,
+        media_type: "movie".into(),
+        name: "Titolo Noto".into(),
+        ..Default::default()
+    }]);
+    app.process_messages(&ctx);
+    let movie_id = title_id(true, false, "tt0133093").unwrap();
+    assert!(
+        pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
+            a.search_results.iter().any(|it| it.id == movie_id)
+        }),
+        "TMDB titles did not arrive: {:?}",
+        app.search_results
+    );
+    assert!(tmdb.tmdb_search_requests() >= 1);
+    assert!(
+        jf.requests().is_empty(),
+        "instance asked from the TMDB route: {:?}",
+        jf.requests()
+    );
 }

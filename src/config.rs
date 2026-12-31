@@ -256,6 +256,64 @@ mod tests {
     }
 
     #[test]
+    fn search_source_absent_and_unknown_load_both_and_all_values_roundtrip() {
+        use crate::types::SearchSource;
+        let base = std::env::var_os("STREAMFAST_TEST_TMPDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = base.join(format!(
+            "sf_cfg_{}_{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let path = dir.join("config.json");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            &path,
+            r#"{
+                "base_url": "https://example.com/jellyfin",
+                "uuid": "user5",
+                "password": "pw5",
+                "active_profile_id": "prof5"
+            }"#,
+        )
+        .unwrap();
+        let absent = load_config_at(&path).expect("old config should load");
+        assert_eq!(absent.search_source, SearchSource::Both);
+
+        fs::write(
+            &path,
+            r#"{
+                "base_url": "https://example.com/jellyfin",
+                "uuid": "user5",
+                "password": "pw5",
+                "active_profile_id": "prof5",
+                "search_source": "qualcosa-di-strano"
+            }"#,
+        )
+        .unwrap();
+        let unknown = load_config_at(&path).expect("unknown source must not fail the config");
+        assert_eq!(unknown.search_source, SearchSource::Both);
+
+        for (source, serialized) in [
+            (SearchSource::Both, "\"search_source\": \"both\""),
+            (SearchSource::Tmdb, "\"search_source\": \"tmdb\""),
+            (SearchSource::AioStreams, "\"search_source\": \"aiostreams\""),
+        ] {
+            let saved = AioConfig {
+                search_source: source,
+                ..unknown.clone()
+            };
+            save_config_at(&path, &saved).unwrap();
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(text.contains(serialized), "saved text missing {serialized}: {text}");
+            let loaded = load_config_at(&path).expect("saved config should load");
+            assert_eq!(loaded.search_source, source);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn old_tmdb_filter_booleans_convert_to_values() {
         use crate::types::TmdbFilters;
         use std::collections::BTreeSet;
