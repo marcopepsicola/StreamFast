@@ -55,3 +55,4 @@ C0052 | Controls over the video: test on the old code first, bar track, steady d
 C0053 | Style and icon checks over all of src: allowed lines with a reason, finding pub code only tests use | ui,egui,style-check,test,dead-code | 2026-12-31 | 2.5/T9 | -
 C0054 | Local results at every letter, server answers join without moving cards | search,ui,cache,profiles,concurrency,secrets | 2026-12-31 | 2.5/T17 | -
 C0055 | Home drawn from disk at start, refreshed without moving under the mouse | start,cache,ui,egui,scroll,profiles,secrets,test | 2026-12-31 | 2.5/T16 | -
+C0056 | Series sheet opened on the episode reached, late answers never undo the user | series,seasons,episodes,cache,ui,concurrency,profiles,test | 2026-12-31 | 2.5/T15 | -
