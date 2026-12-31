@@ -1106,4 +1106,142 @@ mod tests {
         assert!(!disk.contains("TOKEN2"));
         let _ = fs::remove_dir_all(&dir);
     }
+
+    fn watched_item(
+        id: &str,
+        imdb_id: Option<&str>,
+        directors: &[&str],
+        cast: &[&str],
+    ) -> CatalogItem {
+        CatalogItem {
+            id: id.into(),
+            media_type: "movie".into(),
+            name: id.into(),
+            imdb_id: imdb_id.map(str::to_string),
+            directors: directors.iter().map(|s| s.to_string()).collect(),
+            cast: cast.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn watched_round_trip_keeps_day_titles_and_people() {
+        let dir = temp_dir("watched_round");
+        let owner = crate::title_index::owner_key("https://base.example", "uuid-1", "profile-1");
+        let film = watched_item("m1", Some("tt1"), &["Bea Director"], &["Alice Actor"]);
+        let watched = WatchedTitles::from_items("2026-12-31", &[film.clone()]);
+        save_watched_in(&dir, &owner, &watched, &[]);
+        let path = watched_path(&dir, &owner);
+        assert!(path.exists());
+        assert_eq!(
+            path,
+            dir.join("home")
+                .join(format!("seen-{}.json", cache::hash_key(&owner)))
+        );
+        let loaded = load_watched_in(&dir, &owner);
+        assert_eq!(loaded, watched);
+        assert_eq!(loaded.day, "2026-12-31");
+        assert_eq!(loaded.titles.len(), 1);
+        assert!(loaded.contains(&film));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn watched_files_of_two_owners_never_read_each_other() {
+        let dir = temp_dir("watched_two_owners");
+        let owner_a = crate::title_index::owner_key("https://a.example", "uuid-a", "profile-a");
+        let owner_b = crate::title_index::owner_key("https://a.example", "uuid-a", "profile-b");
+        let a = WatchedTitles::from_items("2026-12-31", &[watched_item("a1", None, &["Bea"], &[])]);
+        let b = WatchedTitles::from_items("2026-12-30", &[watched_item("b1", None, &["Cara"], &[])]);
+        save_watched_in(&dir, &owner_a, &a, &[]);
+        save_watched_in(&dir, &owner_b, &b, &[]);
+        assert_eq!(load_watched_in(&dir, &owner_a), a);
+        assert_eq!(load_watched_in(&dir, &owner_b), b);
+        assert_eq!(
+            load_watched_in(
+                &dir,
+                &crate::title_index::owner_key("https://a.example", "uuid-a", "profile-c")
+            ),
+            WatchedTitles::default()
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn broken_watched_file_gives_default_and_is_deleted() {
+        let dir = temp_dir("watched_broken");
+        let owner = crate::title_index::owner_key("https://base.example", "uuid-1", "profile-1");
+        assert_eq!(load_watched_in(&dir, &owner), WatchedTitles::default());
+        let path = watched_path(&dir, &owner);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"{ not json").unwrap();
+        assert_eq!(load_watched_in(&dir, &owner), WatchedTitles::default());
+        assert!(!path.exists(), "broken watched file is deleted");
+        fs::write(&path, br#"{"titles": "wrong", "people": 3}"#).unwrap();
+        assert_eq!(load_watched_in(&dir, &owner), WatchedTitles::default());
+        assert!(!path.exists(), "wrong-shape watched file is deleted");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_in_removes_watched_file() {
+        let dir = temp_dir("watched_clear");
+        let owner = crate::title_index::owner_key("https://base.example", "uuid-1", "profile-1");
+        let watched =
+            WatchedTitles::from_items("2026-12-31", &[watched_item("m1", None, &["Bea"], &[])]);
+        save_watched_in(&dir, &owner, &watched, &[]);
+        let path = watched_path(&dir, &owner);
+        assert!(path.exists());
+        clear_in(&dir);
+        assert!(!path.exists());
+        assert_eq!(load_watched_in(&dir, &owner), WatchedTitles::default());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn watched_file_has_no_password_or_address_in_names_keys_or_bytes() {
+        let dir = temp_dir("watched_secrets");
+        let owner = crate::title_index::owner_key("https://base.example", "uuid-1", "profile-1");
+        let password = "s3cr3t-pass";
+        let secrets = vec![password.to_string(), "abc".to_string(), String::new()];
+        let clean = watched_item("keep-1", Some("tt1"), &["Bea Director"], &["Alice Actor"]);
+        let secret_director = format!("Bea {password}");
+        let secret_actor = format!("Alice {password}");
+        let named = watched_item(
+            "name-1",
+            None,
+            &[&secret_director],
+            &[&secret_actor],
+        );
+        let keyed_id = format!("film-{password}");
+        let keyed = watched_item(&keyed_id, None, &["Cara"], &[]);
+        let addressed = watched_item("https://host.example/film", None, &["Dino"], &[]);
+        let watched = WatchedTitles::from_items(
+            "2026-12-31",
+            &[clean.clone(), named.clone(), keyed.clone(), addressed.clone()],
+        );
+        save_watched_in(&dir, &owner, &watched, &secrets);
+
+        let raw = fs::read_to_string(watched_path(&dir, &owner)).expect("watched file");
+        assert!(!raw.contains(password), "password in file: {raw}");
+        assert!(!raw.contains("://"), "address in file: {raw}");
+        assert!(raw.contains("keep-1"), "clean key missing: {raw}");
+        assert!(raw.contains("bea director"), "clean name missing: {raw}");
+
+        let loaded = load_watched_in(&dir, &owner);
+        assert_eq!(loaded.day, "2026-12-31");
+        assert!(loaded.contains(&clean));
+        assert!(loaded.contains(&named));
+        assert!(!loaded.contains(&keyed));
+        assert!(!loaded.contains(&addressed));
+        assert_eq!(loaded.titles.len(), 2, "titles left without keys are dropped");
+        let saved: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let directors = saved["people"]["directors"].as_object().unwrap();
+        let actors = saved["people"]["actors"].as_object().unwrap();
+        assert!(directors.keys().all(|name| !name.contains(password)));
+        assert!(actors.keys().all(|name| !name.contains(password)));
+        assert_eq!(directors.get("bea director"), Some(&serde_json::json!(1)));
+        assert_eq!(actors.get("alice actor"), Some(&serde_json::json!(1)));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
