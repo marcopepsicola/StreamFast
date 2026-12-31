@@ -1651,6 +1651,108 @@ mod tests {
     }
 
     #[test]
+    fn facts_dates_and_names_rules_and_bad_shapes() {
+        let server = MockJellyfinServer::start().expect("mock jellyfin");
+        let client = mock_client(&server, key(None, Some(MOCK_TMDB_ACCESS_TOKEN)));
+        for (index, date) in [
+            json!(null),
+            json!(""),
+            json!("2026"),
+            json!("2026-02-30"),
+            json!("2026-01-15T00:00:00"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = format!("9100{:02}", index);
+            server.set_tmdb_title(false, &id, json!({"release_date": date}));
+            assert_eq!(
+                client.ask_facts(&FactsQuery::Title {
+                    series: false,
+                    tmdb_id: id.clone(),
+                }),
+                FactsOutcome::Answer(FactsAnswer::Dates(TitleDates::default())),
+                "film date {index}"
+            );
+            server.set_tmdb_title(true, &id, json!({"first_air_date": date}));
+            assert_eq!(
+                client.ask_facts(&FactsQuery::Title {
+                    series: true,
+                    tmdb_id: id,
+                }),
+                FactsOutcome::Answer(FactsAnswer::Dates(TitleDates::default())),
+                "series date {index}"
+            );
+        }
+
+        // Missing credits, cast entries without a name, trimmed and repeated names.
+        server.set_tmdb_title(false, "910099", json!({"release_date": "2020-02-29"}));
+        assert_eq!(
+            client.ask_facts(&FactsQuery::Title {
+                series: false,
+                tmdb_id: "910099".to_string(),
+            }),
+            FactsOutcome::Answer(FactsAnswer::Dates(TitleDates {
+                release_date: Some("2020-02-29".to_string()),
+                last_episode_date: None,
+                directors: Vec::new(),
+                cast: Vec::new(),
+            }))
+        );
+
+        server.set_tmdb_title(
+            false,
+            "910098",
+            json!({
+                "release_date": "2020-02-29",
+                "credits": {
+                    "crew": [
+                        {"job": "Producer", "name": "Prod One"},
+                        {"job": "Director", "name": "  Dir One  "},
+                        {"job": "Director", "name": "Dir One"},
+                        {"job": "Director", "name": ""},
+                        {"job": "Director", "name": "http://evil.example"},
+                        {"job": "Director"},
+                        {"job": "director", "name": "Lower Job"},
+                        {"job": "Director", "name": "Dir Three"}
+                    ],
+                    "cast": [
+                        {"name": "No Order A"},
+                        {"name": 42, "order": 0},
+                        {"order": 1},
+                        {"name": "Order Two", "order": 2},
+                        {"name": "Tie First", "order": 3},
+                        {"name": "Tie Second", "order": 3},
+                        {"name": "Order Two ", "order": 4},
+                        {"name": "https://bad", "order": 5},
+                        {"name": "Trim Me", "order": 6},
+                        {"name": "  Trim Me ", "order": 7},
+                        {"name": "Late", "order": 9}
+                    ]
+                }
+            }),
+        );
+        assert_eq!(
+            client.ask_facts(&FactsQuery::Title {
+                series: false,
+                tmdb_id: "910098".to_string(),
+            }),
+            FactsOutcome::Answer(FactsAnswer::Dates(TitleDates {
+                release_date: Some("2020-02-29".to_string()),
+                last_episode_date: None,
+                directors: vec!["Dir One".to_string(), "Dir Three".to_string()],
+                cast: vec![
+                    "Order Two".to_string(),
+                    "Tie First".to_string(),
+                    "Tie Second".to_string(),
+                    "Trim Me".to_string(),
+                    "Late".to_string(),
+                ],
+            }))
+        );
+    }
+
+    #[test]
     fn searches_walk_title_episode_and_still_fallback() {
         let t0 = Instant::now();
 
