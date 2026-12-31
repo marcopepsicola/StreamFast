@@ -77,7 +77,7 @@ fn frame_texts(out: &egui::FullOutput) -> Vec<String> {
     collect_output(out).1.into_iter().map(|t| t.text).collect()
 }
 
-fn text_rects(out: &egui::FullOutput, text: &str) -> Vec<Rect> {
+pub(super) fn text_rects(out: &egui::FullOutput, text: &str) -> Vec<Rect> {
     collect_output(out)
         .1
         .into_iter()
@@ -86,7 +86,7 @@ fn text_rects(out: &egui::FullOutput, text: &str) -> Vec<Rect> {
         .collect()
 }
 
-fn texture_rects(out: &egui::FullOutput, tex: egui::TextureId) -> Vec<Rect> {
+pub(super) fn texture_rects(out: &egui::FullOutput, tex: egui::TextureId) -> Vec<Rect> {
     fn walk(shape: &egui::epaint::Shape, tex: egui::TextureId, rects: &mut Vec<Rect>) {
         match shape {
             egui::epaint::Shape::Rect(r) if r.fill_texture_id == tex => rects.push(r.rect),
@@ -105,7 +105,7 @@ fn texture_rects(out: &egui::FullOutput, tex: egui::TextureId) -> Vec<Rect> {
     rects
 }
 
-fn inside(inner: Rect, outer: Rect) -> bool {
+pub(super) fn inside(inner: Rect, outer: Rect) -> bool {
     inner.min.x >= outer.min.x - 0.5
         && inner.min.y >= outer.min.y - 0.5
         && inner.max.x <= outer.max.x + 0.5

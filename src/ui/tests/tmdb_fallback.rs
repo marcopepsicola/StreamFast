@@ -16,7 +16,7 @@ use crate::types::{CatalogItem, CatalogRef, Episode, EpisodeOf, Manifest, Season
 
 use super::*;
 
-fn fake_hosts(server: &MockJellyfinServer) -> TmdbHosts {
+pub(super) fn fake_hosts(server: &MockJellyfinServer) -> TmdbHosts {
     let origin = server.images_origin().to_string();
     TmdbHosts {
         api: origin.clone(),
@@ -24,7 +24,7 @@ fn fake_hosts(server: &MockJellyfinServer) -> TmdbHosts {
     }
 }
 
-fn present_key_state() -> TmdbKeyState {
+pub(super) fn present_key_state() -> TmdbKeyState {
     let body = serde_json::json!({
         "success": true,
         "data": {"userData": {
@@ -41,14 +41,14 @@ fn present_key_state() -> TmdbKeyState {
     state
 }
 
-fn tmdb_client_for(server: &MockJellyfinServer, state: &TmdbKeyState) -> Arc<TmdbClient> {
+pub(super) fn tmdb_client_for(server: &MockJellyfinServer, state: &TmdbKeyState) -> Arc<TmdbClient> {
     let TmdbKeyState::Present(key) = state else {
         panic!("fixture must be Present");
     };
     Arc::new(TmdbClient::new(fake_hosts(server), key.clone()))
 }
 
-fn fallback_home_app(
+pub(super) fn fallback_home_app(
     server: &MockJellyfinServer,
     catalogs: Vec<(&str, &str)>,
     rows: Vec<(&str, Vec<CatalogItem>)>,
@@ -75,7 +75,7 @@ fn jellyfin_app(server: &MockJellyfinServer) -> StreamFastApp {
     app
 }
 
-fn login_tmdb_app(server: &MockJellyfinServer, ctx: &egui::Context) -> StreamFastApp {
+pub(super) fn login_tmdb_app(server: &MockJellyfinServer, ctx: &egui::Context) -> StreamFastApp {
     let mut app = jellyfin_app(server);
     app.tmdb_hosts = Some(fake_hosts(server));
     app.connect(ctx);
@@ -83,7 +83,7 @@ fn login_tmdb_app(server: &MockJellyfinServer, ctx: &egui::Context) -> StreamFas
     app
 }
 
-fn wait_login_ready(app: &mut StreamFastApp, ctx: &egui::Context) {
+pub(super) fn wait_login_ready(app: &mut StreamFastApp, ctx: &egui::Context) {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         app.process_messages(ctx);
@@ -106,7 +106,7 @@ fn wait_login_ready(app: &mut StreamFastApp, ctx: &egui::Context) {
     }
 }
 
-fn wait_key_state(
+pub(super) fn wait_key_state(
     app: &mut StreamFastApp,
     ctx: &egui::Context,
     mut ready: impl FnMut(&TmdbKeyState) -> bool,
@@ -126,7 +126,7 @@ fn wait_key_state(
     }
 }
 
-fn clear_home(app: &mut StreamFastApp) {
+pub(super) fn clear_home(app: &mut StreamFastApp) {
     app.catalog_queue.clear();
     app.catalog_rows.clear();
     app.page_titles = PageTitles::default();
@@ -143,7 +143,7 @@ fn clear_home(app: &mut StreamFastApp) {
     app.images.clear();
 }
 
-fn set_home_item(app: &mut StreamFastApp, item: CatalogItem) {
+pub(super) fn set_home_item(app: &mut StreamFastApp, item: CatalogItem) {
     clear_home(app);
     let items = vec![item.clone()];
     app.page_titles.add(&items);
@@ -170,13 +170,13 @@ fn set_home_item(app: &mut StreamFastApp, item: CatalogItem) {
     app.selected_item_id = None;
 }
 
-fn open_sheet(app: &mut StreamFastApp, item: &CatalogItem) {
+pub(super) fn open_sheet(app: &mut StreamFastApp, item: &CatalogItem) {
     app.items_by_id.insert(item.id.clone(), item.clone());
     app.selected_item_id = Some(item.id.clone());
     app.show_detail_modal = true;
 }
 
-fn run_draw_frame(app: &mut StreamFastApp, ctx: &egui::Context, size: Vec2) -> egui::FullOutput {
+pub(super) fn run_draw_frame(app: &mut StreamFastApp, ctx: &egui::Context, size: Vec2) -> egui::FullOutput {
     run_frame(ctx, size, vec![], |ctx| app.draw_frame(ctx))
 }
 
@@ -267,11 +267,11 @@ fn pump_until_painted(
     }
 }
 
-fn request_path(target: &str) -> &str {
+pub(super) fn request_path(target: &str) -> &str {
     target.split('?').next().unwrap_or("")
 }
 
-fn api_requests(server: &MockJellyfinServer) -> Vec<RecordedRequest> {
+pub(super) fn api_requests(server: &MockJellyfinServer) -> Vec<RecordedRequest> {
     server
         .requests()
         .into_iter()
@@ -868,6 +868,12 @@ fn test_4_scrolled_home_asks_tmdb_only_for_banner_and_resume_titles() {
         tmdb_id: Some("500005".into()),
         ..Default::default()
     };
+    let today_text = crate::tmdb_titles::today();
+    let this_year = today_text[..4].to_string();
+    let base = server.base_url().to_string();
+    let row_poster = format!(
+        "{base}/Items/{MOVIE_NO_LOGO}/Images/Primary?maxWidth=500&quality=78"
+    );
     let mut row_items = Vec::new();
     row_items.push(hero.clone());
     for j in 0..19 {
@@ -876,6 +882,8 @@ fn test_4_scrolled_home_asks_tmdb_only_for_banner_and_resume_titles() {
             media_type: "movie".into(),
             name: format!("Riga Zero {j}"),
             tmdb_id: Some(format!("6000{j:02}")),
+            release_info: Some(this_year.clone()),
+            poster: Some(row_poster.clone()),
             ..Default::default()
         });
     }
@@ -886,6 +894,8 @@ fn test_4_scrolled_home_asks_tmdb_only_for_banner_and_resume_titles() {
             media_type: "movie".into(),
             name: format!("Riga Uno {j}"),
             tmdb_id: Some(format!("6100{j:02}")),
+            release_info: Some(this_year.clone()),
+            poster: Some(row_poster.clone()),
             ..Default::default()
         });
     }
@@ -896,6 +906,8 @@ fn test_4_scrolled_home_asks_tmdb_only_for_banner_and_resume_titles() {
             media_type: "movie".into(),
             name: format!("Riga Due {j}"),
             tmdb_id: Some(format!("6200{j:02}")),
+            release_info: Some(this_year.clone()),
+            poster: Some(row_poster.clone()),
             ..Default::default()
         });
     }
@@ -924,14 +936,27 @@ fn test_4_scrolled_home_asks_tmdb_only_for_banner_and_resume_titles() {
         ],
         |ctx| app.draw_frame(ctx),
     );
-    for _ in 0..15 {
-        let _ = run_draw_frame(&mut app, &ctx, size);
+    let screen = Rect::from_min_size(Pos2::ZERO, size);
+    let scroll_started = Instant::now();
+    let mut in_view_posters: Vec<String> = Vec::new();
+    while scroll_started.elapsed() < Duration::from_millis(1500) {
+        let out = run_draw_frame(&mut app, &ctx, size);
+        let ids = super::image_timing::in_view_texture_ids(&out, screen);
+        for id in ids {
+            let name = super::image_timing::texture_name(&ctx, id);
+            if let Some(item_id) = name.strip_prefix("poster_") {
+                if !in_view_posters.iter().any(|seen| seen == item_id) {
+                    in_view_posters.push(item_id.to_string());
+                }
+            }
+        }
         thread::sleep(Duration::from_millis(10));
     }
     let apis = api_requests(&server);
     let mut paths: Vec<String> = apis
         .iter()
         .map(|r| request_path(&r.target).to_string())
+        .filter(|path| path.ends_with("/images"))
         .collect();
     paths.sort();
     paths.dedup();
@@ -952,6 +977,37 @@ fn test_4_scrolled_home_asks_tmdb_only_for_banner_and_resume_titles() {
             "asked more than once: {path}"
         );
     }
+    let mut all_items: Vec<CatalogItem> = app
+        .catalog_rows
+        .values()
+        .flat_map(|items| items.iter().cloned())
+        .collect();
+    all_items.extend(app.resume_items.iter().cloned());
+    let mut facts = Vec::new();
+    for request in &apis {
+        let path = request_path(&request.target).to_string();
+        if path.ends_with("/images") {
+            continue;
+        }
+        assert!(
+            super::label_facts::is_facts_path(&path),
+            "unexpected TMDB path: {path}"
+        );
+        facts.push(path.clone());
+        let key = path.rsplit('/').next().unwrap_or("");
+        let owner = all_items
+            .iter()
+            .find(|item| {
+                item.tmdb_id.as_deref() == Some(key) || item.imdb_id.as_deref() == Some(key)
+            })
+            .unwrap_or_else(|| panic!("facts request without a title: {path}"));
+        assert!(
+            in_view_posters.iter().any(|id| id == &owner.id),
+            "facts asked for {}, whose poster was not in view: {in_view_posters:?}",
+            owner.name
+        );
+    }
+    assert!(!facts.is_empty(), "no facts request for the posters in view");
     assert!(
         !app.images
             .wanted()
@@ -1216,7 +1272,7 @@ fn test_7_rejected_key_shows_state_text_and_stops_requests() {
 
 /// Waits for pictures and saves in progress: each writes a temporary file that disappears while
 /// the folder is read.
-fn wait_saves_end(app: &mut StreamFastApp, ctx: &egui::Context) {
+pub(super) fn wait_saves_end(app: &mut StreamFastApp, ctx: &egui::Context) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while app.images.in_flight() > 0 || app.catalogs_saver.is_some() || app.titles_saver.is_some()
     {
