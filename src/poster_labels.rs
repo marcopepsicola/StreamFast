@@ -2,9 +2,12 @@
 //! Pure: no UI, network, clock, files or logging.
 
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::label_facts::{LabelFacts, Step, TitleRef, MAX_OPEN_FACTS};
+use crate::tmdb_search::{valid_imdb_id, valid_tmdb_id, FactsOutcome, FactsQuery, TitleDates};
 use crate::tmdb_titles::days_between;
 use crate::types::CatalogItem;
 use crate::ui::is_series;
@@ -14,6 +17,8 @@ pub const NEW_EPISODES_DAYS: i64 = 14;
 pub const LEADING_ACTORS: usize = 3;
 pub const MIN_TITLES_FOR_ACTOR: usize = 2;
 pub const MIN_TITLES_FOR_DIRECTOR: usize = 1;
+/// How long a poster must stay in view before its facts are asked.
+pub const IN_VIEW_FOR: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PosterLabel {
@@ -56,6 +61,18 @@ impl WatchedPeople {
     pub fn remove_title(&mut self, directors: &[String], cast: &[String]) {
         uncount_names(&mut self.directors, directors);
         uncount_names(&mut self.actors, cast);
+    }
+
+    /// Whether some director was watched at least `MIN_TITLES_FOR_DIRECTOR` times.
+    pub fn has_director(&self) -> bool {
+        self.directors
+            .values()
+            .any(|&count| count >= MIN_TITLES_FOR_DIRECTOR)
+    }
+
+    /// Whether some actor was watched at least `MIN_TITLES_FOR_ACTOR` times.
+    pub fn has_actor(&self) -> bool {
+        self.actors.values().any(|&count| count >= MIN_TITLES_FOR_ACTOR)
     }
 }
 
@@ -275,6 +292,65 @@ pub fn pick_label(title: &TitleFacts<'_>, watched: &WatchedPeople, today: &str) 
     None
 }
 
+/// Whether TMDB's facts for this title could add a label the instance cannot give.
+pub fn needs_facts(
+    item: &CatalogItem,
+    already_watched: bool,
+    has_director: bool,
+    has_actor: bool,
+    today: &str,
+) -> bool {
+    let has_tmdb = item.tmdb_id.as_deref().is_some_and(valid_tmdb_id);
+    let has_imdb = item.imdb_id.as_deref().is_some_and(valid_imdb_id);
+    if !has_tmdb && !has_imdb {
+        return false;
+    }
+    if item.episode_of.is_some() {
+        return false;
+    }
+    if let Some(date) = item.release_date.as_deref() {
+        if recent_date(date, today, NEW_RELEASE_DAYS) {
+            return false;
+        }
+    }
+    if is_series(&item.media_type) {
+        return !item.series_ended;
+    }
+    let date_missing_or_january = item
+        .release_date
+        .as_deref()
+        .map_or(true, |date| date.is_empty() || is_january_first(date));
+    if date_missing_or_january && year_is_recent(item, today) {
+        return true;
+    }
+    !already_watched
+        && ((item.directors.is_empty() && has_director)
+            || (item.cast.is_empty() && has_actor))
+}
+
+fn year_is_recent(item: &CatalogItem, today: &str) -> bool {
+    let Some(today_year) = first_four_digits(today) else {
+        return false;
+    };
+    let Some(year) = item
+        .release_date
+        .as_deref()
+        .and_then(first_four_digits)
+        .or_else(|| item.release_info.as_deref().and_then(first_four_digits))
+    else {
+        return false;
+    };
+    year == today_year || year + 1 == today_year
+}
+
+fn first_four_digits(text: &str) -> Option<i64> {
+    let head = text.get(..4)?;
+    if !head.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    head.parse().ok()
+}
+
 /// The facts a label text came from, with that text; `text` is `None` when no label applies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct KnownLabel {
@@ -285,6 +361,10 @@ struct KnownLabel {
     progress: bool,
     directors: Vec<String>,
     cast: Vec<String>,
+    series_ended: bool,
+    release_info: Option<String>,
+    episode_of: bool,
+    needs: bool,
     text: Option<String>,
 }
 
@@ -297,7 +377,27 @@ impl KnownLabel {
             && self.progress == item.progress_percent.is_some()
             && self.directors == item.directors
             && self.cast == item.cast
+            && self.series_ended == item.series_ended
+            && self.release_info == item.release_info
+            && self.episode_of == item.episode_of.is_some()
     }
+}
+
+/// A poster in view whose label may need TMDB's facts.
+#[derive(Debug, Clone)]
+struct InView {
+    id: String,
+    title: TitleRef,
+    since: Instant,
+    frame: u64,
+    known_until: u64,
+}
+
+/// The queries to send now and the wait until another poster becomes due.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Due {
+    pub ask: Vec<FactsQuery>,
+    pub next_in: Option<Duration>,
 }
 
 /// The label text of each title, worked out once and redone when its facts, the day or the profile change.
@@ -307,6 +407,12 @@ pub struct PosterLabels {
     today: String,
     watched: WatchedTitles,
     known: HashMap<String, KnownLabel>,
+    has_director: bool,
+    has_actor: bool,
+    facts: LabelFacts,
+    view: Vec<InView>,
+    frame_no: u64,
+    frame_at: Option<Instant>,
     #[cfg(test)]
     worked_out: usize,
 }
@@ -325,6 +431,12 @@ impl PosterLabels {
             today: String::new(),
             watched: WatchedTitles::default(),
             known: HashMap::new(),
+            has_director: false,
+            has_actor: false,
+            facts: LabelFacts::default(),
+            view: Vec::new(),
+            frame_no: 0,
+            frame_at: None,
             #[cfg(test)]
             worked_out: 0,
         }
@@ -347,7 +459,48 @@ impl PosterLabels {
         if self.watched.titles != watched.titles || self.watched.people != watched.people {
             self.known.clear();
         }
+        self.has_director = watched.people.has_director();
+        self.has_actor = watched.people.has_actor();
         self.watched = watched;
+    }
+
+    pub fn facts(&self) -> &LabelFacts {
+        &self.facts
+    }
+
+    pub fn set_facts(&mut self, facts: LabelFacts) {
+        self.facts = facts;
+        self.known.clear();
+        for entry in &mut self.view {
+            entry.known_until = 0;
+        }
+    }
+
+    pub fn start(&mut self, query: &FactsQuery) -> bool {
+        self.facts.start(query)
+    }
+
+    pub fn finish(
+        &mut self,
+        query: &FactsQuery,
+        outcome: &FactsOutcome,
+        now_secs: u64,
+        now: Instant,
+    ) -> bool {
+        let changed = self.facts.finish(query, outcome, now_secs, now);
+        if changed {
+            self.known.clear();
+        }
+        changed
+    }
+
+    pub fn drop_open(&mut self, query: &FactsQuery) {
+        self.facts.drop_open(query);
+    }
+
+    pub fn begin_frame(&mut self, now: Instant) {
+        self.frame_no = self.frame_no.wrapping_add(1);
+        self.frame_at = Some(now);
     }
 
     pub fn text_for(&mut self, item: &CatalogItem) -> Option<&str> {
@@ -356,14 +509,54 @@ impl PosterLabels {
         }
         let hit = matches!(self.known.get(&item.id), Some(known) if known.matches(item));
         if !hit {
+            let is_series_item = is_series(&item.media_type);
+            let already_watched =
+                self.watched.contains(item) || item.progress_percent.is_some();
+            let needs = needs_facts(
+                item,
+                already_watched,
+                self.has_director,
+                self.has_actor,
+                &self.today,
+            );
+            let tmdb: Option<&TitleDates> = if needs {
+                let title_ref = TitleRef {
+                    series: is_series_item,
+                    tmdb_id: item.tmdb_id.clone(),
+                    imdb_id: item.imdb_id.clone(),
+                };
+                self.facts.dates_for(&title_ref)
+            } else {
+                None
+            };
+            let item_date = item.release_date.as_deref();
+            let release_date = if item_date
+                .map_or(true, |date| date.is_empty() || is_january_first(date))
+            {
+                tmdb.and_then(|dates| dates.release_date.as_deref())
+                    .filter(|date| !date.is_empty())
+                    .or(item_date)
+            } else {
+                item_date
+            };
+            let directors: &[String] = if item.directors.is_empty() {
+                tmdb.map(|dates| dates.directors.as_slice()).unwrap_or(&[])
+            } else {
+                &item.directors
+            };
+            let cast: &[String] = if item.cast.is_empty() {
+                tmdb.map(|dates| dates.cast.as_slice()).unwrap_or(&[])
+            } else {
+                &item.cast
+            };
+            let last_episode_date = tmdb.and_then(|dates| dates.last_episode_date.as_deref());
             let facts = TitleFacts {
-                is_series: is_series(&item.media_type),
-                already_watched: self.watched.contains(item)
-                    || item.progress_percent.is_some(),
-                release_date: item.release_date.as_deref(),
-                last_episode_date: None,
-                directors: &item.directors,
-                cast: &item.cast,
+                is_series: is_series_item,
+                already_watched,
+                release_date,
+                last_episode_date,
+                directors,
+                cast,
             };
             let text = pick_label(&facts, &self.watched.people, &self.today)
                 .map(|label| label.text());
@@ -372,23 +565,132 @@ impl PosterLabels {
                 self.worked_out += 1;
             }
             let known = KnownLabel {
-                is_series: facts.is_series,
+                is_series: is_series_item,
                 release_date: item.release_date.clone(),
                 imdb_id: item.imdb_id.clone(),
                 tmdb_id: item.tmdb_id.clone(),
                 progress: item.progress_percent.is_some(),
                 directors: item.directors.clone(),
                 cast: item.cast.clone(),
+                series_ended: item.series_ended,
+                release_info: item.release_info.clone(),
+                episode_of: item.episode_of.is_some(),
+                needs,
                 text,
             };
             self.known.insert(item.id.clone(), known);
         }
-        self.known.get(&item.id).and_then(|known| known.text.as_deref())
+        let needs = self
+            .known
+            .get(&item.id)
+            .map(|known| known.needs)
+            .unwrap_or(false);
+        if needs {
+            self.note_in_view(item);
+        }
+        self.known
+            .get(&item.id)
+            .and_then(|known| known.text.as_deref())
     }
 
+    fn note_in_view(&mut self, item: &CatalogItem) {
+        let Some(frame_at) = self.frame_at else {
+            return;
+        };
+        let series = is_series(&item.media_type);
+        if let Some(entry) = self.view.iter_mut().find(|entry| entry.id == item.id) {
+            entry.frame = self.frame_no;
+            if entry.title.series != series
+                || entry.title.tmdb_id.as_deref() != item.tmdb_id.as_deref()
+                || entry.title.imdb_id.as_deref() != item.imdb_id.as_deref()
+            {
+                entry.title = TitleRef {
+                    series,
+                    tmdb_id: item.tmdb_id.clone(),
+                    imdb_id: item.imdb_id.clone(),
+                };
+                entry.since = frame_at;
+                entry.known_until = 0;
+            }
+        } else {
+            self.view.push(InView {
+                id: item.id.clone(),
+                title: TitleRef {
+                    series,
+                    tmdb_id: item.tmdb_id.clone(),
+                    imdb_id: item.imdb_id.clone(),
+                },
+                since: frame_at,
+                frame: self.frame_no,
+                known_until: 0,
+            });
+        }
+    }
+
+    /// Called after drawing: drops posters not seen this frame and picks the
+    /// queries of the posters in view long enough, within the free places.
+    pub fn due(&mut self, now_secs: u64) -> Due {
+        if !self.enabled || self.view.is_empty() {
+            return Due::default();
+        }
+        let Some(frame_at) = self.frame_at else {
+            return Due::default();
+        };
+        let frame = self.frame_no;
+        self.view.retain(|entry| entry.frame == frame);
+        if self.view.is_empty() {
+            return Due::default();
+        }
+        let mut ask = Vec::new();
+        let mut budget = MAX_OPEN_FACTS.saturating_sub(self.facts.open_count());
+        let mut next_in: Option<Duration> = None;
+        for index in 0..self.view.len() {
+            let age = frame_at.saturating_duration_since(self.view[index].since);
+            if age < IN_VIEW_FOR {
+                let left = IN_VIEW_FOR - age;
+                next_in = Some(match next_in {
+                    Some(current) if current <= left => current,
+                    _ => left,
+                });
+                continue;
+            }
+            if now_secs < self.view[index].known_until {
+                continue;
+            }
+            match self
+                .facts
+                .next_step(&self.view[index].title, now_secs, frame_at)
+            {
+                Step::Known { until } => {
+                    self.view[index].known_until = until;
+                }
+                Step::Ask(query) => {
+                    if budget > 0 && self.facts.start(&query) {
+                        budget -= 1;
+                        ask.push(query);
+                    }
+                }
+                Step::Wait | Step::Nothing => {}
+            }
+        }
+        Due { ask, next_in }
+    }
+
+    /// Clears the profile's watched titles and remembered labels; the TMDB
+    /// facts stay, because they are about titles and not about a profile.
     pub fn forget(&mut self) {
         self.known.clear();
         self.watched = WatchedTitles::default();
+        self.has_director = false;
+        self.has_actor = false;
+    }
+
+    pub fn forget_facts(&mut self) {
+        self.facts.forget();
+        self.known.clear();
+        for entry in &mut self.view {
+            entry.known_until = 0;
+        }
     }
 }
 

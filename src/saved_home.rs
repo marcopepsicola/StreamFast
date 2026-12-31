@@ -83,7 +83,7 @@ fn watched_path(dir: &Path, owner: &str) -> PathBuf {
     home_dir(dir).join(format!("seen-{}.json", cache::hash_key(owner)))
 }
 
-fn contains_secret(url: &str, secrets: &[String]) -> bool {
+pub(crate) fn contains_secret(url: &str, secrets: &[String]) -> bool {
     secrets.iter().any(|s| {
         if s.chars().count() < 4 {
             return false;
