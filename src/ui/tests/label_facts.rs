@@ -1873,3 +1873,29 @@ fn settled_labels_request_no_repaint() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn limit_or_rejection_after_a_profile_change_still_counts_for_the_same_key() {
+    let server = MockJellyfinServer::start().expect("mock jellyfin");
+    let query = FactsQuery::Title {
+        series: true,
+        tmdb_id: "970001".into(),
+    };
+    for outcome in [
+        FactsOutcome::Limited(Duration::from_secs(7)),
+        FactsOutcome::Rejected,
+    ] {
+        let mut app = fallback_home_app(&server, vec![("c0", "Serie")], vec![("c0", vec![])]);
+        // What a profile change does to the labels when the connection stays the same.
+        app.poster_labels.forget();
+        let (read, gen) = (app.tmdb_read, app.generation);
+        app.on_label_facts(read, gen, query.clone(), outcome.clone());
+        if outcome == FactsOutcome::Rejected {
+            assert_eq!(app.tmdb_key, TmdbKeyState::Rejected);
+            assert!(app.tmdb_client.is_none());
+        } else {
+            assert!(app.tmdb_searches.paused_for(Instant::now()).is_some());
+        }
+        assert_eq!(app.poster_labels.facts().open_count(), 0);
+    }
+}

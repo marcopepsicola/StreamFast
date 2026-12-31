@@ -106,10 +106,7 @@ impl StreamFastApp {
         query: FactsQuery,
         outcome: FactsOutcome,
     ) {
-        if gen != self.generation
-            || read != self.tmdb_read
-            || !self.poster_labels.answer_is_current(&query)
-        {
+        if gen != self.generation || read != self.tmdb_read {
             self.poster_labels.drop_open(&query);
             return;
         }
@@ -123,6 +120,12 @@ impl StreamFastApp {
                 self.tmdb_searches.pause(*d, now);
             }
             _ => {}
+        }
+        // A profile change without a new connection keeps the key: its 429 and 401 count
+        // above, its data are dropped and the new profile asks again.
+        if !self.poster_labels.answer_is_current(&query) {
+            self.poster_labels.drop_open(&query);
+            return;
         }
         self.poster_labels.finish(&query, &outcome, now_secs(), now);
     }
