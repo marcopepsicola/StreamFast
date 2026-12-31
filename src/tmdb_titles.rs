@@ -101,6 +101,44 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (year, month, day)
 }
 
+// Civil date to days since 1970-01-01, Howard Hinnant's days-from-civil.
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let mut y = year;
+    let m = month as i64;
+    let d = day as i64;
+    if m <= 2 {
+        y -= 1;
+    }
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Whole days from `earlier` to `later`; each text starts with a YYYY-MM-DD date.
+/// Returns `None` unless both are valid calendar dates.
+pub(crate) fn days_between(earlier: &str, later: &str) -> Option<i64> {
+    let earlier = parse_date_days(earlier)?;
+    let later = parse_date_days(later)?;
+    Some(later - earlier)
+}
+
+fn parse_date_days(s: &str) -> Option<i64> {
+    let head = s.get(..10)?;
+    if !valid_date(head) {
+        return None;
+    }
+    let year: i64 = head[0..4].parse().ok()?;
+    let month: u32 = head[5..7].parse().ok()?;
+    let day: u32 = head[8..10].parse().ok()?;
+    let days = days_from_civil(year, month, day);
+    if civil_from_days(days) != (year, month, day) {
+        return None;
+    }
+    Some(days)
+}
+
 fn valid_date(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() == 10
@@ -1181,6 +1219,40 @@ mod tests {
         assert_eq!(date_from_days(19_783), "2024-03-01");
         let value = today();
         assert!(valid_date(&value), "today {value} is YYYY-MM-DD");
+    }
+
+    #[test]
+    fn days_between_counts_zero_one_and_negative() {
+        assert_eq!(days_between("2026-12-01", "2026-12-01"), Some(0));
+        assert_eq!(days_between("2026-12-01", "2026-12-02"), Some(1));
+        assert_eq!(days_between("2026-12-02", "2026-12-01"), Some(-1));
+    }
+
+    #[test]
+    fn days_between_spans_leap_day_and_year_end() {
+        assert_eq!(days_between("2024-02-28", "2024-03-01"), Some(2));
+        assert_eq!(days_between("2025-12-31", "2026-01-01"), Some(1));
+        assert_eq!(days_between("2024-12-31", "2025-01-01"), Some(1));
+    }
+
+    #[test]
+    fn days_between_ignores_time_suffix() {
+        assert_eq!(
+            days_between("2026-12-01T00:00:00.000Z", "2026-12-02T10:30:00.000Z"),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn days_between_refuses_impossible_short_empty_and_non_ascii() {
+        assert_eq!(days_between("2026-02-30", "2026-03-01"), None);
+        assert_eq!(days_between("2026-02-29", "2026-03-01"), None);
+        assert_eq!(days_between("2026-13-01", "2026-12-01"), None);
+        assert_eq!(days_between("2026-00-10", "2026-12-01"), None);
+        assert_eq!(days_between("", "2026-12-01"), None);
+        assert_eq!(days_between("2026-12-0", "2026-12-01"), None);
+        assert_eq!(days_between("2026-01-0é", "2026-12-01"), None);
+        assert_eq!(days_between("2026-12-01", "2026-12-0é"), None);
     }
 
     #[test]
