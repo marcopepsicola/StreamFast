@@ -1478,4 +1478,504 @@ mod tests {
         assert_eq!(labels.text_for(&movie), None);
         assert_eq!(labels.worked_out, 5);
     }
+
+    const FACT_NOW: u64 = 1_000_000_000;
+
+    fn store_fact_dates(facts: &mut LabelFacts, is_series: bool, tmdb: &str, dates: TitleDates) {
+        let query = FactsQuery::Title {
+            series: is_series,
+            tmdb_id: tmdb.to_string(),
+        };
+        assert!(facts.start(&query));
+        facts.finish(
+            &query,
+            &FactsOutcome::Answer(crate::tmdb_search::FactsAnswer::Dates(dates)),
+            FACT_NOW,
+            Instant::now(),
+        );
+    }
+
+    fn item_with_tmdb(id: &str, is_series_item: bool, tmdb: &str) -> CatalogItem {
+        let mut item = cached_item(id, None, &[], &[]);
+        if is_series_item {
+            item.media_type = "series".to_string();
+        }
+        item.tmdb_id = Some(tmdb.to_string());
+        item
+    }
+
+    fn needs_film() -> CatalogItem {
+        let mut item = cached_item("f", None, &[], &[]);
+        item.tmdb_id = Some("5".to_string());
+        item
+    }
+
+    #[test]
+    fn needs_facts_requires_an_id_and_skips_episode_cards_and_recent_release() {
+        let mut item = cached_item("f", None, &[], &[]);
+        assert!(!needs_facts(&item, false, false, false, TODAY));
+        item.tmdb_id = Some("abc".to_string());
+        item.imdb_id = Some("ttx".to_string());
+        assert!(!needs_facts(&item, false, false, false, TODAY));
+        item.tmdb_id = None;
+        item.imdb_id = Some("tt5".to_string());
+        item.release_date = Some("2020-05-05".to_string());
+        assert!(!needs_facts(&item, false, false, false, TODAY));
+        item.series_ended = true;
+        item.media_type = "series".to_string();
+        assert!(!needs_facts(&item, false, false, false, TODAY));
+        item.media_type = "movie".to_string();
+        item.series_ended = false;
+        item.episode_of = Some(crate::types::EpisodeOf {
+            series_id: "s".to_string(),
+            season: Some(1),
+            number: Some(2),
+        });
+        assert!(!needs_facts(&item, false, false, false, TODAY));
+        item.episode_of = None;
+        item.release_date = Some("2026-12-30".to_string());
+        item.media_type = "series".to_string();
+        assert!(!needs_facts(&item, false, false, false, TODAY));
+        item.media_type = "movie".to_string();
+        item.release_date = Some("2026-12-30".to_string());
+        assert!(!needs_facts(&item, false, true, true, TODAY));
+    }
+
+    #[test]
+    fn needs_facts_series_follows_series_ended() {
+        let mut item = item_with_tmdb("s", true, "5");
+        item.release_date = Some("2020-05-05".to_string());
+        assert!(needs_facts(&item, false, false, false, TODAY));
+        item.series_ended = true;
+        assert!(!needs_facts(&item, false, false, false, TODAY));
+    }
+
+    #[test]
+    fn needs_facts_film_date_year_limits() {
+        let mut item = needs_film();
+        // This year, missing date.
+        item.release_info = Some("2026".to_string());
+        assert!(needs_facts(&item, false, false, false, TODAY));
+        // Last year, missing date.
+        item.release_info = Some("2025-05-01".to_string());
+        assert!(needs_facts(&item, false, false, false, TODAY));
+        // The year before.
+        item.release_info = Some("2024".to_string());
+        assert!(!needs_facts(&item, false, false, false, TODAY));
+        // Unknown year.
+        item.release_info = None;
+        assert!(!needs_facts(&item, false, false, false, TODAY));
+        item.release_info = Some("soon".to_string());
+        assert!(!needs_facts(&item, false, false, false, TODAY));
+        // A January first date takes its year from release_date.
+        item.release_date = Some("2026-01-01".to_string());
+        assert!(needs_facts(&item, false, false, false, TODAY));
+        item.release_date = Some("2025-01-01".to_string());
+        assert!(needs_facts(&item, false, false, false, TODAY));
+        item.release_date = Some("2024-01-01".to_string());
+        assert!(!needs_facts(&item, false, false, false, TODAY));
+        // release_date wins over release_info for the year.
+        item.release_date = Some("2024-01-01".to_string());
+        item.release_info = Some("2026".to_string());
+        assert!(!needs_facts(&item, false, false, false, TODAY));
+        // A good date is left alone by the year rule.
+        item.release_date = Some("2026-05-05".to_string());
+        assert!(!needs_facts(&item, false, false, false, TODAY));
+    }
+
+    #[test]
+    fn needs_facts_film_people_conditions_each_alone() {
+        let mut item = needs_film();
+        item.release_date = Some("2020-05-05".to_string());
+        // Director condition alone.
+        assert!(needs_facts(&item, false, true, false, TODAY));
+        assert!(!needs_facts(&item, false, false, false, TODAY));
+        item.directors = names(&["Bea"]);
+        assert!(!needs_facts(&item, false, true, false, TODAY));
+        item.directors.clear();
+        // Actor condition alone.
+        item.cast = Vec::new();
+        assert!(needs_facts(&item, false, false, true, TODAY));
+        assert!(!needs_facts(&item, false, false, false, TODAY));
+        item.cast = names(&["Alice"]);
+        assert!(!needs_facts(&item, false, false, true, TODAY));
+        // Already watched blocks both.
+        let mut empty = needs_film();
+        empty.release_date = Some("2020-05-05".to_string());
+        assert!(needs_facts(&empty, false, true, true, TODAY));
+        assert!(!needs_facts(&empty, true, true, true, TODAY));
+    }
+
+    #[test]
+    fn tmdb_last_episode_gives_new_episodes_14_days_yes_and_15_no() {
+        let mut facts = LabelFacts::default();
+        store_fact_dates(
+            &mut facts,
+            true,
+            "100",
+            TitleDates {
+                last_episode_date: Some("2026-12-17".to_string()),
+                ..TitleDates::default()
+            },
+        );
+        let mut labels = labels_on(TODAY);
+        labels.set_facts(facts);
+        let item = item_with_tmdb("s", true, "100");
+        assert_eq!(labels.text_for(&item), Some("Nuovi episodi"));
+        let mut labels = labels_on(TODAY);
+        let mut facts = LabelFacts::default();
+        store_fact_dates(
+            &mut facts,
+            true,
+            "100",
+            TitleDates {
+                last_episode_date: Some("2026-12-16".to_string()),
+                ..TitleDates::default()
+            },
+        );
+        labels.set_facts(facts);
+        assert_eq!(labels.text_for(&item), None);
+    }
+
+    #[test]
+    fn tmdb_debut_date_gives_new_release() {
+        let mut facts = LabelFacts::default();
+        store_fact_dates(
+            &mut facts,
+            true,
+            "101",
+            TitleDates {
+                last_episode_date: Some("2020-01-01".to_string()),
+                ..TitleDates {
+                    release_date: Some("2026-12-30".to_string()),
+                    ..TitleDates::default()
+                }
+            },
+        );
+        let mut labels = labels_on(TODAY);
+        labels.set_facts(facts);
+        let item = item_with_tmdb("s", true, "101");
+        assert_eq!(labels.text_for(&item), Some("Nuova uscita"));
+    }
+
+    #[test]
+    fn tmdb_release_fills_a_january_first_film_date() {
+        let mut facts = LabelFacts::default();
+        store_fact_dates(
+            &mut facts,
+            false,
+            "102",
+            TitleDates {
+                release_date: Some("2026-12-21".to_string()),
+                ..TitleDates::default()
+            },
+        );
+        let mut labels = labels_on(TODAY);
+        labels.set_facts(facts);
+        let mut item = item_with_tmdb("f", false, "102");
+        item.release_date = Some("2026-01-01".to_string());
+        assert_eq!(labels.text_for(&item), Some("Nuova uscita"));
+    }
+
+    #[test]
+    fn tmdb_does_not_change_a_film_with_its_own_good_date() {
+        let mut facts = LabelFacts::default();
+        store_fact_dates(
+            &mut facts,
+            false,
+            "103",
+            TitleDates {
+                release_date: Some("2026-12-21".to_string()),
+                ..TitleDates::default()
+            },
+        );
+        let mut labels = labels_on(TODAY);
+        labels.set_facts(facts);
+        let mut item = item_with_tmdb("f", false, "103");
+        item.release_date = Some("2020-05-05".to_string());
+        item.directors = names(&["Bea"]);
+        item.cast = names(&["Alice"]);
+        assert_eq!(labels.text_for(&item), None);
+        let mut recent = item_with_tmdb("g", false, "103");
+        recent.release_date = Some("2026-12-25".to_string());
+        assert_eq!(labels.text_for(&recent), Some("Nuova uscita"));
+    }
+
+    #[test]
+    fn tmdb_director_gives_by_director() {
+        let mut facts = LabelFacts::default();
+        store_fact_dates(
+            &mut facts,
+            false,
+            "104",
+            TitleDates {
+                directors: names(&["Bea Director"]),
+                ..TitleDates::default()
+            },
+        );
+        let mut labels = labels_on(TODAY);
+        labels.set_watched(WatchedTitles::from_items(
+            TODAY,
+            &[titled_item("w", None, None, &["Bea Director"], &[])],
+        ));
+        labels.set_facts(facts);
+        let mut item = item_with_tmdb("f", false, "104");
+        item.release_date = Some("2020-05-05".to_string());
+        assert_eq!(labels.text_for(&item), Some("Dal regista Bea Director"));
+    }
+
+    #[test]
+    fn text_changes_after_finish() {
+        let mut labels = labels_on(TODAY);
+        let item = item_with_tmdb("s", true, "105");
+        assert_eq!(labels.text_for(&item), None);
+        let query = FactsQuery::Title {
+            series: true,
+            tmdb_id: "105".to_string(),
+        };
+        assert!(labels.start(&query));
+        assert!(labels.finish(
+            &query,
+            &FactsOutcome::Answer(crate::tmdb_search::FactsAnswer::Dates(TitleDates {
+                last_episode_date: Some("2026-12-30".to_string()),
+                ..TitleDates::default()
+            })),
+            FACT_NOW,
+            Instant::now(),
+        ));
+        assert_eq!(labels.text_for(&item), Some("Nuovi episodi"));
+    }
+
+    #[test]
+    fn forget_keeps_facts_and_forget_facts_does_not() {
+        let mut facts = LabelFacts::default();
+        store_fact_dates(
+            &mut facts,
+            true,
+            "106",
+            TitleDates {
+                last_episode_date: Some("2026-12-30".to_string()),
+                ..TitleDates::default()
+            },
+        );
+        let mut labels = labels_on(TODAY);
+        labels.set_facts(facts);
+        let item = item_with_tmdb("s", true, "106");
+        assert_eq!(labels.text_for(&item), Some("Nuovi episodi"));
+        labels.forget();
+        assert_eq!(labels.text_for(&item), Some("Nuovi episodi"));
+        assert!(labels.facts().dates_for(&TitleRef {
+            series: true,
+            tmdb_id: Some("106".to_string()),
+            imdb_id: None,
+        }).is_some());
+        labels.forget_facts();
+        assert_eq!(labels.text_for(&item), None);
+        assert!(labels.facts().dates_for(&TitleRef {
+            series: true,
+            tmdb_id: Some("106".to_string()),
+            imdb_id: None,
+        }).is_none());
+    }
+
+    #[test]
+    fn remembered_text_is_redone_when_series_ended_changes() {
+        let mut facts = LabelFacts::default();
+        store_fact_dates(
+            &mut facts,
+            true,
+            "107",
+            TitleDates {
+                last_episode_date: Some("2026-12-30".to_string()),
+                ..TitleDates::default()
+            },
+        );
+        let mut labels = labels_on(TODAY);
+        labels.set_facts(facts);
+        let mut item = item_with_tmdb("s", true, "107");
+        assert_eq!(labels.text_for(&item), Some("Nuovi episodi"));
+        assert_eq!(labels.worked_out, 1);
+        item.series_ended = true;
+        assert_eq!(labels.text_for(&item), None);
+        assert_eq!(labels.worked_out, 2);
+    }
+
+    #[test]
+    fn due_waits_499_ms_and_asks_at_500_ms() {
+        let base = Instant::now();
+        let mut labels = labels_on(TODAY);
+        let item = item_with_tmdb("s", true, "200");
+        labels.begin_frame(base);
+        assert_eq!(labels.text_for(&item), None);
+        let first = labels.due(FACT_NOW);
+        assert!(first.ask.is_empty());
+        assert_eq!(first.next_in, Some(Duration::from_millis(500)));
+        labels.begin_frame(base + Duration::from_millis(499));
+        labels.text_for(&item);
+        let second = labels.due(FACT_NOW);
+        assert!(second.ask.is_empty());
+        assert_eq!(second.next_in, Some(Duration::from_millis(1)));
+        labels.begin_frame(base + Duration::from_millis(500));
+        labels.text_for(&item);
+        let third = labels.due(FACT_NOW);
+        assert_eq!(
+            third.ask,
+            vec![FactsQuery::Title {
+                series: true,
+                tmdb_id: "200".to_string()
+            }]
+        );
+        assert_eq!(third.next_in, None);
+    }
+
+    #[test]
+    fn due_restarts_the_count_after_a_frame_without_the_poster() {
+        let base = Instant::now();
+        let mut labels = labels_on(TODAY);
+        let item = item_with_tmdb("s", true, "201");
+        labels.begin_frame(base);
+        labels.text_for(&item);
+        assert!(labels.due(FACT_NOW).ask.is_empty());
+        labels.begin_frame(base + Duration::from_millis(400));
+        assert!(labels.due(FACT_NOW).ask.is_empty());
+        labels.begin_frame(base + Duration::from_millis(500));
+        labels.text_for(&item);
+        let restarted = labels.due(FACT_NOW);
+        assert!(restarted.ask.is_empty());
+        assert_eq!(restarted.next_in, Some(Duration::from_millis(500)));
+        labels.begin_frame(base + Duration::from_millis(1000));
+        labels.text_for(&item);
+        assert_eq!(labels.due(FACT_NOW).ask.len(), 1);
+    }
+
+    #[test]
+    fn due_asks_the_same_title_under_two_item_ids_once() {
+        let base = Instant::now();
+        let mut labels = labels_on(TODAY);
+        let first = item_with_tmdb("a", true, "202");
+        let second = item_with_tmdb("b", true, "202");
+        labels.begin_frame(base);
+        labels.text_for(&first);
+        labels.text_for(&second);
+        labels.begin_frame(base + Duration::from_millis(500));
+        labels.text_for(&first);
+        labels.text_for(&second);
+        let due = labels.due(FACT_NOW);
+        assert_eq!(due.ask.len(), 1);
+        assert_eq!(labels.facts().open_count(), 1);
+    }
+
+    #[test]
+    fn due_uses_only_the_free_places() {
+        let base = Instant::now();
+        let mut labels = labels_on(TODAY);
+        let items: Vec<CatalogItem> = (0..3)
+            .map(|index| item_with_tmdb(&format!("i{index}"), true, &format!("{}", 300 + index)))
+            .collect();
+        labels.begin_frame(base);
+        for item in &items {
+            labels.text_for(item);
+        }
+        labels.begin_frame(base + Duration::from_millis(500));
+        for item in &items {
+            labels.text_for(item);
+        }
+        let first = labels.due(FACT_NOW);
+        assert_eq!(first.ask.len(), MAX_OPEN_FACTS);
+        assert_eq!(labels.facts().open_count(), MAX_OPEN_FACTS);
+        let opened = first.ask[0].clone();
+        assert!(labels.finish(
+            &opened,
+            &FactsOutcome::Answer(crate::tmdb_search::FactsAnswer::Dates(TitleDates::default())),
+            FACT_NOW,
+            base,
+        ));
+        labels.begin_frame(base + Duration::from_millis(600));
+        for item in &items {
+            labels.text_for(item);
+        }
+        let second = labels.due(FACT_NOW);
+        assert_eq!(second.ask.len(), 1);
+        assert_eq!(labels.facts().open_count(), MAX_OPEN_FACTS);
+    }
+
+    #[test]
+    fn due_picks_queries_in_drawing_order() {
+        let base = Instant::now();
+        let mut labels = labels_on(TODAY);
+        let items = [
+            item_with_tmdb("z", true, "403"),
+            item_with_tmdb("a", true, "401"),
+            item_with_tmdb("m", true, "402"),
+        ];
+        labels.begin_frame(base);
+        for item in &items {
+            labels.text_for(item);
+        }
+        labels.begin_frame(base + Duration::from_millis(500));
+        for item in &items {
+            labels.text_for(item);
+        }
+        let due = labels.due(FACT_NOW);
+        assert_eq!(
+            due.ask,
+            vec![
+                FactsQuery::Title {
+                    series: true,
+                    tmdb_id: "403".to_string()
+                },
+                FactsQuery::Title {
+                    series: true,
+                    tmdb_id: "401".to_string()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn due_next_in_is_the_shortest_wait_of_young_posters() {
+        let base = Instant::now();
+        let mut labels = labels_on(TODAY);
+        let first = item_with_tmdb("a", true, "501");
+        let second = item_with_tmdb("b", true, "502");
+        labels.begin_frame(base);
+        labels.text_for(&first);
+        labels.begin_frame(base + Duration::from_millis(100));
+        labels.text_for(&first);
+        labels.text_for(&second);
+        let due = labels.due(FACT_NOW);
+        assert!(due.ask.is_empty());
+        assert_eq!(due.next_in, Some(Duration::from_millis(400)));
+    }
+
+    #[test]
+    fn due_gives_nothing_with_labels_off() {
+        let base = Instant::now();
+        let item = item_with_tmdb("s", true, "601");
+        let mut labels = labels_on(TODAY);
+        labels.set_day(false, TODAY);
+        labels.begin_frame(base);
+        assert_eq!(labels.text_for(&item), None);
+        let due = labels.due(FACT_NOW);
+        assert!(due.ask.is_empty());
+        assert_eq!(due.next_in, None);
+        labels.begin_frame(base + Duration::from_millis(600));
+        assert!(labels.due(FACT_NOW).ask.is_empty());
+    }
+
+    #[test]
+    fn repeated_frames_work_nothing_out_again() {
+        let base = Instant::now();
+        let mut labels = labels_on(TODAY);
+        let item = item_with_tmdb("s", true, "701");
+        labels.begin_frame(base);
+        assert_eq!(labels.text_for(&item), None);
+        assert_eq!(labels.worked_out, 1);
+        for step in 1..=3 {
+            labels.begin_frame(base + Duration::from_millis(100 * step));
+            assert_eq!(labels.text_for(&item), None);
+            assert!(labels.due(FACT_NOW).ask.is_empty());
+        }
+        assert_eq!(labels.worked_out, 1);
+    }
 }
