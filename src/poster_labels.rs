@@ -210,8 +210,8 @@ mod tests {
 
     #[test]
     fn test_film_released_tomorrow_gets_no_label() {
-        let title = film(Some("2027-01-01"), &[], &[]);
-        assert_eq!(pick_label(&title, &WatchedPeople::default(), TODAY), None);
+        let title = film(Some("2026-12-11"), &[], &[]);
+        assert_eq!(pick_label(&title, &WatchedPeople::default(), "2026-12-10"), None);
     }
 
     #[test]
@@ -240,8 +240,8 @@ mod tests {
 
     #[test]
     fn test_series_last_episode_tomorrow_gets_no_label() {
-        let title = series(None, Some("2027-01-01"), &[], &[]);
-        assert_eq!(pick_label(&title, &WatchedPeople::default(), TODAY), None);
+        let title = series(None, Some("2026-12-11"), &[], &[]);
+        assert_eq!(pick_label(&title, &WatchedPeople::default(), "2026-12-10"), None);
     }
 
     #[test]
@@ -271,14 +271,16 @@ mod tests {
         assert_eq!(pick_label(&broken, &WatchedPeople::default(), TODAY), None);
         let letters = film(Some("not-a-date"), &[], &[]);
         assert_eq!(pick_label(&letters, &WatchedPeople::default(), TODAY), None);
+        let month = film(Some("2026-13-01"), &[], &[]);
+        assert_eq!(pick_label(&month, &WatchedPeople::default(), "2026-12-10"), None);
     }
 
     #[test]
     fn test_impossible_release_and_episode_dates_get_no_label() {
         let title = film(Some("2026-02-30"), &[], &[]);
-        assert_eq!(pick_label(&title, &WatchedPeople::default(), TODAY), None);
+        assert_eq!(pick_label(&title, &WatchedPeople::default(), "2026-03-05"), None);
         let episode = series(None, Some("2026-02-30"), &[], &[]);
-        assert_eq!(pick_label(&episode, &WatchedPeople::default(), TODAY), None);
+        assert_eq!(pick_label(&episode, &WatchedPeople::default(), "2026-03-05"), None);
     }
 
     #[test]
@@ -397,9 +399,9 @@ mod tests {
     fn test_future_release_still_allows_director_label() {
         let directors = names(&["Bea Director"]);
         let watched = watched_titles(&[(&["Bea Director"], &[])]);
-        let title = film(Some("2027-01-01"), &directors, &[]);
+        let title = film(Some("2026-12-11"), &directors, &[]);
         assert_eq!(
-            pick_label(&title, &watched, TODAY),
+            pick_label(&title, &watched, "2026-12-10"),
             Some(PosterLabel::ByDirector("Bea Director".to_string()))
         );
     }
