@@ -2368,7 +2368,7 @@ impl AioStreamsClient {
                 .max_redirects_will_error(false)
                 .timeout_global(Some(Duration::from_secs(20)))
                 .build()
-                .header("Range", "bytes-0-0");
+                .header("Range", "bytes=0-0");
             let resp = match req.call() {
                 Ok(resp) => resp,
                 Err(_) => return PrepareOutcome::Failed,
@@ -3832,7 +3832,7 @@ mod prepare_stream_tests {
         let request = requests[0].to_ascii_lowercase();
         assert!(request.starts_with("get /api/v1/debrid/playback/abc?token=secret http/1.1"));
         assert!(
-            request.lines().any(|l| l == "range: bytes-0-0"),
+            request.lines().any(|l| l == "range: bytes=0-0"),
             "missing Range header: {request}"
         );
         assert!(
