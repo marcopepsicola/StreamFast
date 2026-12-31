@@ -291,19 +291,19 @@ fn scroll_to_middle(app: &mut StreamFastApp, ctx: &egui::Context) {
 }
 
 fn measure_scene(name: &str, scene: Scene) {
-    let (app, ctx) = scene_app();
-    measure_scene_with(name, scene, app, ctx);
+    let (mut app, ctx) = scene_app();
+    measure_scene_with(name, scene, &mut app, &ctx);
 }
 
 fn measure_scene_with(
     name: &str,
     scene: Scene,
-    mut app: StreamFastApp,
-    ctx: egui::Context,
+    app: &mut StreamFastApp,
+    ctx: &egui::Context,
 ) {
     let size = window_size();
     if scene == Scene::Middle {
-        scroll_to_middle(&mut app, &ctx);
+        scroll_to_middle(app, ctx);
     }
 
     let events = || match scene {
@@ -311,7 +311,7 @@ fn measure_scene_with(
         Scene::Top | Scene::Middle => Vec::new(),
     };
     for _ in 0..WARMUP_FRAMES {
-        let _ = run_frame(&ctx, size, events(), |ctx| app.draw_frame(ctx));
+        let _ = run_frame(ctx, size, events(), |ctx| app.draw_frame(ctx));
     }
 
     let mut draw_ms = Vec::with_capacity(MEASURED_FRAMES);
@@ -320,7 +320,7 @@ fn measure_scene_with(
     let mut last_vertices = 0;
     for _ in 0..MEASURED_FRAMES {
         let mut frame_draw_ms = 0.0_f64;
-        let out = run_frame(&ctx, size, events(), |ctx| {
+        let out = run_frame(ctx, size, events(), |ctx| {
             let start = Instant::now();
             app.draw_frame(ctx);
             frame_draw_ms += start.elapsed().as_secs_f64() * 1000.0;
@@ -368,7 +368,8 @@ fn ten_days_ago() -> String {
 }
 
 /// By-hand timing of one Home frame with 36 catalogs of 20 titles and 8 resume cards,
-/// in three scenes: still at the top, still at the middle, and scrolling.
+/// in three scenes: still at the top, still at the middle, and scrolling; then the middle
+/// again with every title recent, labels off and on (no poster is in view at the top).
 #[test]
 #[ignore = "timing: run by hand, see HOW_WE_WORK.md"]
 fn speed_home_frame() {
@@ -377,8 +378,8 @@ fn speed_home_frame() {
     measure_scene("scorrendo", Scene::Scrolling);
     let recent = ten_days_ago();
     for (name, enabled) in [
-        ("ferma in alto, etichette spente", false),
-        ("ferma in alto, etichetta su ogni poster", true),
+        ("ferma a metà, etichette spente", false),
+        ("ferma a metà, etichetta su ogni poster", true),
     ] {
         let (mut app, ctx) = scene_app();
         app.poster_labels_enabled = enabled;
@@ -387,6 +388,14 @@ fn speed_home_frame() {
                 item.release_date = Some(recent.clone());
             }
         }
-        measure_scene_with(name, Scene::Top, app, ctx);
+        measure_scene_with(name, Scene::Middle, &mut app, &ctx);
+        let out = run_frame(&ctx, window_size(), vec![], |ctx| app.draw_frame(ctx));
+        let mut texts = Vec::new();
+        for cs in &out.shapes {
+            walk_text(&cs.shape, cs.clip_rect, &mut texts);
+        }
+        let labels = texts.iter().filter(|(text, _, _)| text == "Nuova uscita").count();
+        println!("SPEED home_frame {name}: {labels} etichette disegnate");
+        assert_eq!(labels > 0, enabled, "labels painted: {labels}");
     }
 }

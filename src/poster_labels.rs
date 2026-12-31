@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use crate::tmdb_titles::days_between;
 use crate::types::CatalogItem;
+use crate::ui::is_series;
 
 pub const NEW_RELEASE_DAYS: i64 = 45;
 pub const NEW_EPISODES_DAYS: i64 = 14;
@@ -129,7 +130,7 @@ struct KnownLabel {
 
 impl KnownLabel {
     fn matches(&self, item: &CatalogItem) -> bool {
-        self.is_series == (item.media_type == "series")
+        self.is_series == is_series(&item.media_type)
             && self.release_date == item.release_date
             && self.directors == item.directors
             && self.cast == item.cast
@@ -182,7 +183,7 @@ impl PosterLabels {
         let hit = matches!(self.known.get(&item.id), Some(known) if known.matches(item));
         if !hit {
             let facts = TitleFacts {
-                is_series: item.media_type == "series",
+                is_series: is_series(&item.media_type),
                 already_watched: false,
                 release_date: item.release_date.as_deref(),
                 last_episode_date: None,
@@ -692,6 +693,16 @@ mod tests {
         let mut labels = PosterLabels::new();
         labels.set_day(true, today);
         labels
+    }
+
+    #[test]
+    fn test_tv_title_counts_as_series() {
+        let mut item = cached_item("t", None, &["Regista Visto"], &[]);
+        let mut labels = labels_on(TODAY);
+        labels.watched = watched_titles(&[(&["Regista Visto"], &[])]);
+        assert_eq!(labels.text_for(&item), Some("Dal regista Regista Visto"));
+        item.media_type = "tv".to_string();
+        assert_eq!(labels.text_for(&item), None);
     }
 
     #[test]
