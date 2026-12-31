@@ -81,7 +81,7 @@ pub fn today() -> String {
     date_from_days((secs / 86_400) as i64)
 }
 
-fn date_from_days(days: i64) -> String {
+pub(crate) fn date_from_days(days: i64) -> String {
     let (year, month, day) = civil_from_days(days);
     format!("{year:04}-{month:02}-{day:02}")
 }

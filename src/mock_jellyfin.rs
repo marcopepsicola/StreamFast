@@ -4,7 +4,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
@@ -137,6 +137,9 @@ struct ItemInfo {
     rating: f32,
     genres: Vec<String>,
     people: Vec<String>,
+    directors: Vec<String>,
+    premiere_date: Option<String>,
+    status: Option<&'static str>,
     imdb_id: String,
     tmdb_id: String,
     has: ImageFlags,
@@ -266,6 +269,15 @@ const ACTORS: [&str; 10] = [
     "Ilaria Bellandri",
     "Lorenzo Vitale",
     "Mirella Sanna",
+];
+
+const DIRECTORS: [&str; 6] = [
+    "Ettore Baldassini",
+    "Giovanna Sartori",
+    "Ludovico Ferrante",
+    "Margherita Colonna",
+    "Nicola Trevisan",
+    "Ornella Bragaglia",
 ];
 
 const EPISODE_NOUNS: [&str; 8] = [
@@ -464,8 +476,29 @@ fn catalog_defs() -> Vec<CatalogDef> {
     out
 }
 
+/// Today in UTC as days since 1970-01-01.
+fn utc_today_days() -> i64 {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    (secs / 86_400) as i64
+}
+
+/// Recent release date for the wide-logo film: 10 days before `today_days`
+/// (days since 1970-01-01), or 11 when that falls on 1 January.
+fn recent_release_date(today_days: i64) -> String {
+    let mut days = today_days - 10;
+    if crate::tmdb_titles::date_from_days(days).ends_with("-01-01") {
+        days -= 1;
+    }
+    crate::tmdb_titles::date_from_days(days)
+}
+
 fn build_dataset() -> Dataset {
     let defs = catalog_defs();
+    let today_days = utc_today_days();
+    let current_year = crate::tmdb_titles::date_from_days(today_days)[..4].to_string();
     let mut dataset = Dataset {
         catalogs: Vec::with_capacity(defs.len()),
         items: HashMap::new(),
@@ -528,6 +561,35 @@ fn build_dataset() -> Dataset {
                 };
             let imdb = format!("tt{:08}", 70_000_000 + ordinal);
             let tmdb = format!("{}", 500_000 + ordinal);
+            let year = 2000 + (ordinal % 25) as u32;
+            let directors = if kind == ItemKind::Movie && id != MOVIE_NO_IMAGES {
+                vec![DIRECTORS[ordinal % DIRECTORS.len()].to_string()]
+            } else {
+                Vec::new()
+            };
+            let premiere_date = match id.as_str() {
+                MOVIE_LOGO_WIDE => Some(format!(
+                    "{}T00:00:00.000Z",
+                    recent_release_date(today_days)
+                )),
+                MOVIE_NO_LOGO => Some(format!("{current_year}-01-01T00:00:00.000Z")),
+                MOVIE_NO_IMAGES => None,
+                _ => Some(format!(
+                    "{year:04}-{:02}-{:02}T00:00:00.000Z",
+                    1 + ordinal % 12,
+                    2 + ordinal % 27
+                )),
+            };
+            let status = if kind == ItemKind::Series {
+                Some(match id.as_str() {
+                    SERIES_WITH_LOGO => "Continuing",
+                    SERIES_NO_LOGO => "Ended",
+                    _ if ordinal % 2 == 0 => "Ended",
+                    _ => "Continuing",
+                })
+            } else {
+                None
+            };
             let info = ItemInfo {
                 id: id.clone(),
                 name: name.clone(),
@@ -535,7 +597,7 @@ fn build_dataset() -> Dataset {
                 overview: format!(
                     "Una storia inventata per questa dimostrazione: {name}."
                 ),
-                year: 2000 + (ordinal % 25) as u32,
+                year,
                 rating: 6.0 + (ordinal % 40) as f32 / 10.0,
                 genres: vec![
                     GENRES[ordinal % GENRES.len()].to_string(),
@@ -545,6 +607,9 @@ fn build_dataset() -> Dataset {
                     ACTORS[ordinal % ACTORS.len()].to_string(),
                     ACTORS[(ordinal + 4) % ACTORS.len()].to_string(),
                 ],
+                directors,
+                premiere_date,
+                status,
                 imdb_id: imdb.clone(),
                 tmdb_id: tmdb.clone(),
                 has,
@@ -1696,8 +1761,13 @@ fn movie_series_json_as(item: &ItemInfo, id: &str, name: &str) -> Value {
         .people
         .iter()
         .map(|n| json!({"Name": n, "Type": "Actor"}))
+        .chain(
+            item.directors
+                .iter()
+                .map(|n| json!({"Name": n, "Type": "Director"})),
+        )
         .collect();
-    json!({
+    let mut body = json!({
         "Id": id,
         "Name": name,
         "Type": item_type,
@@ -1709,7 +1779,15 @@ fn movie_series_json_as(item: &ItemInfo, id: &str, name: &str) -> Value {
         "ProviderIds": {"Imdb": item.imdb_id, "Tmdb": item.tmdb_id},
         "ImageTags": Value::Object(tags),
         "BackdropImageTags": backdrop_tags,
-    })
+    });
+    let obj = body.as_object_mut().expect("item object");
+    if let Some(date) = &item.premiere_date {
+        obj.insert("PremiereDate".to_string(), json!(date));
+    }
+    if let Some(status) = item.status {
+        obj.insert("Status".to_string(), json!(status));
+    }
+    body
 }
 
 fn item_json_for_id(dataset: &Dataset, id: &str) -> Option<Value> {
@@ -3209,6 +3287,82 @@ mod tests {
             raw_http(auth, "GET", "/jellyfin/media/sample.mp4", &[], b"");
         assert_eq!(full_status, 200);
         assert!(full_body.len() > 100);
+    }
+
+    #[test]
+    fn catalog_items_carry_directors_release_dates_and_series_status() {
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        let client = AioStreamsClient::new(server.default_config());
+        let manifest = client.fetch_manifest().expect("manifest");
+
+        let first = &manifest.catalogs[0];
+        let films = client
+            .fetch_catalog(&first.media_type, &first.id)
+            .expect("first catalog");
+        let find = |id: &str| {
+            films
+                .iter()
+                .find(|item| item.id == id)
+                .expect("film in first catalog")
+        };
+
+        let wide = find(MOVIE_LOGO_WIDE);
+        let today = crate::tmdb_titles::today();
+        let release = wide.release_date.as_deref().expect("wide release date");
+        assert!(!release.ends_with("-01-01"), "release {release}");
+        let delta = crate::tmdb_titles::days_between(release, &today).expect("valid dates");
+        assert!(
+            (0..=45).contains(&delta),
+            "release {release} today {today} delta {delta}"
+        );
+
+        let no_logo = find(MOVIE_NO_LOGO);
+        assert!(no_logo
+            .release_date
+            .as_deref()
+            .is_some_and(|d| d.ends_with("-01-01")));
+
+        let no_images = find(MOVIE_NO_IMAGES);
+        assert_eq!(no_images.release_date, None);
+        assert!(no_images.directors.is_empty());
+
+        let wide_info = item_for(MOVIE_LOGO_WIDE);
+        assert_eq!(wide.directors, wide_info.directors);
+        assert_eq!(wide.directors.len(), 1);
+        assert!(DIRECTORS.contains(&wide.directors[0].as_str()));
+        assert_eq!(wide.cast, wide_info.people);
+        assert!(wide.directors.iter().all(|d| !wide.cast.contains(d)));
+
+        let second = &manifest.catalogs[1];
+        let series = client
+            .fetch_catalog(&second.media_type, &second.id)
+            .expect("second catalog");
+        let series_item = |id: &str| {
+            series
+                .iter()
+                .find(|item| item.id == id)
+                .expect("series in second catalog")
+        };
+        assert!(series_item(SERIES_NO_LOGO).series_ended);
+        assert!(!series_item(SERIES_WITH_LOGO).series_ended);
+    }
+
+    #[test]
+    fn recent_release_date_steps_ten_days_back_and_skips_new_years_day() {
+        // 2024-01-12 is day 19734 since 1970-01-01.
+        assert_eq!(recent_release_date(19_734), "2024-01-02");
+        // Today 2024-01-11 (day 19733): 10 days back lands on 1 January.
+        assert_eq!(recent_release_date(19_733), "2023-12-31");
+    }
+
+    #[test]
+    fn no_director_is_also_an_actor() {
+        for director in DIRECTORS {
+            assert!(
+                !ACTORS.contains(&director),
+                "director {director} is an actor"
+            );
+        }
     }
 
     #[test]
