@@ -1828,7 +1828,9 @@ impl StreamFastApp {
     /// Entry point for the user's own typing or Enter: open sheets close and the
     /// search page opens. A route change calls `refresh_open_search` instead.
     fn trigger_search(&mut self, ctx: &egui::Context, force: bool) {
-        if !self.search_query.trim().is_empty() {
+        // Known text searched again after the typing pause must not close a sheet opened meanwhile.
+        let known = !force && self.title_index.is_fresh(self.search_query.trim(), Instant::now());
+        if !self.search_query.trim().is_empty() && !known {
             self.show_detail_modal = false;
             self.show_versions_modal = false;
             if self.view != View::Browse {
