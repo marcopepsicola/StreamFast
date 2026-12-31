@@ -15,7 +15,7 @@ use super::items::loading_line;
 use super::paint::paint_focus;
 use super::buttons::paint_button_styled;
 
-/// Icon button over the video: `MIN_HIT` square hit area, `ICON_PLAIN` icon in `TEXT_PRIMARY`,
+/// Icon button over the video: `MIN_HIT` square hit area, `PLAYER_ICON` icon in `TEXT_PRIMARY`,
 /// `BUTTON_SOFT` fill (`RADIUS_ICON`) on hover, focus ring inside with keyboard focus.
 /// Pointing hand, no tooltip, never red.
 pub fn overlay_icon_button(ui: &mut egui::Ui, icon: Icon) -> Response {
@@ -27,7 +27,7 @@ pub fn overlay_icon_button(ui: &mut egui::Ui, icon: Icon) -> Response {
         if hovered {
             painter.rect_filled(rect, Rounding::same(RADIUS_ICON), BUTTON_SOFT);
         }
-        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(ICON_PLAIN));
+        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(PLAYER_ICON));
         draw_icon(painter, icon_rect, icon, TEXT_PRIMARY);
         if enabled && response.has_focus() {
             paint_focus(painter, rect, RADIUS_ICON);
@@ -81,7 +81,7 @@ pub fn overlay_select<S: AsRef<str>>(
     options: &[S],
     selected: Option<usize>,
 ) -> SelectResponse {
-    let text_font = FontId::new(FONT_META, egui::FontFamily::Proportional);
+    let text_font = FontId::new(FONT_META, semi_family(ui.ctx()));
     let text_w = ui.fonts(|f| {
         f.layout_no_wrap(current.to_string(), text_font.clone(), TEXT_PRIMARY)
             .size()
@@ -163,8 +163,8 @@ pub fn paint_seek_bar(painter: &egui::Painter, bar: Rect, progress: f32, active:
 
 /// Time text: `FONT_META` semi-bold, right-aligned at `right_center`. Every digit takes a cell
 /// as wide as the widest digit 0-9 and is centred in it; other characters keep their own width.
-/// Built as one `LayoutJob` (one section per character plus the trailing half-cell) so it paints
-/// as one galley with the whole string.
+/// Built as one `LayoutJob` (one section per character) so it paints as one galley with the whole
+/// string, placed by the sum of its cells so nothing moves when a digit changes.
 pub fn paint_steady_time(
     painter: &egui::Painter,
     right_center: Pos2,
@@ -173,10 +173,13 @@ pub fn paint_steady_time(
 ) {
     let font = FontId::new(FONT_META, semi_family(painter.ctx()));
     let measure = |c: char| {
-        painter
-            .layout_no_wrap(c.to_string(), font.clone(), color)
-            .size()
-            .x
+        let galley = painter.layout_no_wrap(c.to_string(), font.clone(), color);
+        galley
+            .rows
+            .first()
+            .and_then(|row| row.glyphs.first())
+            .map(|glyph| glyph.advance_width)
+            .unwrap_or(0.0)
     };
     let cell_w = ('0'..='9').map(measure).fold(0.0_f32, f32::max);
     let chars: Vec<char> = text.chars().collect();
@@ -186,9 +189,11 @@ pub fn paint_steady_time(
         color,
         ..Default::default()
     };
+    let ppp = painter.ctx().pixels_per_point();
+    let round_px = |x: f32| (x * ppp).round() / ppp;
     let mut job = LayoutJob::default();
     let mut ideal = 0.0_f32;
-    let mut actual = 0.0_f32;
+    let mut cursor = 0.0_f32;
     for (c, w) in chars.iter().zip(widths.iter()) {
         let digit = c.is_ascii_digit();
         let target = if digit {
@@ -196,22 +201,14 @@ pub fn paint_steady_time(
         } else {
             ideal
         };
-        job.append(&c.to_string(), (target - actual).max(0.0), format.clone());
-        actual = target + w;
+        job.append(&c.to_string(), target - cursor, format.clone());
+        // egui rounds the layout cursor to a pixel after each glyph.
+        cursor = round_px(target + w);
         ideal += if digit { cell_w } else { *w };
-    }
-    if let Some(last) = chars.last() {
-        if last.is_ascii_digit() {
-            let trailing = (cell_w - widths[widths.len() - 1]) * 0.5;
-            if trailing > 0.0 {
-                let space = measure(' ');
-                job.append(" ", trailing - space, format);
-            }
-        }
     }
     let galley = painter.layout_job(job);
     let pos = Pos2::new(
-        right_center.x - galley.size().x,
+        right_center.x - ideal,
         right_center.y - galley.size().y * 0.5,
     );
     painter.galley(pos, galley, color);

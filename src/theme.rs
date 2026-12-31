@@ -191,7 +191,7 @@ pub const PLAYER_VOLUME_GAP: f32 = 4.0;
 /// Width of the player volume slider.
 pub const PLAYER_SLIDER_W: f32 = 64.0;
 /// Clearance between the player title and its neighbours.
-pub const PLAYER_TITLE_GAP: f32 = 12.0;
+pub const PLAYER_TITLE_GAP: f32 = 20.0; // was 12.0
 /// Minimum width available to show the player title.
 pub const PLAYER_TITLE_MIN_W: f32 = 60.0;
 /// Side inset of the player control row.
@@ -200,6 +200,8 @@ pub const PLAYER_CTRL_INSET_X: f32 = 24.0;
 pub const PLAYER_CTRL_INSET_BOTTOM: f32 = 8.0;
 /// Height of the player control row.
 pub const PLAYER_CTRL_H: f32 = 36.0;
+/// Icon size of a player overlay icon button.
+pub const PLAYER_ICON: f32 = 28.0;
 /// Right inset of the player remaining-time label.
 pub const PLAYER_TIME_RIGHT: f32 = 24.0;
 /// X of the back button centre from the left edge of the player.
