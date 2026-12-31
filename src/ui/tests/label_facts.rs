@@ -6,9 +6,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use eframe::egui;
 use serde_json::{json, Value};
 
-use crate::mock_jellyfin::{MockJellyfinServer, MOVIE_LOGO_WIDE};
+use crate::mock_jellyfin::{MockJellyfinServer, TmdbKeys, MOVIE_LOGO_WIDE};
 use crate::posters::ImageKind;
 use crate::tmdb::TmdbKeyState;
+use crate::tmdb_search::Query;
 use crate::types::{CatalogItem, CatalogRef, Manifest};
 
 use super::tmdb_fallback::{
@@ -235,6 +236,774 @@ fn tmdb_date_fills_a_january_first_film_and_tmdb_director_gives_by_director() {
     let facts = facts_requests(&server);
     assert!(facts.contains(&"/3/movie/820001".to_string()), "facts: {facts:?}");
     assert!(facts.contains(&"/3/movie/820002".to_string()), "facts: {facts:?}");
+}
+
+fn in_view_items(out: &egui::FullOutput, ctx: &egui::Context, screen: Rect) -> Vec<String> {
+    let mut ids: Vec<String> = super::image_timing::in_view_texture_ids(out, screen)
+        .into_iter()
+        .filter_map(|id| {
+            let name = super::image_timing::texture_name(ctx, id);
+            name.strip_prefix("poster_").map(str::to_string)
+        })
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+fn fact_title_ids(server: &MockJellyfinServer) -> Vec<String> {
+    let mut ids: Vec<String> = facts_requests(server)
+        .iter()
+        .filter_map(|path| path.rsplit('/').next().map(str::to_string))
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+fn wheel(dy: f32) -> egui::Event {
+    egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, dy),
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+fn scroll_by(
+    app: &mut StreamFastApp,
+    ctx: &egui::Context,
+    size: Vec2,
+    dy: f32,
+) -> egui::FullOutput {
+    run_frame(ctx, size, vec![wheel(dy)], |ctx| app.draw_frame(ctx))
+}
+
+#[test]
+fn tmdb_facts_stay_at_two_open_requests() {
+    let server = MockJellyfinServer::start().expect("mock jellyfin");
+    let ctx = egui::Context::default();
+    let size = Vec2::new(2400.0, 900.0);
+    server.set_tmdb_facts_delay(Duration::from_millis(200));
+    let hero = hero_item(&server);
+    let mut items = vec![hero];
+    for i in 0..7 {
+        let tmdb = format!("86000{i}");
+        tmdb_series_answer(&server, &tmdb, &days_ago(30), &days_ago(300));
+        items.push(series_item(&server, &format!("many_{i}"), &format!("Serie {i}"), &tmdb));
+    }
+    let mut app = fallback_home_app(&server, vec![("c0", "Serie")], vec![("c0", items)]);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let _ = run_draw_frame(&mut app, &ctx, size);
+        if facts_requests(&server).len() >= 6 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "too few facts requests: {:?}", facts_requests(&server));
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        server.max_open_tmdb_facts(),
+        2,
+        "TMDB facts open together: {}",
+        server.max_open_tmdb_facts()
+    );
+    server.set_tmdb_facts_delay(Duration::from_millis(0));
+}
+
+#[test]
+fn tmdb_facts_wait_for_pictures_and_picture_searches() {
+    let server = MockJellyfinServer::start().expect("mock jellyfin");
+    let ctx = egui::Context::default();
+    let size = Vec2::new(1400.0, 900.0);
+    server.set_image_delay(Duration::from_millis(200));
+    let hero = hero_item(&server);
+    let mut items = vec![hero];
+    for i in 0..4 {
+        let tmdb = format!("87000{i}");
+        tmdb_series_answer(&server, &tmdb, &days_ago(30), &days_ago(300));
+        items.push(series_item(&server, &format!("pic_{i}"), &format!("Serie {i}"), &tmdb));
+    }
+    let mut app = fallback_home_app(&server, vec![("c0", "Serie")], vec![("c0", items)]);
+    let started = Instant::now();
+    let mut seen_busy = false;
+    let mut prev_facts = 0usize;
+    let mut first_facts_at = None;
+    while started.elapsed() < Duration::from_secs(6) && first_facts_at.is_none() {
+        let _ = run_draw_frame(&mut app, &ctx, size);
+        let in_flight = app.images.in_flight();
+        if in_flight > 0 {
+            seen_busy = true;
+        }
+        thread::sleep(Duration::from_millis(5));
+        let count = facts_requests(&server).len();
+        if count > prev_facts {
+            assert_eq!(
+                in_flight, 0,
+                "a facts request left while {in_flight} pictures were in flight"
+            );
+            prev_facts = count;
+            first_facts_at = Some(Instant::now());
+        }
+    }
+    assert!(seen_busy, "no picture was ever in flight");
+    assert!(first_facts_at.is_some(), "no facts request left after the pictures");
+    let requests = server.requests();
+    let first_facts = requests
+        .iter()
+        .position(|r| is_facts_path(request_path(&r.target)))
+        .expect("facts request recorded");
+    let image_positions: Vec<usize> = requests
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| request_path(&r.target).starts_with("/t/p/"))
+        .map(|(i, _)| i)
+        .collect();
+    assert!(!image_positions.is_empty());
+    assert!(
+        image_positions.iter().all(|&at| at < first_facts),
+        "a picture was asked after the first facts request: {image_positions:?} vs {first_facts}"
+    );
+    server.set_image_delay(Duration::from_millis(0));
+
+    // A pending TMDB picture search also holds the facts back.
+    let server2 = MockJellyfinServer::start().expect("mock jellyfin");
+    let ctx2 = egui::Context::default();
+    tmdb_series_answer(&server2, "870100", &days_ago(3), &days_ago(300));
+    let hero2 = hero_item(&server2);
+    let item = series_item(&server2, "held", "Serie Trattenuta", "870100");
+    let mut app2 = fallback_home_app(
+        &server2,
+        vec![("c0", "Serie")],
+        vec![("c0", vec![hero2, item.clone()])],
+    );
+    let search = Query::Title {
+        series: false,
+        tmdb_id: "870999".into(),
+    };
+    assert!(app2.tmdb_searches.start(&search, Instant::now()));
+    let held = Instant::now();
+    while held.elapsed() < Duration::from_millis(900) {
+        let _ = run_draw_frame(&mut app2, &ctx2, SIZE);
+        thread::sleep(Duration::from_millis(15));
+    }
+    assert!(
+        facts_requests(&server2).is_empty(),
+        "facts left while a picture search was open: {:?}",
+        facts_requests(&server2)
+    );
+    app2.tmdb_searches.finish_stale(&search);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let out = loop {
+        let out = run_draw_frame(&mut app2, &ctx2, SIZE);
+        if label_inside(&out, &app2, &item.id, "Nuovi episodi") {
+            break out;
+        }
+        assert!(Instant::now() < deadline, "the held title was never asked");
+        thread::sleep(Duration::from_millis(15));
+    };
+    assert!(label_inside(&out, &app2, &item.id, "Nuovi episodi"));
+}
+
+#[test]
+fn no_facts_without_key_rejected_labels_off_or_during_pause() {
+    // No TMDB client at all.
+    {
+        let server = MockJellyfinServer::start().expect("mock jellyfin");
+        let ctx = egui::Context::default();
+        tmdb_series_answer(&server, "880001", &days_ago(3), &days_ago(300));
+        let hero = hero_item(&server);
+        let item = series_item(&server, "nokey", "Serie Senza Chiave", "880001");
+        let mut app = fallback_home_app(
+            &server,
+            vec![("c0", "Serie")],
+            vec![("c0", vec![hero, item])],
+        );
+        app.tmdb_key = TmdbKeyState::NotRead;
+        app.tmdb_client = None;
+        app.tmdb_hosts = None;
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(900) {
+            let _ = run_draw_frame(&mut app, &ctx, SIZE);
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert!(facts_requests(&server).is_empty());
+    }
+
+    // Missing key from the instance.
+    {
+        let server = MockJellyfinServer::start().expect("mock jellyfin");
+        server.set_tmdb_keys(TmdbKeys::None);
+        let ctx = egui::Context::default();
+        tmdb_series_answer(&server, "880002", &days_ago(3), &days_ago(300));
+        let mut app = login_tmdb_app(&server, &ctx);
+        wait_key_state(&mut app, &ctx, |s| *s == TmdbKeyState::Missing);
+        let hero = hero_item(&server);
+        let item = series_item(&server, "missing", "Serie Chiave Mancante", "880002");
+        set_home_rows(&mut app, vec![("c0", "Serie", vec![hero, item])]);
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(900) {
+            let _ = run_draw_frame(&mut app, &ctx, SIZE);
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert!(facts_requests(&server).is_empty());
+    }
+
+    // Rejected key: a 401 on a facts request leaves nothing more.
+    {
+        let server = MockJellyfinServer::start().expect("mock jellyfin");
+        server.set_tmdb_rejects(true);
+        let ctx = egui::Context::default();
+        let mut app = login_tmdb_app(&server, &ctx);
+        wait_key_state(&mut app, &ctx, |s| matches!(s, TmdbKeyState::Present(_)));
+        let hero = hero_item(&server);
+        let item = series_item(&server, "rejected", "Serie Rifiutata", "880003");
+        set_home_rows(&mut app, vec![("c0", "Serie", vec![hero, item])]);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let _ = run_draw_frame(&mut app, &ctx, SIZE);
+            if app.tmdb_key == TmdbKeyState::Rejected {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the facts 401 did not reject the key");
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert!(app.tmdb_client.is_none());
+        let rejected_at = facts_requests(&server).len();
+        assert!(rejected_at >= 1);
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(900) {
+            let _ = run_draw_frame(&mut app, &ctx, SIZE);
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert_eq!(facts_requests(&server).len(), rejected_at, "requests after rejection");
+        assert!(app.notice.is_none());
+        assert!(app.info_notice.is_none());
+        assert!(app.error_text.is_none());
+    }
+
+    // Labels off for the whole session, then switched on: they start after 500 ms.
+    {
+        let server = MockJellyfinServer::start().expect("mock jellyfin");
+        let ctx = egui::Context::default();
+        tmdb_series_answer(&server, "880004", &days_ago(3), &days_ago(300));
+        let mut app = login_tmdb_app(&server, &ctx);
+        wait_key_state(&mut app, &ctx, |s| matches!(s, TmdbKeyState::Present(_)));
+        app.poster_labels_enabled = false;
+        let hero = hero_item(&server);
+        let item = series_item(&server, "off", "Serie Spenta", "880004");
+        set_home_rows(&mut app, vec![("c0", "Serie", vec![hero, item.clone()])]);
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(900) {
+            let _ = run_draw_frame(&mut app, &ctx, SIZE);
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert!(facts_requests(&server).is_empty(), "labels off asked facts");
+        app.poster_labels_enabled = true;
+        let switched_at = Instant::now();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let out = loop {
+            let out = run_draw_frame(&mut app, &ctx, SIZE);
+            if label_inside(&out, &app, &item.id, "Nuovi episodi") {
+                break out;
+            }
+            assert!(Instant::now() < deadline, "switched-on labels never asked");
+            thread::sleep(Duration::from_millis(15));
+        };
+        assert!(label_inside(&out, &app, &item.id, "Nuovi episodi"));
+        assert!(
+            switched_at.elapsed() >= Duration::from_millis(450),
+            "facts asked before the half second after switching labels on"
+        );
+    }
+
+    // Labels switched off while a question is in flight: its answer still lands.
+    {
+        let server = MockJellyfinServer::start().expect("mock jellyfin");
+        server.set_tmdb_facts_delay(Duration::from_millis(500));
+        let ctx = egui::Context::default();
+        tmdb_series_answer(&server, "880005", &days_ago(3), &days_ago(300));
+        let hero = hero_item(&server);
+        let item = series_item(&server, "inflight_off", "Serie In Volo", "880005");
+        let mut app = fallback_home_app(
+            &server,
+            vec![("c0", "Serie")],
+            vec![("c0", vec![hero, item.clone()])],
+        );
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let _ = run_draw_frame(&mut app, &ctx, SIZE);
+            if !facts_requests(&server).is_empty() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "no facts request left");
+            thread::sleep(Duration::from_millis(15));
+        }
+        app.poster_labels_enabled = false;
+        let off_at = Instant::now();
+        let reference = crate::label_facts::TitleRef {
+            series: true,
+            tmdb_id: Some("880005".into()),
+            imdb_id: None,
+        };
+        while off_at.elapsed() < Duration::from_millis(800) {
+            let out = run_draw_frame(&mut app, &ctx, SIZE);
+            assert!(!label_inside(&out, &app, &item.id, "Nuovi episodi"));
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert!(
+            app.poster_labels.facts().dates_for(&reference).is_some(),
+            "the in-flight answer did not end as usual"
+        );
+        app.poster_labels_enabled = true;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let out = run_draw_frame(&mut app, &ctx, SIZE);
+            if label_inside(&out, &app, &item.id, "Nuovi episodi") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "label did not come from the landed facts");
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert_eq!(facts_requests(&server).len(), 1, "facts asked again");
+        server.set_tmdb_facts_delay(Duration::from_millis(0));
+    }
+
+    // 429 pause: at most two requests, none during the pause, then the same titles.
+    {
+        let server = MockJellyfinServer::start().expect("mock jellyfin");
+        server.set_tmdb_limited(true);
+        let ctx = egui::Context::default();
+        tmdb_series_answer(&server, "880006", &days_ago(3), &days_ago(300));
+        tmdb_series_answer(&server, "880007", &days_ago(3), &days_ago(300));
+        let mut app = login_tmdb_app(&server, &ctx);
+        wait_key_state(&mut app, &ctx, |s| matches!(s, TmdbKeyState::Present(_)));
+        let hero = hero_item(&server);
+        let first = series_item(&server, "pause_a", "Serie Uno", "880006");
+        let second = series_item(&server, "pause_b", "Serie Due", "880007");
+        set_home_rows(&mut app, vec![("c0", "Serie", vec![hero, first.clone(), second.clone()])]);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let _ = run_draw_frame(&mut app, &ctx, SIZE);
+            if app.tmdb_searches.paused_for(Instant::now()).is_some() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the 429 pause was not set");
+            thread::sleep(Duration::from_millis(15));
+        }
+        let during_pause = facts_requests(&server).len();
+        assert!(
+            (1..=2).contains(&during_pause),
+            "requests before the pause: {during_pause}"
+        );
+        let paused_for = Instant::now();
+        while paused_for.elapsed() < Duration::from_millis(900) {
+            let out = run_draw_frame(&mut app, &ctx, SIZE);
+            assert!(!label_inside(&out, &app, &first.id, "Nuovi episodi"));
+            assert!(!label_inside(&out, &app, &second.id, "Nuovi episodi"));
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert_eq!(
+            facts_requests(&server).len(),
+            during_pause,
+            "requests continued during the pause"
+        );
+        server.set_tmdb_limited(false);
+        app.tmdb_searches.clear_pause();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut labelled = [false, false];
+        while labelled.iter().any(|done| !done) {
+            let out = run_draw_frame(&mut app, &ctx, SIZE);
+            if label_inside(&out, &app, &first.id, "Nuovi episodi") {
+                labelled[0] = true;
+            }
+            if label_inside(&out, &app, &second.id, "Nuovi episodi") {
+                labelled[1] = true;
+            }
+            assert!(Instant::now() < deadline, "labels did not come after the pause");
+            thread::sleep(Duration::from_millis(15));
+        }
+        let facts = facts_requests(&server);
+        for tmdb in ["880006", "880007"] {
+            let path = format!("/3/tv/{tmdb}");
+            let count = facts.iter().filter(|p| **p == path).count();
+            assert_eq!(count, 2, "title {tmdb} asked {count} times: {facts:?}");
+        }
+    }
+}
+
+#[test]
+fn only_posters_in_view_for_half_a_second_ask_tmdb() {
+    let server = MockJellyfinServer::start().expect("mock jellyfin");
+    let ctx = egui::Context::default();
+    let size = Vec2::new(1000.0, 650.0);
+    let screen = Rect::from_min_size(Pos2::ZERO, size);
+    let mut rows: Vec<Vec<CatalogItem>> = Vec::new();
+    let mut tmdb_of: Vec<(String, String)> = Vec::new();
+    let mut all_tmdb: Vec<String> = Vec::new();
+    for row in 0..3 {
+        let mut items = Vec::new();
+        for i in 0..12 {
+            let tmdb = format!("83{row}{i:02}");
+            tmdb_series_answer(&server, &tmdb, &days_ago(30), &days_ago(300));
+            let id = format!("r{row}_i{i:02}");
+            let item = series_item(&server, &id, &format!("Serie {row} {i}"), &tmdb);
+            items.push(item);
+            tmdb_of.push((id, tmdb.clone()));
+            all_tmdb.push(tmdb);
+        }
+        rows.push(items);
+    }
+    tmdb_of.sort();
+    all_tmdb.sort();
+    let row_of = |id: &str| id[..2].to_string();
+    let to_tmdb = |ids: &[String]| -> Vec<String> {
+        let mut out: Vec<String> = ids
+            .iter()
+            .filter_map(|id| {
+                tmdb_of
+                    .iter()
+                    .find(|(item, _)| item == id)
+                    .map(|(_, tmdb)| tmdb.clone())
+            })
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    };
+    let mut app = fallback_home_app(
+        &server,
+        vec![("c0", "Riga 0"), ("c1", "Riga 1"), ("c2", "Riga 2")],
+        vec![("c0", rows[0].clone()), ("c1", rows[1].clone()), ("c2", rows[2].clone())],
+    );
+    let shown_at = Instant::now();
+    let _ = run_draw_frame(&mut app, &ctx, size);
+    thread::sleep(Duration::from_millis(120));
+    let _ = run_draw_frame(&mut app, &ctx, size);
+    assert!(
+        facts_requests(&server).is_empty(),
+        "facts asked before 500 ms in view: {:?}",
+        facts_requests(&server)
+    );
+
+    // Wait until every poster in view was asked, and no other.
+    let deadline = shown_at + Duration::from_secs(20);
+    let initial_view: Vec<String>;
+    loop {
+        let out = run_draw_frame(&mut app, &ctx, size);
+        let view = to_tmdb(&in_view_items(&out, &ctx, screen));
+        let asked = fact_title_ids(&server);
+        if shown_at.elapsed() >= Duration::from_millis(650)
+            && !view.is_empty()
+            && asked == view
+        {
+            initial_view = view;
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "asked {asked:?} never matched the view {view:?}"
+        );
+        thread::sleep(Duration::from_millis(15));
+    }
+    let initial_items = in_view_items(
+        &run_draw_frame(&mut app, &ctx, size),
+        &ctx,
+        screen,
+    );
+    assert!(!initial_view.is_empty());
+    assert!(
+        initial_items.iter().all(|id| row_of(id) == "r0"),
+        "initial view should be the first row only: {initial_items:?}"
+    );
+    assert!(
+        initial_view.len() < rows[0].len(),
+        "posters beside the view must not be asked: {initial_view:?}"
+    );
+    // Long after the answers, nothing else is asked.
+    for _ in 0..20 {
+        let _ = run_draw_frame(&mut app, &ctx, size);
+        thread::sleep(Duration::from_millis(15));
+    }
+    assert_eq!(fact_title_ids(&server), initial_view);
+
+    // Scroll to the middle row for less than 500 ms and come back: never asked.
+    let _ = run_frame(
+        &ctx,
+        size,
+        vec![egui::Event::PointerMoved(Pos2::new(500.0, 350.0))],
+        |ctx| app.draw_frame(ctx),
+    );
+    let mut rapid: Vec<String> = Vec::new();
+    let mid_started = Instant::now();
+    let mut mid_frames = 0;
+    while mid_started.elapsed() < Duration::from_millis(200) {
+        let out = if mid_frames == 0 {
+            scroll_by(&mut app, &ctx, size, -380.0)
+        } else {
+            run_draw_frame(&mut app, &ctx, size)
+        };
+        mid_frames += 1;
+        let ids = in_view_items(&out, &ctx, screen);
+        if ids.iter().any(|id| row_of(id) == "r1") {
+            rapid.extend(ids.into_iter().filter(|id| row_of(id) == "r1"));
+            rapid.sort();
+            rapid.dedup();
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+    assert!(!rapid.is_empty(), "the scroll did not show the middle row");
+    scroll_by(&mut app, &ctx, size, 100000.0);
+    let back = run_draw_frame(&mut app, &ctx, size);
+    let back_items = in_view_items(&back, &ctx, screen);
+    assert!(
+        back_items.iter().all(|id| row_of(id) == "r0"),
+        "scrolling back did not leave the middle row: {back_items:?}"
+    );
+    let wait_deadline = Instant::now() + Duration::from_millis(800);
+    while Instant::now() < wait_deadline {
+        let _ = run_draw_frame(&mut app, &ctx, size);
+        thread::sleep(Duration::from_millis(15));
+    }
+    let rapid_tmdb = to_tmdb(&rapid);
+    assert_eq!(fact_title_ids(&server), initial_view);
+    assert!(
+        rapid_tmdb.iter().all(|id| !initial_view.contains(id)),
+        "fixture overlap between rows"
+    );
+
+    // Scrolling there and staying: only the new ones in view are asked.
+    let stay_started = Instant::now();
+    let mid_deadline = stay_started + Duration::from_secs(20);
+    let mid_view: Vec<String>;
+    loop {
+        let out = if stay_started.elapsed() < Duration::from_millis(40) {
+            scroll_by(&mut app, &ctx, size, -380.0)
+        } else {
+            run_draw_frame(&mut app, &ctx, size)
+        };
+        let view = to_tmdb(&in_view_items(&out, &ctx, screen));
+        let mut expected = initial_view.clone();
+        expected.extend(view.iter().cloned());
+        expected.sort();
+        expected.dedup();
+        let asked = fact_title_ids(&server);
+        if stay_started.elapsed() >= Duration::from_millis(750)
+            && view.iter().any(|id| rapid_tmdb.contains(id))
+            && asked == expected
+            && asked.iter().any(|id| !initial_view.contains(id))
+        {
+            mid_view = view;
+            break;
+        }
+        assert!(
+            Instant::now() < mid_deadline,
+            "after scrolling asked {asked:?} did not match {expected:?}"
+        );
+        thread::sleep(Duration::from_millis(15));
+    }
+    let new_after_scroll: Vec<String> = fact_title_ids(&server)
+        .into_iter()
+        .filter(|id| !initial_view.contains(id))
+        .collect();
+    assert!(!new_after_scroll.is_empty());
+    assert!(
+        new_after_scroll.iter().all(|id| mid_view.contains(id)),
+        "asked after scrolling a title not in view: {new_after_scroll:?} vs {mid_view:?}"
+    );
+
+    // Scrolling to the bottom asks only what newly came into view.
+    let bottom_started = Instant::now();
+    let bottom_deadline = bottom_started + Duration::from_secs(20);
+    let before_bottom = fact_title_ids(&server);
+    loop {
+        let out = if bottom_started.elapsed() < Duration::from_millis(40) {
+            scroll_by(&mut app, &ctx, size, -100000.0)
+        } else {
+            run_draw_frame(&mut app, &ctx, size)
+        };
+        let view = to_tmdb(&in_view_items(&out, &ctx, screen));
+        let mut expected = before_bottom.clone();
+        expected.extend(view.iter().cloned());
+        expected.sort();
+        expected.dedup();
+        let asked = fact_title_ids(&server);
+        if bottom_started.elapsed() >= Duration::from_millis(750)
+            && asked == expected
+            && view.iter().any(|id| row_of(&item_id_for(&tmdb_of, id)) == "r2")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < bottom_deadline,
+            "at the bottom asked {asked:?} did not match {expected:?}"
+        );
+        thread::sleep(Duration::from_millis(15));
+    }
+    let raw = facts_requests(&server);
+    let mut unique = raw.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(raw.len(), unique.len(), "a title was asked twice: {raw:?}");
+    assert!(
+        unique.iter().all(|path| all_tmdb.iter().any(|id| path == &format!("/3/tv/{id}"))),
+        "unexpected facts paths: {unique:?}"
+    );
+}
+
+fn item_id_for(pairs: &[(String, String)], tmdb: &str) -> String {
+    pairs
+        .iter()
+        .find(|(_, id)| id == tmdb)
+        .map(|(item, _)| item.clone())
+        .unwrap_or_default()
+}
+
+#[test]
+fn only_the_cases_that_need_tmdb_ask_for_facts() {
+    let server = MockJellyfinServer::start().expect("mock jellyfin");
+    let ctx = egui::Context::default();
+    let size = Vec2::new(1800.0, 900.0);
+    let screen = Rect::from_min_size(Pos2::ZERO, size);
+    let year: i64 = current_year().parse().expect("year");
+    let hero = hero_item(&server);
+    let mut ended = series_item(&server, "ended", "Serie Finita", "840001");
+    ended.series_ended = true;
+    tmdb_series_answer(&server, "840001", &days_ago(3), &days_ago(300));
+    let mut recent = series_item(&server, "recent_series", "Serie Recente", "840002");
+    recent.release_date = Some(days_ago(10));
+    tmdb_series_answer(&server, "840002", &days_ago(3), &days_ago(300));
+    let mut good_film = film_item(&server, "good_film", "Film Completo", "840003");
+    good_film.release_date = Some(days_ago(400));
+    good_film.directors = vec!["Bea".into()];
+    good_film.cast = vec!["Alice".into()];
+    tmdb_film_answer(&server, "840003", &days_ago(3), &[], &[]);
+    let mut old_january = film_item(&server, "old_january", "Film Vecchio", "840004");
+    old_january.release_date = Some(format!("{}-01-01", year - 3));
+    old_january.directors = vec!["Bea".into()];
+    old_january.cast = vec!["Alice".into()];
+    tmdb_film_answer(&server, "840004", &days_ago(3), &[], &[]);
+    let mut no_year = film_item(&server, "no_year", "Film Senza Anno", "840005");
+    no_year.release_date = None;
+    no_year.release_info = None;
+    tmdb_film_answer(&server, "840005", &days_ago(3), &[], &[]);
+    let mut no_people = film_item(&server, "no_people", "Film Senza Gente", "840006");
+    no_people.release_date = Some(days_ago(400));
+    no_people.directors.clear();
+    no_people.cast.clear();
+    tmdb_film_answer(&server, "840006", &days_ago(3), &["Qualcuno"], &[]);
+    let items = vec![
+        hero.clone(),
+        ended.clone(),
+        recent.clone(),
+        good_film.clone(),
+        old_january.clone(),
+        no_year.clone(),
+        no_people.clone(),
+    ];
+    let ids: Vec<String> = items.iter().map(|it| it.id.clone()).collect();
+    let mut app = fallback_home_app(&server, vec![("c0", "Film")], vec![("c0", items)]);
+    let waited = Instant::now();
+    let mut all_in_view = false;
+    while waited.elapsed() < Duration::from_millis(1800) {
+        let out = run_draw_frame(&mut app, &ctx, size);
+        if ids.iter().all(|id| in_view_items(&out, &ctx, screen).contains(id)) {
+            all_in_view = true;
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+    assert!(all_in_view, "not every poster was in view: {ids:?}");
+    assert!(
+        facts_requests(&server).is_empty(),
+        "facts asked for titles that need none: {:?}",
+        facts_requests(&server)
+    );
+    let out = run_draw_frame(&mut app, &ctx, size);
+    for label in ["Nuovi episodi", "Dal regista"] {
+        let texts: Vec<String> = collect_output(&out)
+            .1
+            .into_iter()
+            .map(|t| t.text)
+            .filter(|t| t.contains(label))
+            .collect();
+        assert!(texts.is_empty(), "unexpected label {label}: {texts:?}");
+    }
+}
+
+#[test]
+fn a_title_is_asked_once_also_under_two_ids_and_imdb_only() {
+    // Same title in two rows and under two item ids.
+    let server = MockJellyfinServer::start().expect("mock jellyfin");
+    let ctx = egui::Context::default();
+    let size = Vec2::new(1000.0, 1500.0);
+    tmdb_series_answer(&server, "850001", &days_ago(3), &days_ago(300));
+    let hero = hero_item(&server);
+    let first = series_item(&server, "dup_a", "Serie Doppia A", "850001");
+    let second = series_item(&server, "dup_b", "Serie Doppia B", "850001");
+    let mut app = fallback_home_app(
+        &server,
+        vec![("c0", "Riga 0"), ("c1", "Riga 1")],
+        vec![("c0", vec![hero.clone(), first.clone()]), ("c1", vec![second.clone()])],
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let out = run_draw_frame(&mut app, &ctx, size);
+        if label_inside(&out, &app, &first.id, "Nuovi episodi")
+            && label_inside(&out, &app, &second.id, "Nuovi episodi")
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the twice-shown title never labelled");
+        thread::sleep(Duration::from_millis(15));
+    }
+    for _ in 0..40 {
+        let _ = run_draw_frame(&mut app, &ctx, size);
+        thread::sleep(Duration::from_millis(15));
+    }
+    let facts = facts_requests(&server);
+    assert_eq!(
+        facts,
+        vec!["/3/tv/850001".to_string()],
+        "same title asked more than once: {facts:?}"
+    );
+
+    // A title with only an IMDb id: one find, one title request, never again.
+    let server2 = MockJellyfinServer::start().expect("mock jellyfin");
+    let ctx2 = egui::Context::default();
+    server2.set_tmdb_found(true, "tt77777777", Some("850002"));
+    tmdb_series_answer(&server2, "850002", &days_ago(3), &days_ago(300));
+    let hero2 = hero_item(&server2);
+    let mut imdb_only = series_item(&server2, "imdb_only", "Serie Solo IMDb", "");
+    imdb_only.tmdb_id = None;
+    imdb_only.imdb_id = Some("tt77777777".into());
+    let mut app2 = fallback_home_app(
+        &server2,
+        vec![("c0", "Riga")],
+        vec![("c0", vec![hero2.clone(), imdb_only.clone()])],
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let out = loop {
+        let out = run_draw_frame(&mut app2, &ctx2, SIZE);
+        if label_inside(&out, &app2, &imdb_only.id, "Nuovi episodi") {
+            break out;
+        }
+        assert!(Instant::now() < deadline, "the IMDb-only title never labelled");
+        thread::sleep(Duration::from_millis(15));
+    };
+    assert!(label_inside(&out, &app2, &imdb_only.id, "Nuovi episodi"));
+    for _ in 0..40 {
+        let _ = run_draw_frame(&mut app2, &ctx2, SIZE);
+        thread::sleep(Duration::from_millis(15));
+    }
+    let mut facts = facts_requests(&server2);
+    facts.sort();
+    assert_eq!(
+        facts,
+        vec![
+            "/3/find/tt77777777".to_string(),
+            "/3/tv/850002".to_string(),
+        ],
+        "IMDb-only title asked wrong: {facts:?}"
+    );
 }
 
 #[test]
