@@ -169,6 +169,212 @@ fn poster_card_renders_texture_without_text() {
     assert!(!text_shapes(&shapes).iter().any(|t| t == "Film"));
 }
 
+fn label_boxes(shapes: &[egui::Shape]) -> Vec<egui::epaint::RectShape> {
+    shapes
+        .iter()
+        .filter_map(|s| match s {
+            // The hover name scrim shares the fill but is textured.
+            egui::Shape::Rect(r)
+                if r.fill == POSTER_LABEL_FILL
+                    && r.fill_texture_id == egui::TextureId::default() =>
+            {
+                Some(*r)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn poster_label_short_text_fills_its_box_at_the_inset() {
+    let ctx = egui::Context::default();
+    let tex = test_texture(&ctx);
+    let (card_rect, out) = run_ui(&ctx, vec![], |ui| {
+        let r = poster_card_texture(ui, Vec2::new(212.0, 318.0), &tex, "Film");
+        poster_label(ui, r.rect, "Nuova uscita");
+        r.rect
+    });
+    let shapes = shapes_of(&out);
+    let boxes = label_boxes(&shapes);
+    assert_eq!(boxes.len(), 1, "exactly one label box");
+    let b = &boxes[0];
+    assert_eq!(b.stroke.width, 0.0, "label box has no border");
+    assert_eq!(b.rounding, Rounding::same(RADIUS_CONTROL));
+    assert!(
+        (b.rect.min.x - (card_rect.left() + POSTER_LABEL_INSET)).abs() <= 0.01,
+        "box left {} vs inset {}",
+        b.rect.min.x,
+        card_rect.left() + POSTER_LABEL_INSET
+    );
+    assert!(
+        (b.rect.min.y - (card_rect.top() + POSTER_LABEL_INSET)).abs() <= 0.01,
+        "box top {} vs inset {}",
+        b.rect.min.y,
+        card_rect.top() + POSTER_LABEL_INSET
+    );
+    assert!(
+        (b.rect.height() - BADGE_H).abs() <= 0.01,
+        "box height {} vs BADGE_H",
+        b.rect.height()
+    );
+    let t = shapes
+        .iter()
+        .find_map(|s| match s {
+            egui::Shape::Text(t) if t.galley.text() == "Nuova uscita" => Some(t),
+            _ => None,
+        })
+        .expect("label text painted");
+    assert!(!t.galley.elided, "short label must not be cut");
+    let text_rect = Rect::from_min_size(t.pos, t.galley.size());
+    assert!(
+        b.rect.expand(0.01).contains_rect(text_rect),
+        "text {text_rect:?} outside box {:?}",
+        b.rect
+    );
+    assert!(
+        (text_rect.left() - (b.rect.left() + TAG_PAD_X)).abs() <= 0.01,
+        "text left {} vs box left + pad {}",
+        text_rect.left(),
+        b.rect.left() + TAG_PAD_X
+    );
+    assert!(
+        (text_rect.center().y - b.rect.center().y).abs() <= 0.01,
+        "text not centred in box"
+    );
+}
+
+#[test]
+fn poster_label_long_text_stays_inside_card_and_elides() {
+    let long = "Dal regista Florian Maria Georg Christian Henckel von Donnersmarck";
+    for size in [Vec2::new(212.0, 318.0), Vec2::new(96.0, 144.0)] {
+        let ctx = egui::Context::default();
+        let tex = test_texture(&ctx);
+        let (card_rect, out) = run_ui(&ctx, vec![], |ui| {
+            let r = poster_card_texture(ui, size, &tex, "Film");
+            poster_label(ui, r.rect, long);
+            r.rect
+        });
+        let shapes = shapes_of(&out);
+        let boxes = label_boxes(&shapes);
+        assert_eq!(boxes.len(), 1, "one label box at {size:?}");
+        let b = &boxes[0];
+        assert!(
+            b.rect.right() <= card_rect.right() - POSTER_LABEL_INSET + 0.01,
+            "box right {} crosses inset at {size:?}",
+            b.rect.right()
+        );
+        assert!(
+            b.rect.left() >= card_rect.left() + POSTER_LABEL_INSET - 0.01,
+            "box left {} crosses inset at {size:?}",
+            b.rect.left()
+        );
+        let t = shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Text(t) if t.galley.text() == long => Some(t),
+                _ => None,
+            })
+            .expect("long label text painted");
+        assert_eq!(t.galley.rows.len(), 1, "label stays one row at {size:?}");
+        assert!(t.galley.elided, "long label must be cut at {size:?}");
+    }
+}
+
+#[test]
+fn poster_label_clears_the_hovered_name_on_three_rows() {
+    let long_name = (0..40)
+        .map(|i| format!("parola{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let ctx = egui::Context::default();
+    let tex = test_texture(&ctx);
+    let size = Vec2::new(212.0, 318.0);
+    let mut render = |ui: &mut egui::Ui| -> Rect {
+        let r = poster_card_texture(ui, size, &tex, &long_name);
+        poster_label(ui, r.rect, "Nuova uscita");
+        r.rect
+    };
+    let (card_rect, _) = run_ui(&ctx, vec![], &mut render);
+    let (_, out) = run_ui(
+        &ctx,
+        vec![egui::Event::PointerMoved(card_rect.center())],
+        &mut render,
+    );
+    let shapes = shapes_of(&out);
+    let name = shapes
+        .iter()
+        .find_map(|s| match s {
+            egui::Shape::Text(t) if t.galley.text() == long_name => Some(t),
+            _ => None,
+        })
+        .expect("hovered card paints its name");
+    assert_eq!(name.galley.rows.len(), 3, "name must take three rows");
+    let name_rect = Rect::from_min_size(name.pos, name.galley.size());
+    let boxes = label_boxes(&shapes);
+    assert_eq!(boxes.len(), 1, "one label box");
+    let box_rect = boxes[0].rect;
+    assert!(
+        !box_rect.intersects(name_rect),
+        "label box {box_rect:?} touches name {name_rect:?}"
+    );
+}
+
+#[test]
+fn poster_label_blank_text_paints_nothing() {
+    let render = |with_label: bool, text: &'static str| {
+        let ctx = egui::Context::default();
+        let tex = test_texture(&ctx);
+        let (_, out) = run_ui(&ctx, vec![], |ui| {
+            let r = poster_card_texture(ui, Vec2::new(212.0, 318.0), &tex, "Film");
+            if with_label {
+                poster_label(ui, r.rect, text);
+            }
+        });
+        shapes_of(&out)
+    };
+    let baseline = render(false, "");
+    for blank in ["", "   ", "\n", " \r\n "] {
+        let shapes = render(true, blank);
+        assert_eq!(
+            shapes, baseline,
+            "blank label {blank:?} must paint the same shapes as no call"
+        );
+    }
+}
+
+#[test]
+fn poster_label_takes_no_room_and_clicks_the_card() {
+    let ctx = egui::Context::default();
+    let tex = test_texture(&ctx);
+    let size = Vec2::new(212.0, 318.0);
+    let (_, out) = run_ui(&ctx, vec![], |ui| {
+        let r = poster_card_texture(ui, size, &tex, "Film");
+        let cursor = ui.cursor();
+        let available = ui.available_rect_before_wrap();
+        poster_label(ui, r.rect, "Nuova uscita");
+        assert_eq!(ui.cursor(), cursor, "label moved the layout cursor");
+        assert_eq!(
+            ui.available_rect_before_wrap(),
+            available,
+            "label took layout room"
+        );
+    });
+    let label_rect = label_boxes(&shapes_of(&out))
+        .into_iter()
+        .next()
+        .expect("label box painted")
+        .rect;
+
+    let ctx = egui::Context::default();
+    let tex = test_texture(&ctx);
+    let clicked = click_at(&ctx, label_rect.center(), |ui| {
+        let r = poster_card_texture(ui, size, &tex, "Film");
+        poster_label(ui, r.rect, "Nuova uscita");
+        r.clicked()
+    });
+    assert!(clicked, "click on the label must click the card");
+}
+
 #[test]
 fn continue_card_renders_progress_title_and_subtitle() {
     let ctx = egui::Context::default();

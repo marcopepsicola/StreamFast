@@ -287,6 +287,10 @@ pub const ROW_CHEVRON_GAP: f32 = 6.0;
 pub const CARD_NAME_PAD: f32 = 12.0;
 /// Maximum rows of a nameless card's name.
 pub const CARD_NAME_LINES: usize = 4;
+/// Distance of a poster's label from the poster's left, top and right edges.
+pub const POSTER_LABEL_INSET: f32 = 8.0;
+/// Fill behind a poster's label.
+pub const POSTER_LABEL_FILL: Color32 = SCRIM_NAME;
 /// Poster height the Top 10 rank sizes were drawn for; rank sizes scale with the poster height.
 pub const RANK_POSTER_H: f32 = 282.0;
 /// Font size of a Top 10 rank number.

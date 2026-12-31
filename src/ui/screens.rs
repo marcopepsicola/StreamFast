@@ -15,6 +15,7 @@ use super::{AppMode, DemoServer, NavFilter, StreamFastApp, View};
 use crate::fixtures;
 use crate::mock_jellyfin::{self, MockJellyfinServer, SERIES_WITH_LOGO};
 use crate::player::{MediaPlayer, TrackOption};
+use crate::poster_labels::PosterLabel;
 use crate::posters::ImageKind;
 use crate::start_screen::StartScreen;
 use crate::theme;
@@ -24,7 +25,9 @@ use crate::types::{
 };
 use crate::updater::UpdateInfo;
 use crate::version_badges::{BadgeGroup, BadgeKind, VersionBadge};
-use crate::widgets::version_badge;
+use crate::widgets::{
+    missing_image_card, poster_card_texture, poster_label, version_badge,
+};
 
 const ACCESS_ERROR: &str = "Connessione non riuscita: il server non risponde.";
 const NOTICE_INFO: &str = "Alcune immagini di copertina verranno caricate più tardi.";
@@ -204,6 +207,20 @@ const SCENES: &[SceneDef] = &[
         name: "badge",
         expected: "Badge delle versioni",
         expected_narrow: "Badge delle versioni",
+        connect: false,
+        loading: false,
+    },
+    SceneDef {
+        name: "etichette",
+        expected: "Etichette sui poster",
+        expected_narrow: "Etichette sui poster",
+        connect: false,
+        loading: false,
+    },
+    SceneDef {
+        name: "etichette-mouse",
+        expected: "Etichette sui poster",
+        expected_narrow: "Etichette sui poster",
         connect: false,
         loading: false,
     },
@@ -1547,6 +1564,17 @@ fn tick_scene(
             }
             _ => {}
         },
+        "etichette" => {}
+        "etichette-mouse" => {
+            if st.stage == 0 {
+                if let Some(rect) = label_card_rect(prev, 2) {
+                    let pos = rect.center();
+                    st.pointer_pos = Some(pos);
+                    next_events.push(egui::Event::PointerMoved(pos));
+                    st.stage = 1;
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -1700,6 +1728,11 @@ fn scene_ready(app: &StreamFastApp, scene: &str, st: &SceneState, scan: &Scan) -
             app.view == View::Player && app.player_error.is_some() && !app.streams.is_empty()
         }
         "badge" => true,
+        "etichette" => true,
+        "etichette-mouse" => scan
+            .texts
+            .iter()
+            .any(|t| t.visible && t.text == ETICHETTE_CARD3_TITLE),
         _ => false,
     }
 }
@@ -1852,6 +1885,117 @@ fn draw_badge_sheet(ctx: &egui::Context) {
                 );
             });
         });
+}
+
+// ---------------------------------------------------------------------------
+// Poster label sheet scenes
+
+const ETICHETTE_TITLE: &str = "Etichette sui poster";
+const ETICHETTE_CARD3_TITLE: &str =
+    "La lunga estate dei fratelli che non tornarono mai a casa";
+
+/// Solid colour texture of 2 x 3 pixels, created once per app and kept in the egui data store.
+fn solid_texture(ctx: &egui::Context, key: &str, rgb: [u8; 3]) -> egui::TextureHandle {
+    let id = egui::Id::new(key);
+    if let Some(handle) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return handle;
+    }
+    let mut pixels = Vec::with_capacity(2 * 3 * 3);
+    for _ in 0..2 * 3 {
+        pixels.extend_from_slice(&rgb);
+    }
+    let image = egui::ColorImage::from_rgb([2, 3], &pixels);
+    let handle = ctx.load_texture(key, image, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, handle.clone()));
+    handle
+}
+
+/// The "etichette" scenes: six poster cards in one row, five carrying a label and one without.
+fn draw_label_sheet(ctx: &egui::Context) {
+    let light = solid_texture(ctx, "screens_etichette_light", [245, 245, 240]);
+    let dark = solid_texture(ctx, "screens_etichette_dark", [12, 12, 16]);
+    let cards: [(&str, Option<&egui::TextureHandle>); 6] = [
+        ("Il giardino d'inverno", Some(&light)),
+        ("Porto sepolto", Some(&dark)),
+        (ETICHETTE_CARD3_TITLE, Some(&light)),
+        ("Quarta parete", Some(&dark)),
+        ("Senza immagine", None),
+        ("Senza etichetta", Some(&light)),
+    ];
+    let labels: [Option<String>; 6] = [
+        Some(PosterLabel::NewRelease.text()),
+        Some(PosterLabel::NewEpisodes.text()),
+        Some(
+            PosterLabel::ByDirector(
+                "Florian Maria Georg Christian Henckel von Donnersmarck".to_string(),
+            )
+            .text(),
+        ),
+        Some(PosterLabel::WithActor("Margot Robbie".to_string()).text()),
+        Some(PosterLabel::NewRelease.text()),
+        None,
+    ];
+    egui::CentralPanel::default()
+        .frame(
+            egui::Frame::none()
+                .fill(theme::SURFACE)
+                .inner_margin(egui::Margin::same(20.0)),
+        )
+        .show(ctx, |ui| {
+            ui.label(
+                egui::RichText::new(ETICHETTE_TITLE)
+                    .size(theme::FONT_SECTION)
+                    .family(theme::bold_family(ctx))
+                    .color(theme::TEXT_PRIMARY),
+            );
+            ui.add_space(12.0);
+            let gaps = 5.0 * theme::POSTER_GAP_DESKTOP;
+            let max_w = theme::poster_size(ui.ctx().screen_rect().size()).x;
+            let width = ((ui.available_width() - gaps) / 6.0)
+                .min(max_w)
+                .floor()
+                .max(0.0);
+            let card_size = Vec2::new(
+                width,
+                (width * theme::POSTER_H / theme::POSTER_W).round(),
+            );
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::POSTER_GAP_DESKTOP;
+                for ((title, tex), label) in cards.into_iter().zip(labels) {
+                    let response = match tex {
+                        Some(tex) => poster_card_texture(ui, card_size, tex, title),
+                        None => missing_image_card(ui, card_size, title),
+                    };
+                    if let Some(label) = label {
+                        poster_label(ui, response.rect, &label);
+                    }
+                }
+            });
+        });
+}
+
+/// Rect of the `index`-th textured poster card from left to right in the previous scan.
+fn label_card_rect(scan: &Scan, index: usize) -> Option<Rect> {
+    let ratio = theme::POSTER_W / theme::POSTER_H;
+    let mut rects: Vec<Rect> = Vec::new();
+    for r in &scan.rects {
+        if !r.visible
+            || !r.is_picture
+            || r.rect.height() <= 0.0
+            || (r.rect.width() / r.rect.height() - ratio).abs() > 0.02
+        {
+            continue;
+        }
+        if rects
+            .iter()
+            .any(|seen| (seen.center() - r.rect.center()).length() < 1.0)
+        {
+            continue;
+        }
+        rects.push(r.rect);
+    }
+    rects.sort_by(|a, b| a.left().total_cmp(&b.left()));
+    rects.get(index).copied()
 }
 
 // ---------------------------------------------------------------------------
@@ -2075,6 +2219,8 @@ impl eframe::App for Album {
         app.apply_theme(ctx);
         if job.scene == "badge" {
             draw_badge_sheet(ctx);
+        } else if matches!(job.scene, "etichette" | "etichette-mouse") {
+            draw_label_sheet(ctx);
         } else {
             app.draw_frame(ctx);
         }

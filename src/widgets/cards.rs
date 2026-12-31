@@ -178,6 +178,28 @@ pub fn poster_card_texture(
     poster_card_impl(ui, size, Art::Texture(tex, 0.5), name)
 }
 
+/// Paints a poster label over `card`: `FONT_META` `TEXT_PRIMARY` in the semi-bold family on a
+/// `POSTER_LABEL_FILL` box at the inset, one line elided at the card width. Paints only.
+pub fn poster_label(ui: &egui::Ui, card: Rect, text: &str) {
+    let single = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
+    if single.trim().is_empty() || !ui.is_rect_visible(card) {
+        return;
+    }
+    let font = FontId::new(FONT_META, semi_family(ui.ctx()));
+    let max_w = (card.width() - 2.0 * POSTER_LABEL_INSET - 2.0 * TAG_PAD_X).max(0.0);
+    let painter = ui.painter();
+    let galley = one_line(painter, &single, font, TEXT_PRIMARY, max_w);
+    let size = Vec2::new((galley.size().x + 2.0 * TAG_PAD_X).ceil(), BADGE_H);
+    let box_rect = Rect::from_min_size(card.min + Vec2::splat(POSTER_LABEL_INSET), size);
+    let rect = painter.round_rect_to_pixels(box_rect);
+    painter.rect_filled(rect, Rounding::same(RADIUS_CONTROL), POSTER_LABEL_FILL);
+    let pos = Pos2::new(
+        rect.left() + TAG_PAD_X,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    painter.galley(pos, galley, TEXT_PRIMARY);
+}
+
 /// Static placeholder card shown while an image loads; never clickable or focusable.
 pub fn loading_card(ui: &mut egui::Ui, size: Vec2) -> Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());

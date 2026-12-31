@@ -41,8 +41,8 @@ pub use buttons::{
 };
 pub use cards::{
     continue_card_height, continue_card_missing, continue_card_texture, loading_card,
-    missing_image_card, missing_image_card_on_window, poster_card_texture, rank_number,
-    rank_width,
+    missing_image_card, missing_image_card_on_window, poster_card_texture, poster_label,
+    rank_number, rank_width,
 };
 pub use field::{search_field, search_field_on_window};
 pub use form::{check_box, field_label, select, slider, text_field, SelectResponse, TextField};
