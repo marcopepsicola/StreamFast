@@ -5268,4 +5268,246 @@ mod tests {
             .fetch_item_marks(None, "no-such-item")
             .is_err());
     }
+
+    #[test]
+    fn fetch_watched_movies_returns_each_profiles_films_in_order_with_people() {
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        let client = AioStreamsClient::new(server.default_config());
+        // A user with no watched list set has watched nothing.
+        assert!(client
+            .fetch_watched_movies(Some(USERS[1].id))
+            .expect("unset user watched")
+            .is_empty());
+
+        server.set_profile_watched(USERS[0].id, &[MOVIE_LOGO_WIDE, MOVIE_WITH_THUMB]);
+        server.set_profile_watched(USERS[1].id, &[MOVIE_LOGO_DARK, MOVIE_LOGO_WIDE]);
+        server.clear_requests();
+        let main = client
+            .fetch_watched_movies(Some(USERS[0].id))
+            .expect("user1 watched");
+        assert_eq!(
+            main.iter().map(|it| it.id.as_str()).collect::<Vec<_>>(),
+            vec![MOVIE_LOGO_WIDE, MOVIE_WITH_THUMB]
+        );
+        for got in &main {
+            let expected = item_for(&got.id);
+            assert_eq!(got.media_type, "movie");
+            assert_eq!(got.directors, expected.directors);
+            assert_eq!(got.cast, expected.people);
+        }
+        let gets: Vec<String> = server
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "GET")
+            .map(|r| r.target)
+            .collect();
+        assert_eq!(
+            gets,
+            vec![format!(
+                "/jellyfin/Users/{}/Items?Filters=IsPlayed&SortBy=DatePlayed&SortOrder=Descending&Recursive=true&IncludeItemTypes=Movie&Fields=People,ProviderIds&Limit=100",
+                USERS[0].id
+            )]
+        );
+
+        let other = client
+            .fetch_watched_movies(Some(USERS[1].id))
+            .expect("user2 watched");
+        assert_eq!(
+            other.iter().map(|it| it.id.as_str()).collect::<Vec<_>>(),
+            vec![MOVIE_LOGO_DARK, MOVIE_LOGO_WIDE]
+        );
+        for got in &other {
+            let expected = item_for(&got.id);
+            assert_eq!(got.directors, expected.directors);
+            assert_eq!(got.cast, expected.people);
+        }
+    }
+
+    #[test]
+    fn watched_query_with_another_users_token_is_forbidden() {
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        server.set_profile_watched(USERS[1].id, &[MOVIE_LOGO_WIDE]);
+        let target = format!("/jellyfin/Users/{}/Items?Filters=IsPlayed", USERS[1].id);
+        let (status, _headers, body) = raw_http(
+            authority(server.origin()),
+            "GET",
+            &target,
+            &[("X-Emby-Token", USERS[0].auth_token)],
+            b"",
+        );
+        assert_eq!(status, 403);
+        assert!(!String::from_utf8_lossy(&body).contains(MOVIE_LOGO_WIDE));
+        let (status, _headers, body) = raw_http(
+            authority(server.origin()),
+            "GET",
+            &target,
+            &[("X-Emby-Token", USERS[1].auth_token)],
+            b"",
+        );
+        assert_eq!(status, 200);
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["Items"][0]["Id"].as_str(), Some(MOVIE_LOGO_WIDE));
+    }
+
+    #[test]
+    fn watched_query_cuts_at_limit_and_marks_played() {
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        server.set_profile_watched(USERS[0].id, &[MOVIE_LOGO_DARK, MOVIE_LOGO_WIDE]);
+        let target = format!(
+            "/jellyfin/Users/{}/Items?Filters=IsPlayed&SortBy=DatePlayed&SortOrder=Descending&Recursive=true&IncludeItemTypes=Movie&Fields=People,ProviderIds&Limit=1",
+            USERS[0].id
+        );
+        let (status, _headers, body) = raw_http(
+            authority(server.origin()),
+            "GET",
+            &target,
+            &[("X-Emby-Token", USERS[0].auth_token)],
+            b"",
+        );
+        assert_eq!(status, 200);
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        let items = value["Items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["Id"].as_str(), Some(MOVIE_LOGO_DARK));
+        assert_eq!(items[0]["UserData"]["Played"].as_bool(), Some(true));
+    }
+
+    #[test]
+    fn watched_failures_and_delay_apply_to_watched_queries() {
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        let client = AioStreamsClient::new(server.default_config());
+        server.set_profile_watched(USERS[0].id, &[MOVIE_LOGO_WIDE]);
+        server.fail_next_watched_requests(1);
+        assert!(client.fetch_watched_movies(Some(USERS[0].id)).is_err());
+        assert_eq!(
+            client
+                .fetch_watched_movies(Some(USERS[0].id))
+                .expect("after failure")
+                .iter()
+                .map(|it| it.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![MOVIE_LOGO_WIDE]
+        );
+        server.set_watched_delay(Duration::from_millis(60));
+        let started = Instant::now();
+        assert!(client.fetch_watched_movies(Some(USERS[0].id)).is_ok());
+        assert!(started.elapsed() >= Duration::from_millis(50));
+        server.set_watched_delay(Duration::from_millis(0));
+    }
+
+    fn read_full_request(stream: &mut TcpStream) -> String {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 1024];
+        let head_end = loop {
+            let n = stream.read(&mut chunk).unwrap_or(0);
+            if n == 0 {
+                return String::new();
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+        };
+        let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+        let content_length = head
+            .lines()
+            .find_map(|line| {
+                let (k, v) = line.split_once(':')?;
+                if k.eq_ignore_ascii_case("content-length") {
+                    v.trim().parse::<usize>().ok()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0);
+        while buf.len() < head_end + content_length {
+            let n = stream.read(&mut chunk).unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+        head
+    }
+
+    #[test]
+    fn watched_refused_profile_token_is_error_and_never_reads_main_account() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind refused server");
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_worker = Arc::clone(&stop);
+        let handle = thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            let mut seen: Vec<String> = Vec::new();
+            while !stop_worker.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        let head = read_full_request(&mut stream);
+                        let line = head.lines().next().unwrap_or("").to_string();
+                        seen.push(line.clone());
+                        let (status, body) = if line.contains("AuthenticateByName") {
+                            (
+                                "200 OK",
+                                r#"{"AccessToken":"tok-main","User":{"Id":"user-main","Name":"Main"}}"#,
+                            )
+                        } else if line.contains("AIOStreams/Token") {
+                            ("403 Forbidden", r#"{"error":"forbidden"}"#)
+                        } else {
+                            (
+                                "200 OK",
+                                r#"{"Items":[{"Id":"main-film","Name":"Film","Type":"Movie","UserData":{"Played":true}}]}"#,
+                            )
+                        };
+                        let response = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                        let _ = stream.flush();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+            seen
+        });
+        let config = AioConfig {
+            base_url: format!("http://{addr}/jellyfin"),
+            uuid: "u1".to_string(),
+            password: "p1".to_string(),
+            active_profile_id: None,
+            default_audio_lang: None,
+            default_sub_lang: None,
+            auto_play_first_stream: false,
+            top10_mode: None,
+            top10_catalog_ids: Vec::new(),
+            default_volume: None,
+            poster_labels_enabled: None,
+            prepare_ahead: None,
+            tmdb_filters: Default::default(),
+            search_source: Default::default(),
+            badge_prefs: Default::default(),
+        };
+        let client = AioStreamsClient::new(config);
+        let res = client.fetch_watched_movies(Some("user-other"));
+        assert!(
+            res.is_err(),
+            "refused profile token must be an error: {res:?}"
+        );
+        stop.store(true, Ordering::Relaxed);
+        let _ = TcpStream::connect(addr);
+        let seen = handle.join().expect("join refused server");
+        assert!(
+            seen.iter().all(|line| !line.starts_with("GET ")),
+            "main account films must never be requested: {seen:?}"
+        );
+        assert!(
+            seen.iter().any(|line| line.contains("AIOStreams/Token")),
+            "profile token was requested: {seen:?}"
+        );
+    }
 }
