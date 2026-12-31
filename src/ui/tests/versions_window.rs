@@ -1083,3 +1083,68 @@ fn versions_window_remembered_row_tag_and_first_badge_share_vertical_centre() {
         "tag and first badge centres differ: tag {tag_rect:?} badge {badge_rect:?}"
     );
 }
+
+#[test]
+fn versions_window_shows_no_count_while_searching() {
+    const LOADING: &str = "Ricerca stream su AIOStreams...";
+    let counts = |output: &egui::FullOutput| -> Vec<String> {
+        let (_, texts) = collect_output(output);
+        texts
+            .into_iter()
+            .filter(|t| t.text.contains("versioni") && !t.text.starts_with("Filtra versioni"))
+            .map(|t| t.text)
+            .collect()
+    };
+    for &size in &SIZES {
+        let ctx = egui::Context::default();
+        let (mut app, _) = versions_app_with(vec![]);
+        app.streams_loading = true;
+        let out = versions_settled(&mut app, &ctx, size);
+        let stray = counts(&out);
+        assert!(
+            stray.is_empty(),
+            "version count painted while searching at {size:?}: {stray:?}"
+        );
+        assert!(
+            count_text(&out, "2024") >= 1,
+            "\"2024\" not painted alone while searching at {size:?}"
+        );
+        let loading_with_year = text_rect(&out, LOADING);
+
+        let no_year_ctx = egui::Context::default();
+        let (mut no_year_app, _) = versions_app_with(vec![]);
+        no_year_app.versions_modal_year.clear();
+        no_year_app.streams_loading = true;
+        let out_no_year = versions_settled(&mut no_year_app, &no_year_ctx, size);
+        let stray = counts(&out_no_year);
+        assert!(
+            stray.is_empty(),
+            "version count painted while searching without year at {size:?}: {stray:?}"
+        );
+        assert_eq!(
+            count_text(&out_no_year, "2024"),
+            0,
+            "\"2024\" painted while searching without year at {size:?}"
+        );
+        let loading_without_year = text_rect(&out_no_year, LOADING);
+        assert!(
+            (loading_with_year.center().y - loading_without_year.center().y).abs() <= 0.5,
+            "loading list moved without year at {size:?}: {loading_with_year:?} vs {loading_without_year:?}"
+        );
+
+        app.streams_loading = false;
+        app.streams = make_versions(3);
+        let out = versions_settled(&mut app, &ctx, size);
+        assert!(
+            count_text(&out, "2024  ·  3 versioni") >= 1,
+            "\"2024  ·  3 versioni\" not painted after search at {size:?}"
+        );
+
+        app.streams = Vec::new();
+        let out = versions_settled(&mut app, &ctx, size);
+        assert!(
+            count_text(&out, "2024  ·  0 versioni") >= 1,
+            "\"2024  ·  0 versioni\" not painted after empty search at {size:?}"
+        );
+    }
+}

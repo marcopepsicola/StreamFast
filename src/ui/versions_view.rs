@@ -105,7 +105,14 @@ impl StreamFastApp {
                         do_refresh = true;
                     }
 
-                    let caption_text = if !modal_year.is_empty() {
+                    let caption_text = if streams_loading {
+                        // No count while searching; a space keeps the list height steady.
+                        if modal_year.is_empty() {
+                            " ".to_string()
+                        } else {
+                            modal_year.clone()
+                        }
+                    } else if !modal_year.is_empty() {
                         format!("{}  ·  {} versioni", modal_year, streams.len())
                     } else {
                         format!("{} versioni", streams.len())
