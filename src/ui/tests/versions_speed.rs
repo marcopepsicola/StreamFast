@@ -5,6 +5,7 @@ use std::time::Instant;
 use eframe::egui::{self, Pos2, Vec2};
 
 use crate::types::{AudioCodec, DynamicRange, VideoCodec};
+use crate::version_badges::BadgePrefs;
 
 use super::*;
 
@@ -113,6 +114,7 @@ fn versions_speed_app() -> StreamFastApp {
     app.versions_modal_year = "2024".into();
     app.streams = speed_streams(100);
     app.show_versions_modal = true;
+    app.badge_prefs = BadgePrefs::all();
     app
 }
 

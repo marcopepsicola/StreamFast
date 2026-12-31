@@ -13,11 +13,13 @@ use crate::tmdb::{
     state_text, TmdbKeyState, ATTRIBUTION, ATTRIBUTION_IT, KEY_MEMORY, KEY_PURPOSE, KEY_WHERE,
 };
 use crate::updater;
+use crate::version_badges::{example_badges, BadgeGroup, BadgePrefs};
 use crate::widgets::{
     check_box, loading_line, plain_icon_button, primary_button, secondary_button, section_header,
     select, sidebar_item, slider, Icon,
 };
 
+use super::versions_view::draw_version_badges;
 use super::{AppMode, StreamFastApp, View, AUDIO_LANG_OPTIONS, SUB_LANG_OPTIONS};
 
 fn section_title(tab: usize) -> &'static str {
@@ -29,6 +31,7 @@ fn section_title(tab: usize) -> &'static str {
         4 => "Esplorazione",
         5 => "Account",
         6 => "Cache",
+        8 => "Badge",
         _ => "Informazioni",
     }
 }
@@ -211,7 +214,7 @@ impl StreamFastApp {
                                     (3, "Sottotitoli"),
                                 ],
                             ),
-                            ("ASPETTO E STILE", &[(4, "Esplorazione")]),
+                            ("ASPETTO E STILE", &[(4, "Esplorazione"), (8, "Badge")]),
                             (
                                 "APP",
                                 &[(5, "Account"), (6, "Cache"), (7, "Informazioni")],
@@ -311,6 +314,105 @@ impl StreamFastApp {
             self.show_settings_modal = false;
             ctx.memory_mut(|m| m.close_popup());
         }
+    }
+
+    /// Badge settings: which badge groups the versions window shows, with a live example.
+    /// Returns true when the choice changed.
+    fn render_badge_settings(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        body_text(
+            ui,
+            "Scegli quali badge vedere accanto a ogni versione. Quelli nascosti si trovano comunque scrivendoli nel filtro.",
+            theme::TEXT_MUTED,
+        );
+        let columns: [&[BadgeGroup]; 2] = [
+            &[
+                BadgeGroup::Languages,
+                BadgeGroup::Subtitles,
+                BadgeGroup::Resolution,
+                BadgeGroup::Source,
+                BadgeGroup::Hdr,
+            ],
+            &[
+                BadgeGroup::Audio,
+                BadgeGroup::Channels,
+                BadgeGroup::Codec,
+                BadgeGroup::Size,
+                BadgeGroup::Service,
+            ],
+        ];
+        let avail = ui.available_rect_before_wrap();
+        let col_w = (avail.width() * 0.5).max(0.0);
+        let mut bottom = avail.top();
+        for (ci, groups) in columns.iter().enumerate() {
+            let rect = Rect::from_min_size(
+                Pos2::new(avail.left() + col_w * ci as f32, avail.top()),
+                Vec2::new(col_w, avail.height().max(0.0)),
+            );
+            let mut col_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt(("settings_badge_col", ci))
+                    .max_rect(rect)
+                    .layout(Layout::top_down(Align::LEFT)),
+            );
+            col_ui.set_clip_rect(ui.clip_rect());
+            col_ui.spacing_mut().item_spacing.y = 0.0;
+            for group in groups.iter() {
+                if check_box(
+                    &mut col_ui,
+                    self.badge_prefs.group_mut(*group),
+                    group.label(),
+                )
+                .changed()
+                {
+                    changed = true;
+                }
+            }
+            bottom = bottom.max(col_ui.min_rect().bottom());
+        }
+        ui.advance_cursor_after_rect(Rect::from_min_max(
+            avail.min,
+            Pos2::new(avail.right(), bottom),
+        ));
+
+        ui.add_space(theme::SETTINGS_BLOCK_GAP);
+        ui.horizontal(|ui| {
+            if secondary_button(ui, "Scelta iniziale", None).clicked() {
+                let initial = BadgePrefs::default();
+                if self.badge_prefs != initial {
+                    self.badge_prefs = initial;
+                    changed = true;
+                }
+            }
+            if secondary_button(ui, "Mostra tutti", None).clicked() {
+                let all = BadgePrefs::all();
+                if self.badge_prefs != all {
+                    self.badge_prefs = all;
+                    changed = true;
+                }
+            }
+        });
+
+        ui.add_space(theme::SETTINGS_BLOCK_GAP);
+        body_text(ui, "Esempio", theme::TEXT_PRIMARY);
+        let badges: Vec<_> = example_badges()
+            .into_iter()
+            .filter(|b| self.badge_prefs.shows(b.group()))
+            .collect();
+        if badges.is_empty() {
+            body_text(
+                ui,
+                "Nessun badge: resta solo il nome della versione.",
+                theme::TEXT_MUTED,
+            );
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing =
+                    Vec2::new(theme::VERSION_BADGE_GAP, theme::VERSION_BADGE_GAP);
+                draw_version_badges(ui, &badges);
+            });
+        }
+        changed
     }
 
     pub(super) fn render_settings_tab_content(
@@ -642,6 +744,11 @@ impl StreamFastApp {
                     self.episodes_fetching.clear();
                     self.series_fresh.clear();
                     self.open_title_index();
+                }
+            }
+            8 => {
+                if self.render_badge_settings(ui) {
+                    *changed = true;
                 }
             }
             _ => {

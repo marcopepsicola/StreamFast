@@ -271,6 +271,13 @@ const SCENES: &[SceneDef] = &[
         loading: false,
     },
     SceneDef {
+        name: "impostazioni-8-badge",
+        expected: "Scelta iniziale",
+        expected_narrow: "Scelta iniziale",
+        connect: true,
+        loading: false,
+    },
+    SceneDef {
         name: "avviso",
         expected: NOTICE_INFO,
         expected_narrow: NOTICE_INFO,
@@ -1074,6 +1081,7 @@ fn settings_tab_of(scene: &str) -> Option<usize> {
         "impostazioni-5-account" => Some(5),
         "impostazioni-6-cache" => Some(6),
         "impostazioni-7-informazioni" => Some(7),
+        "impostazioni-8-badge" => Some(8),
         _ => None,
     }
 }

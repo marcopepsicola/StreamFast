@@ -609,6 +609,38 @@ pub fn version_badges(stream: &StreamVersion, preferred_sub: &str) -> Vec<Versio
     out
 }
 
+/// Badges of one invented version that has at least one badge of every group, for the settings
+/// example. Built through [`version_badges`] so the texts are the real ones.
+pub fn example_badges() -> Vec<VersionBadge> {
+    let version = StreamVersion {
+        name: "Esempio".into(),
+        title: "Il Faro di Cristallo (2024)".into(),
+        url: "https://example.com/esempio.mkv".into(),
+        resolution: Some("2160p".into()),
+        video_codec: Some(VideoCodec::Hevc),
+        audio_codec: Some(AudioCodec::TrueHd),
+        dynamic_range: DynamicRange::DolbyVision,
+        dolby_atmos: true,
+        size_label: Some("61.2 GB".into()),
+        is_cached: true,
+        probed_audio_langs: vec!["IT".into(), "EN".into()],
+        probed_sub_langs: vec!["IT".into(), "EN".into()],
+        probed_audio_channels: Some(8),
+        has_probed_media_streams: true,
+        version_id: None,
+        release: None,
+        server_cached: None,
+        from_aiostreams: true,
+        quality: Some("BluRay REMUX".into()),
+        editions: Vec::new(),
+        service: Some("torbox".into()),
+        visual_tags: vec!["DV".into(), "HDR10".into()],
+        audio_tags: vec!["Atmos".into(), "TrueHD".into()],
+        media_info_quality: Some("probe".into()),
+    };
+    version_badges(&version, "IT")
+}
+
 pub(crate) fn audio_channel_label(ch: u32) -> &'static str {
     match ch {
         8 => "7.1",
@@ -1982,5 +2014,16 @@ mod tests {
         certain.probed_audio_langs = vec!["IT".into()];
         assert!(!stream_matches_filter(&certain, "it?"));
         assert!(!stream_matches_filter(&certain, "torbox"));
+    }
+
+    #[test]
+    fn example_badges_covers_all_ten_groups() {
+        let badges = example_badges();
+        for group in BadgeGroup::ALL {
+            assert!(
+                badges.iter().any(|b| b.group() == group),
+                "missing group {group:?} in {badges:?}"
+            );
+        }
     }
 }

@@ -5,6 +5,7 @@ use eframe::egui::{self, Pos2, Rect, Vec2};
 use crate::theme;
 use crate::types::CatalogRef;
 use crate::updater::UpdateInfo;
+use crate::version_badges::{BadgeGroup, BadgePrefs};
 
 use super::*;
 
@@ -304,6 +305,7 @@ fn b_scenarios() -> Vec<(&'static str, usize, &'static [&'static str])> {
                 "ASPETTO E STILE",
                 "Account",
                 "Audio",
+                "Badge",
                 "Cache",
                 "Esplorazione",
                 "Informazioni",
@@ -324,6 +326,7 @@ fn b_scenarios() -> Vec<(&'static str, usize, &'static [&'static str])> {
                 "ASPETTO E STILE",
                 "Account",
                 "Audio",
+                "Badge",
                 "Backend attivo: mock",
                 "Cache",
                 "Esplorazione",
@@ -345,6 +348,7 @@ fn b_scenarios() -> Vec<(&'static str, usize, &'static [&'static str])> {
                 "ASPETTO E STILE",
                 "Account",
                 "Audio",
+                "Badge",
                 "Backend attivo: mock",
                 "Cache",
                 "Esplorazione",
@@ -364,6 +368,7 @@ fn b_scenarios() -> Vec<(&'static str, usize, &'static [&'static str])> {
                 "ASPETTO E STILE",
                 "Account",
                 "Audio",
+                "Badge",
                 "Cache",
                 "Esplorazione",
                 "IT",
@@ -382,6 +387,7 @@ fn b_scenarios() -> Vec<(&'static str, usize, &'static [&'static str])> {
                 "ASPETTO E STILE",
                 "Account",
                 "Audio",
+                "Badge",
                 "Cache",
                 "Esplorazione",
                 "IT",
@@ -402,6 +408,7 @@ fn b_scenarios() -> Vec<(&'static str, usize, &'static [&'static str])> {
                 "ASPETTO E STILE",
                 "Account",
                 "Audio",
+                "Badge",
                 "Cache",
                 "Cataloghi con numeroni Top 10",
                 "Disattivato",
@@ -442,6 +449,7 @@ fn b_scenarios() -> Vec<(&'static str, usize, &'static [&'static str])> {
                 "Account",
                 "Anime",
                 "Audio",
+                "Badge",
                 "Cache",
                 "Cataloghi con numeroni Top 10",
                 "Entrambi",
@@ -481,6 +489,7 @@ fn b_scenarios() -> Vec<(&'static str, usize, &'static [&'static str])> {
                 "ASPETTO E STILE",
                 "Account",
                 "Audio",
+                "Badge",
                 "Cache",
                 "Cataloghi con numeroni Top 10",
                 "Disattivato",
@@ -503,6 +512,7 @@ fn b_scenarios() -> Vec<(&'static str, usize, &'static [&'static str])> {
                 "ASPETTO E STILE",
                 "Account",
                 "Audio",
+                "Badge",
                 "Cache",
                 "Cambia profilo",
                 "Disconnetti",
@@ -523,6 +533,7 @@ fn b_scenarios() -> Vec<(&'static str, usize, &'static [&'static str])> {
                 "ASPETTO E STILE",
                 "Account",
                 "Audio",
+                "Badge",
                 "Cache",
                 "Esplorazione",
                 "Informazioni",
@@ -543,6 +554,7 @@ fn b_scenarios() -> Vec<(&'static str, usize, &'static [&'static str])> {
                 "Aggiorna v9.9.9",
                 "Aggiornamento pronto",
                 "Audio",
+                "Badge",
                 "Backend: mock",
                 "Cache",
                 "Cerca aggiornamenti",
@@ -560,6 +572,44 @@ fn b_scenarios() -> Vec<(&'static str, usize, &'static [&'static str])> {
                 "This application uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.",
                 "VISIONE",
                 concat!("Versione: ", env!("CARGO_PKG_VERSION")),
+            ],
+        ),
+        (
+            "tab8",
+            8,
+            &[
+                "4K UHD",
+                "61.2 GB",
+                "APP",
+                "ASPETTO E STILE",
+                "Account",
+                "Audio",
+                "Badge",
+                "Cache",
+                "Canali",
+                "Codec",
+                "DOLBY VISION",
+                "Dimensione",
+                "EN",
+                "Esempio",
+                "Esplorazione",
+                "HDR",
+                "HDR10",
+                "IT",
+                "Informazioni",
+                "Lettore",
+                "Lingue",
+                "Mostra tutti",
+                "Riproduzione",
+                "Risoluzione",
+                "SUB EN",
+                "SUB IT",
+                "Scegli quali badge vedere accanto a ogni versione. Quelli nascosti si trovano comunque scrivendoli nel filtro.",
+                "Scelta iniziale",
+                "Servizio",
+                "Sottotitoli",
+                "Sorgente",
+                "VISIONE",
             ],
         ),
     ]
@@ -620,6 +670,7 @@ fn collect_painted_texts_scrolling(
         "Riproduzione",
         "Lettore",
         "Audio",
+        "Badge",
         "Sottotitoli",
         "Esplorazione",
         "Account",
@@ -679,13 +730,14 @@ fn test_every_section_keeps_its_texts() {
     );
 }
 
-const SIDEBAR_TEXTS: [&str; 11] = [
+const SIDEBAR_TEXTS: [&str; 12] = [
     "VISIONE",
     "ASPETTO E STILE",
     "APP",
     "Riproduzione",
     "Lettore",
     "Audio",
+    "Badge",
     "Sottotitoli",
     "Esplorazione",
     "Account",
@@ -761,7 +813,7 @@ fn test_page_geometry_at_three_sizes_and_all_tabs() {
     for (pass, size) in sizes.into_iter().enumerate() {
         let screen = Rect::from_min_size(Pos2::ZERO, size);
         let (content_left, _) = content_column(size);
-        for tab in 0..=7usize {
+        for tab in 0..=8usize {
             app.show_settings_modal = true;
             app.settings_tab = tab;
             let out = run_settled_frame(&ctx, size, |ctx| app.render_settings_modal(ctx));
@@ -1334,4 +1386,212 @@ fn test_prepare_ahead_checkbox_flips_setting_and_reports_change() {
     click_settings_content(&mut app, &ctx, size, pos, &mut changed, &mut close);
     assert!(!app.prepare_ahead, "click must turn prepare ahead off");
     assert!(changed, "turning prepare ahead off must report a change");
+}
+
+fn content_text_set(app: &mut StreamFastApp, ctx: &egui::Context, size: Vec2) -> BTreeSet<String> {
+    let mut changed = false;
+    let mut close = false;
+    let out = run_settings_content_frame(app, ctx, size, vec![], &mut changed, &mut close);
+    let (_, texts) = collect_output(&out);
+    texts.into_iter().map(|t| t.text).collect()
+}
+
+fn content_text_center(
+    app: &mut StreamFastApp,
+    ctx: &egui::Context,
+    size: Vec2,
+    wanted: &str,
+) -> Pos2 {
+    let mut changed = false;
+    let mut close = false;
+    let out = run_settings_content_frame(app, ctx, size, vec![], &mut changed, &mut close);
+    let (_, texts) = collect_output(&out);
+    texts
+        .iter()
+        .find(|t| t.text == wanted)
+        .unwrap_or_else(|| panic!("text {wanted:?} not painted in settings content"))
+        .rect
+        .center()
+}
+
+#[test]
+fn test_badge_settings_checkboxes_flip_only_selected_group_and_update_example() {
+    let size = Vec2::new(1000.0, 700.0);
+    let ctx = settings_ctx();
+    for group in BadgeGroup::ALL {
+        let mut app = b_app();
+        app.settings_tab = 8;
+        let mut changed = false;
+        let mut close = false;
+        settle_settings_content(&mut app, &ctx, size, &mut changed, &mut close, 6);
+        let before = app.badge_prefs;
+        let before_texts = content_text_set(&mut app, &ctx, size);
+        let pos = content_text_center(&mut app, &ctx, size, group.label());
+        changed = false;
+        click_settings_content(&mut app, &ctx, size, pos, &mut changed, &mut close);
+        assert!(changed, "clicking {} must report a change", group.label());
+        for other in BadgeGroup::ALL {
+            let expected = if other == group {
+                !before.shows(group)
+            } else {
+                before.shows(other)
+            };
+            assert_eq!(
+                app.badge_prefs.shows(other),
+                expected,
+                "clicking {} changed group {other:?}",
+                group.label()
+            );
+        }
+        let after_texts = content_text_set(&mut app, &ctx, size);
+        assert_ne!(
+            after_texts, before_texts,
+            "clicking {} must change the example texts",
+            group.label()
+        );
+    }
+}
+
+#[test]
+fn test_badge_settings_buttons_reset_all_and_empty_example_message() {
+    let size = Vec2::new(1000.0, 700.0);
+    let ctx = settings_ctx();
+    let mut app = b_app();
+    app.settings_tab = 8;
+    let mut changed = false;
+    let mut close = false;
+    settle_settings_content(&mut app, &ctx, size, &mut changed, &mut close, 6);
+    assert_eq!(app.badge_prefs, BadgePrefs::default());
+
+    let all_pos = content_text_center(&mut app, &ctx, size, "Mostra tutti");
+    changed = false;
+    click_settings_content(&mut app, &ctx, size, all_pos, &mut changed, &mut close);
+    assert_eq!(app.badge_prefs, BadgePrefs::all());
+    assert!(changed, "Mostra tutti must report a change");
+    changed = false;
+    click_settings_content(&mut app, &ctx, size, all_pos, &mut changed, &mut close);
+    assert_eq!(app.badge_prefs, BadgePrefs::all());
+    assert!(!changed, "a second Mostra tutti click must report no change");
+
+    let initial_pos = content_text_center(&mut app, &ctx, size, "Scelta iniziale");
+    changed = false;
+    click_settings_content(&mut app, &ctx, size, initial_pos, &mut changed, &mut close);
+    assert_eq!(app.badge_prefs, BadgePrefs::default());
+    assert!(changed, "Scelta iniziale must report a change");
+    changed = false;
+    click_settings_content(&mut app, &ctx, size, initial_pos, &mut changed, &mut close);
+    assert_eq!(app.badge_prefs, BadgePrefs::default());
+    assert!(!changed, "a second Scelta iniziale click must report no change");
+
+    for label in ["Lingue", "Sottotitoli", "Risoluzione", "HDR", "Dimensione"] {
+        let pos = content_text_center(&mut app, &ctx, size, label);
+        changed = false;
+        click_settings_content(&mut app, &ctx, size, pos, &mut changed, &mut close);
+        assert!(changed, "{label} must turn off");
+    }
+    let mut none = BadgePrefs::all();
+    for group in BadgeGroup::ALL {
+        *none.group_mut(group) = false;
+    }
+    assert_eq!(app.badge_prefs, none, "all groups must be off");
+    let texts = content_text_set(&mut app, &ctx, size);
+    assert!(
+        texts.contains("Nessun badge: resta solo il nome della versione."),
+        "empty example message not painted: {texts:?}"
+    );
+}
+
+#[test]
+fn test_badge_settings_choice_survives_saving_and_loading() {
+    let size = Vec2::new(1000.0, 700.0);
+    let ctx = settings_ctx();
+    let mut app = b_app();
+    app.settings_tab = 8;
+    let mut changed = false;
+    let mut close = false;
+    settle_settings_content(&mut app, &ctx, size, &mut changed, &mut close, 6);
+    let pos = content_text_center(&mut app, &ctx, size, "Sorgente");
+    changed = false;
+    click_settings_content(&mut app, &ctx, size, pos, &mut changed, &mut close);
+    assert!(changed, "turning Sorgente on must report a change");
+    assert!(app.badge_prefs.source);
+    assert_ne!(app.badge_prefs, BadgePrefs::default());
+
+    let base = std::env::var_os("STREAMFAST_TEST_TMPDIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join(format!("sf_t6c2_badge_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.json");
+    crate::config::save_config_at(&path, &app.current_config()).unwrap();
+    let loaded = crate::config::load_config_at(&path).expect("saved config should load");
+    assert_eq!(loaded.badge_prefs, app.badge_prefs);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_badge_settings_last_example_badge_reachable_at_narrow_window() {
+    let size = Vec2::new(900.0, 560.0);
+    let screen = Rect::from_min_size(Pos2::ZERO, size);
+    let ctx = settings_ctx();
+    let mut app = b_app();
+    app.show_settings_modal = true;
+    app.settings_tab = 8;
+    app.badge_prefs = BadgePrefs::all();
+    let (content_left, _) = content_column(size);
+    let last_text = crate::version_badges::example_badges()
+        .last()
+        .expect("example has badges")
+        .label();
+    let find_last = |out: &egui::FullOutput| -> Option<Rect> {
+        painted_text_with_clips(out, &last_text)
+            .into_iter()
+            .find(|(rect, clip)| {
+                rect.min.x >= content_left - 0.5
+                    && rect_inside_clip(*rect, *clip)
+                    && rect.min.y >= screen.top() - 0.5
+                    && rect.max.y <= screen.bottom() + 0.5
+                    && rect.max.x <= screen.right() + 0.5
+            })
+            .map(|(rect, _)| rect)
+    };
+    let _ = run_settled_frame(&ctx, size, |ctx| app.render_settings_modal(ctx));
+    let pointer = Pos2::new(
+        (content_left + screen.right()) * 0.5,
+        (theme::SETTINGS_HEADER_H + screen.bottom()) * 0.5,
+    );
+    let mut out = run_frame(&ctx, size, vec![egui::Event::PointerMoved(pointer)], |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    let mut found = find_last(&out);
+    for _ in 0..120 {
+        if found.is_some() {
+            break;
+        }
+        out = run_frame(
+            &ctx,
+            size,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -40.0),
+                modifiers: egui::Modifiers::NONE,
+            }],
+            |ctx| app.render_settings_modal(ctx),
+        );
+        found = find_last(&out);
+        for _ in 0..3 {
+            if found.is_some() {
+                break;
+            }
+            out = run_frame(&ctx, size, vec![], |ctx| app.render_settings_modal(ctx));
+            found = find_last(&out);
+        }
+    }
+    let rect = found.unwrap_or_else(|| {
+        panic!("the last example badge {last_text:?} was never wholly inside the window while scrolling")
+    });
+    assert!(
+        rect.min.y >= screen.top() - 0.5 && rect.max.y <= screen.bottom() + 0.5,
+        "last example badge {last_text:?} not wholly inside the window: {rect:?}"
+    );
 }
