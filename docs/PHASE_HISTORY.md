@@ -13,8 +13,13 @@ Built by `tools/phaseend_index.py history` from the PhaseEnds and rebuilt at eac
 - 2.3 | 2026-12-30 | Loghi e immagini: mostrare il logo del titolo e le immagini orizzontali giuste, presto | Fase 2.3 (Loghi e immagini) chiusa su conferma dello sviluppatore.
 - 2.4 | 2026-12-30 | Stile e Home: creare lo stile comune e i pulsanti disegnati, poi rifare la Home | Fase 2.4 (stile e Home) chiusa su conferma dello sviluppatore.
 - 2.5 | 2026-12-31 | Stile ovunque: portare ogni altra schermata allo stile della nuova Home, impostazioni a tutta finestra | Fase 2.5 (stile ovunque) chiusa su richiesta dello sviluppatore ("Ora non posso controllare chiudi la fase").
+- 2.6 | 2026-12-31 | Badge delle versioni: stile del gist, tutte le lingue e scelta di quali vedere | Fase 2.6 (badge delle versioni) chiusa su conferma dello sviluppatore.
 
 ## This generation's recaps (2, newest first)
+
+### 2.6: Badge delle versioni: stile del gist, tutte le lingue e scelta di quali vedere (2026-12-31)
+
+Fase 2.6 (badge delle versioni) chiusa su conferma dello sviluppatore. L'app riconosce le 53 voci di lingua di AIOStreams; la finestra delle versioni ha i badge nello stile del suo gist, con "?" ambra per i dati dedotti, e non scrive più "0 versioni" mentre cerca; in Impostazioni, Badge, si scelgono i gruppi (di partenza Lingue, Sottotitoli, Risoluzione, HDR, Dimensione). Il filtro trova anche i badge nascosti. cargo test: 1018 passati, con dati finti; exe di prova in target/trial-2.6/. Lo sviluppatore ha approvato i badge senza cambiare la scelta iniziale; non ha riferito l'esito delle cinque prove sull'istanza. APERTI: release 1.4.0 pubblicata solo per Windows (un test di saved_start fallito in CI su Linux e uno diverso su macOS, rilancio proposto e non ancora deciso); badge "Cache" spento, non ha detto se lo rivuole.
 
 ### 2.5: Stile ovunque: portare ogni altra schermata allo stile della nuova Home, impostazioni a tutta finestra (2026-12-31)
 

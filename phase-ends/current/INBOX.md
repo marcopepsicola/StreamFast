@@ -11,5 +11,3 @@
      or an earlier phase, or an id not in GENERATION_PLAN.md, routes now. -->
 
 - <note, correction, priority change, or question>
-
-- Prova reale: filtri di ricerca personalizzabili e scelta della fonte (TMDB / AIOStreams) mai provati sull'istanza vera -> 2.9

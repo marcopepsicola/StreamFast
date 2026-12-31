@@ -85,3 +85,11 @@
 2.5 | T21 | done | Exe di prova dopo le correzioni | - | phase-2.5/tasks/T21.md | phase-2.5/logs/T21.md | -
 2.5 | T23 | done | Filtri della ricerca personalizzabili dalle Impostazioni | - | phase-2.5/tasks/T23.md | phase-2.5/logs/T23.md | -
 2.5 | T24 | done | Scelta della fonte di ricerca: solo TMDB, solo AIOStreams o entrambi | - | phase-2.5/tasks/T24.md | phase-2.5/logs/T24.md | -
+2.6 | T1 | done | Tutte le lingue: riconoscere le 53 voci di AIOStreams con un codice e un testo per il badge | - | phase-2.6/tasks/T1.md | phase-2.6/logs/T1.md | R2.6-005,R2.6-003,R0-006,R2.6-006
+2.6 | T2 | done | Dati delle versioni: leggere sorgente, edizione, servizio, tag video e audio, e se il file è stato letto davvero | - | phase-2.6/tasks/T2.md | phase-2.6/logs/T2.md | R2.6-001,R2.6-002,R2.6-005
+2.6 | T3 | done | Elenco dei badge: decidere in un solo posto quali badge ha una versione, separato dal disegno | - | phase-2.6/tasks/T3.md | phase-2.6/logs/T3.md | R2.6-001,R2.6-004,R2.6-005
+2.6 | T4 | done | Disegno dei badge: rifare con forme e testo lo stile del gist, leggibile su un monitor | - | phase-2.6/tasks/T4.md | phase-2.6/logs/T4.md | R2.6-006,R2.6-003
+2.6 | T5 | done | Finestra delle versioni: mostrare i badge nuovi e non scrivere più "0 versioni" mentre cerca | - | phase-2.6/tasks/T5.md | phase-2.6/logs/T5.md | R2.6-004
+2.6 | T6 | done | Sezione Badge nelle impostazioni: scegliere per gruppi quali badge vedere, con anteprima e scelta iniziale asciutta | - | phase-2.6/tasks/T6.md | phase-2.6/logs/T6.md | R2.6-004,R2.6-003
+2.6 | T7 | review | Prova completa ed exe di prova: guardare ogni schermata toccata e farla vedere allo sviluppatore | - | phase-2.6/tasks/T7.md | phase-2.6/logs/T7.md | -
+2.6 | T8 | done | Phase cleanup: move what the repo still needs out of .run/2.6/ | - | phase-2.6/tasks/T8.md | phase-2.6/logs/T8.md | -
