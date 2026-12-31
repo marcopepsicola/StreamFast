@@ -1,5 +1,5 @@
 # Journal records -- rebuilt by tools/records.py index; one line per outcome
-# filed through: 2026-12-31T18:00:45.526Z
+# filed through: 2026-12-31T18:34:27.700Z
 # id | date | kind | status | topic | first sentence | entry
 R1 | 2026-12-29 | decision | in force | Coder esterno: OpenCode Go | Plan tasks' code is always written by opencode-go/deepseek, one lane, never the Claude coder; on fa… | .claude-state/journal/2026-12-29.md#135636-054r-claude-record
 R2 | 2026-12-29 | finding | in force | Coder esterno: OpenCode Go | OpenCode Go rejects PA3's setup test as shipped (Cloudflare 403 `error code: 1010` on urllib's defa… | .claude-state/journal/2026-12-29.md#135636-054r-claude-record
@@ -148,4 +148,5 @@ R144 | 2026-12-31 | decision | in force | Fase 2.7: etichette sui poster | Piano
 R145 | 2026-12-31 | decision | in force | Fase 2.7: etichette sui poster | "Nuova uscita" dura 45 giorni e "Nuovi episodi" 14; una serie al debutto dice "Nuova uscita"; nessu… | .claude-state/journal/2026-12-31/184706-139r-claude-record.md
 R146 | 2026-12-31 | finding | in force | Fase 2.7: etichette sui poster | Cosa manda la sua istanza per persone e date non è verificato; TMDB riempie i vuoti solo per i post… | .claude-state/journal/2026-12-31/184706-139r-claude-record.md
 R147 | 2026-12-31 | decision | superseded by R148 | Coder esterno: OpenCode Go | Tolto di nuovo il permesso appreso `bash tools/run.sh:*`; se DeepSeek lo reimpara, richiederlo a lu… | .claude-state/journal/2026-12-31/184706-139r-claude-record.md
-R148 | 2026-12-31 | decision | in force | Coder esterno: OpenCode Go | Tolto ancora il permesso appreso `bash tools/run.sh:*` (terza volta nella 2.6-2.7); ogni volta che… | .claude-state/journal/2026-12-31/191558-147r-claude-record.md
+R148 | 2026-12-31 | decision | superseded by R149 | Coder esterno: OpenCode Go | Tolto ancora il permesso appreso `bash tools/run.sh:*` (terza volta nella 2.6-2.7); ogni volta che… | .claude-state/journal/2026-12-31/191558-147r-claude-record.md
+R149 | 2026-12-31 | decision | in force | Coder esterno: OpenCode Go | Il permesso appreso `bash tools/run.sh:*` si toglie ogni volta che ricompare, sempre chiedendolo pr… | .claude-state/journal/2026-12-31/194957-156r-claude-record.md
