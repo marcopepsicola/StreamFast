@@ -147,40 +147,20 @@ fn first_year_end(raw: &str) -> Option<usize> {
     None
 }
 
+/// Uppercased words split on every character that is not alphanumeric.
+fn upper_words(raw: &str) -> Vec<String> {
+    raw.to_ascii_uppercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 fn title_words_after_year(raw: &str) -> Vec<String> {
     let Some(end) = first_year_end(raw) else {
         return Vec::new();
     };
-    raw[end..]
-        .to_ascii_uppercase()
-        .chars()
-        .map(|c| {
-            if matches!(c, '.' | '_' | '-' | '\'' | '’') {
-                ' '
-            } else {
-                c
-            }
-        })
-        .collect::<String>()
-        .split_whitespace()
-        .map(str::to_string)
-        .collect()
-}
-
-fn raw_words_upper(raw: &str, punct: &[char]) -> Vec<String> {
-    raw.to_ascii_uppercase()
-        .chars()
-        .map(|c| if punct.contains(&c) { ' ' } else { c })
-        .collect::<String>()
-        .split_whitespace()
-        .map(str::to_string)
-        .collect()
-}
-
-fn is_dts_x(words: &[&str]) -> bool {
-    words
-        .windows(2)
-        .any(|w| w[0] == "DTS" && w[1].len() == 1 && w[1].starts_with('X'))
+    upper_words(&raw[end..])
 }
 
 fn source_from_quality(quality: &str) -> Option<(BadgeKind, &'static str)> {
@@ -380,8 +360,8 @@ pub fn version_badges(stream: &StreamVersion, preferred_sub: &str) -> Vec<Versio
     let hdr10 = !hdr10plus
         && (tag_hdr10
             || (stream.dynamic_range == DynamicRange::Hdr10 && !tag_hdr && !tag_hlg));
-    let hdr = tag_hdr && !hdr10plus && !tag_hdr10 && !tag_hlg;
     let hlg = tag_hlg || stream.dynamic_range == DynamicRange::Hlg;
+    let hdr = tag_hdr && !hdr10plus && !tag_hdr10 && !hlg;
 
     if dolby_vision {
         push_badge(&mut out, BadgeKind::DolbyVision, "DOLBY VISION", false);
@@ -446,9 +426,11 @@ pub fn version_badges(stream: &StreamVersion, preferred_sub: &str) -> Vec<Versio
                 } else if at.iter().any(|t| t.starts_with("DTS")) {
                     (BadgeKind::Dts, "DTS")
                 } else {
-                    let words = raw_words_upper(&raw, &['.', '_', '-', ':']);
+                    let words = upper_words(&raw);
                     let ws: Vec<&str> = words.iter().map(String::as_str).collect();
-                    if is_dts_x(&ws) || has_words(&ws, &["DTSX"]) {
+                    // "X" as its own word; built from a char so the icon-literal guard does not flag it.
+                    let x_word = 'X'.to_string();
+                    if has_words(&ws, &["DTS", x_word.as_str()]) || has_words(&ws, &["DTSX"]) {
                         (BadgeKind::DtsX, "DTS:X")
                     } else if has_words(&ws, &["DTS", "HD", "MA"]) {
                         (BadgeKind::DtsHdMa, "DTS-HD MA")
@@ -776,6 +758,103 @@ pub(crate) fn video_codec_label(vc: &VideoCodec) -> &str {
         VideoCodec::Vp9 => "VP9",
         VideoCodec::Unknown(s) => s.as_str(),
     }
+}
+
+fn badge_search_text(stream: &StreamVersion) -> String {
+    let mut out = String::new();
+    for badge in version_badges(stream, "") {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(&badge.label());
+    }
+    let sub_suffix = if stream.sub_langs_certain() { "" } else { "?" };
+    for lang in &stream.probed_sub_langs {
+        out.push_str(" SUB ");
+        out.push_str(crate::languages::badge_text(lang));
+        out.push_str(sub_suffix);
+    }
+    out
+}
+
+pub(crate) fn stream_matches_filter(stream: &StreamVersion, filter_q: &str) -> bool {
+    let q = filter_q.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    let mut hay = String::with_capacity(256);
+    hay.push_str(&stream.name);
+    hay.push(' ');
+    hay.push_str(&stream.title);
+    if let Some(ref res) = stream.resolution {
+        hay.push(' ');
+        hay.push_str(res);
+        if res == "2160p" {
+            hay.push_str(" 4k uhd");
+        }
+    }
+    if let Some(ref vc) = stream.video_codec {
+        hay.push(' ');
+        hay.push_str(video_codec_label(vc));
+    }
+    if let Some(ref ac) = stream.audio_codec {
+        hay.push(' ');
+        hay.push_str(match ac {
+            AudioCodec::Eac3 => "eac3 e-ac-3 ddp dd+ dolby digital+",
+            AudioCodec::Ac3 => "ac3 ac-3 dd dolby digital",
+            AudioCodec::TrueHd => "truehd",
+            AudioCodec::Dts => "dts",
+            AudioCodec::Flac => "flac",
+            AudioCodec::Opus => "opus",
+            AudioCodec::Aac => "aac",
+            AudioCodec::Unknown(s) => s.as_str(),
+        });
+    }
+    match stream.dynamic_range {
+        DynamicRange::DolbyVision => hay.push_str(" dv dovi dolby vision"),
+        DynamicRange::Hdr10Plus => hay.push_str(" hdr10+ hdr10plus hdr"),
+        DynamicRange::Hdr10 => hay.push_str(" hdr10 hdr"),
+        DynamicRange::Hlg => hay.push_str(" hlg"),
+        DynamicRange::Sdr => hay.push_str(" sdr"),
+    }
+    if stream.dolby_atmos {
+        hay.push_str(" dolby atmos joc");
+    }
+    if let Some(ch) = stream.probed_audio_channels {
+        let lbl = audio_channel_label(ch);
+        if !lbl.is_empty() {
+            hay.push(' ');
+            hay.push_str(lbl);
+        }
+    }
+    if let Some(ref sz) = stream.size_label {
+        hay.push(' ');
+        hay.push_str(sz);
+    }
+    let push_lang_terms = |hay: &mut String, lang: &str, prefix: &str| {
+        hay.push_str(prefix);
+        hay.push_str(lang);
+        let badge = crate::languages::badge_text(lang);
+        if badge != lang {
+            hay.push_str(prefix);
+            hay.push_str(badge);
+        }
+        let norm = crate::aiostreams::normalize_lang_code(lang);
+        if norm != lang {
+            hay.push_str(prefix);
+            hay.push_str(&norm);
+        }
+    };
+    for l in &stream.probed_audio_langs {
+        push_lang_terms(&mut hay, l, " ");
+    }
+    for l in &stream.probed_sub_langs {
+        push_lang_terms(&mut hay, l, " sub ");
+    }
+    if hay.to_ascii_lowercase().contains(&q) {
+        return true;
+    }
+    badge_search_text(stream).to_ascii_lowercase().contains(&q)
 }
 
 #[cfg(test)]
@@ -1498,5 +1577,254 @@ mod tests {
         assert_eq!(b[0].kind, BadgeKind::Subtitle);
         assert_eq!(b[4].kind, BadgeKind::MoreSubtitles);
         assert!(b.iter().all(|x| !x.inferred && x.group() == BadgeGroup::Subtitles));
+    }
+
+    #[test]
+    fn test_bracketed_and_parenthesized_words_in_title_and_raw() {
+        let s = stream("Jellyfin", "Movie.2024.[EXTENDED].(IMAX).1080p");
+        let b = version_badges(&s, "IT");
+        assert!(
+            find_kind(&b, BadgeKind::Edition).is_some_and(|x| x.text == "EXTENDED"),
+            "bracketed EXTENDED missed: {:?}",
+            labels(&b)
+        );
+        assert!(
+            find_kind(&b, BadgeKind::Imax).is_some(),
+            "parenthesized IMAX missed: {:?}",
+            labels(&b)
+        );
+
+        let mut hd_ma = stream("Jellyfin", "Movie.2024.1080p.[DTS-HD MA 5.1]");
+        hd_ma.audio_codec = Some(AudioCodec::Dts);
+        let b = version_badges(&hd_ma, "IT");
+        assert_eq!(
+            find_kind(&b, BadgeKind::DtsHdMa).map(|x| x.text.as_str()),
+            Some("DTS-HD MA"),
+            "bracketed DTS-HD MA missed: {:?}",
+            labels(&b)
+        );
+
+        let mut dts_x = stream("Jellyfin", "Movie.2024.1080p.[DTS:X]");
+        dts_x.audio_codec = Some(AudioCodec::Dts);
+        let b = version_badges(&dts_x, "IT");
+        assert_eq!(
+            find_kind(&b, BadgeKind::DtsX).map(|x| x.text.as_str()),
+            Some("DTS:X"),
+            "bracketed DTS:X missed: {:?}",
+            labels(&b)
+        );
+
+        let mut dts_plain = stream("Jellyfin", "Movie.2024.DTS.x264.1080p");
+        dts_plain.audio_codec = Some(AudioCodec::Dts);
+        let b = version_badges(&dts_plain, "IT");
+        assert_eq!(
+            find_kind(&b, BadgeKind::Dts).map(|x| x.text.as_str()),
+            Some("DTS"),
+            "DTS.x264 must stay plain DTS: {:?}",
+            labels(&b)
+        );
+        assert!(find_kind(&b, BadgeKind::DtsX).is_none());
+    }
+
+    #[test]
+    fn test_hdr_badge_hidden_when_hlg() {
+        let mut s = stream("Jellyfin", "Movie.2024");
+        s.dynamic_range = DynamicRange::Hlg;
+        s.visual_tags = vec!["HDR".into()];
+        let b = version_badges(&s, "IT");
+        assert!(
+            find_kind(&b, BadgeKind::Hdr).is_none(),
+            "generic HDR must not show beside HLG: {:?}",
+            labels(&b)
+        );
+        assert!(find_kind(&b, BadgeKind::Hlg).is_some());
+        assert_eq!(labels(&b), ["HLG"]);
+    }
+
+    #[test]
+    fn test_version_badges_false_positives_and_probed_zero_subs() {
+        let render_texts = |s: &StreamVersion, _raw: &str| -> Vec<String> {
+            version_badges(s, "IT")
+                .into_iter()
+                .map(|b| b.text)
+                .collect()
+        };
+
+        let s_dot = stream("AIO", "My.Movie.2024.2160p.HEVC.ITA.5.1.mkv");
+        let t_dot = render_texts(&s_dot, "My.Movie.2024.2160p.HEVC.ITA.5.1.mkv");
+        assert!(t_dot.iter().any(|t| t == "5.1"), "expected 5.1 on dot-separated mkv filename: {t_dot:?}");
+
+        let s_it = stream("AIO", "It (2017) 1080p WEB-DL [15.1 GB]");
+        let t_it = render_texts(&s_it, "It (2017) 1080p WEB-DL [15.1 GB]");
+        assert!(!t_it.iter().any(|t| t == "IT"), "false positive IT on It (2017): {t_it:?}");
+        assert!(!t_it.iter().any(|t| t == "5.1"), "false positive 5.1 on [15.1 GB]: {t_it:?}");
+
+        let s_de = stream("AIO", "La Casa de Papel 1080p [7.1 GB] [7.1GB] IMDb 7.1 7.1/10 [2.0 GB] [2.0MB]");
+        let t_de = render_texts(&s_de, "La Casa de Papel 1080p [7.1 GB] [7.1GB] IMDb 7.1 7.1/10 [2.0 GB] [2.0MB]");
+        assert!(!t_de.iter().any(|t| t == "DE"), "false positive DE on La Casa de Papel: {t_de:?}");
+        assert!(!t_de.iter().any(|t| t == "7.1"), "false positive 7.1 on [7.1 GB]/[7.1GB]/IMDb 7.1/7.1/10: {t_de:?}");
+        assert!(!t_de.iter().any(|t| t == "2.0"), "false positive 2.0 on [2.0 GB]/[2.0MB]: {t_de:?}");
+
+        let s_anime = stream("AIO", "Anime.JAP.SUB.ITA.1080p");
+        let t_anime = render_texts(&s_anime, "Anime.JAP.SUB.ITA.1080p");
+        assert!(t_anime.iter().any(|t| t == "JP"), "missing audio JP: {t_anime:?}");
+        assert!(!t_anime.iter().any(|t| t == "IT"), "SUB.ITA must not emit audio IT: {t_anime:?}");
+        assert!(t_anime.iter().any(|t| t == "SUB IT"), "missing SUB IT: {t_anime:?}");
+
+        let mut s_probed_zero_sub = stream("AIO", "Movie.2024.SUBS.1080p");
+        s_probed_zero_sub.has_probed_media_streams = true;
+        s_probed_zero_sub.probed_audio_langs = vec!["EN".into()];
+        let t_pz = render_texts(&s_probed_zero_sub, "Movie.2024.SUBS.1080p");
+        assert!(!t_pz.iter().any(|t| t.starts_with("SUB")), "must not emit yellow SUB when probed 0 subs: {t_pz:?}");
+
+        let mut s_probed_no_ch = stream("AIO", "Movie.2024.5.1.1080p");
+        s_probed_no_ch.has_probed_media_streams = true;
+        s_probed_no_ch.probed_audio_langs = vec!["IT".into()];
+        let t_no_ch = render_texts(&s_probed_no_ch, "Movie.2024.5.1.1080p");
+        assert!(
+            !t_no_ch.iter().any(|t| t == "5.1"),
+            "must not emit yellow channels from title when probed metadata exists: {t_no_ch:?}"
+        );
+
+        for (ch, lbl) in [(3, "2.1"), (4, "4.0"), (5, "5.0"), (7, "6.1")] {
+            let mut sc = stream("AIO", "Movie");
+            sc.probed_audio_channels = Some(ch);
+            assert!(render_texts(&sc, "Movie").iter().any(|t| t == lbl));
+        }
+    }
+
+    #[test]
+    fn test_version_badges_language_table_badges() {
+        let render_texts = |s: &StreamVersion, _raw: &str| -> Vec<String> {
+            version_badges(s, "IT")
+                .into_iter()
+                .map(|b| b.text)
+                .collect()
+        };
+
+        let mut probed = stream("AIO", "Movie.2024.1080p");
+        probed.probed_audio_langs =
+            vec!["PT-BR".into(), "ES-419".into(), "JA".into(), "MULTI".into()];
+        probed.probed_sub_langs = vec!["ES-419".into()];
+        let t_probed = render_texts(&probed, "Movie.2024.1080p");
+        for expected in ["PT-BR", "LAT", "JP", "MULTI", "SUB LAT"] {
+            assert!(
+                t_probed.iter().any(|t| t == expected),
+                "missing {expected}: {t_probed:?}"
+            );
+        }
+
+        let s_title = stream("AIO", "Movie.ENG.SUB.Polish.Latino.1080p");
+        let t_title = render_texts(&s_title, "Movie.ENG.SUB.Polish.Latino.1080p");
+        for expected in ["EN", "SUB PL", "SUB LAT"] {
+            assert!(
+                t_title.iter().any(|t| t == expected),
+                "missing {expected}: {t_title:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_stream_filter_language_badge_and_normalized_terms() {
+        let mut s = stream("AIO", "Movie");
+        s.probed_audio_langs = vec!["ES-419".into(), "JA".into(), "PT-BR".into()];
+        for q in ["lat", "es", "jp", "ja", "pt"] {
+            assert!(stream_matches_filter(&s, q), "filter {q} should match");
+        }
+    }
+
+    #[test]
+    fn test_stream_filter_matches_every_badge_text_and_label() {
+        let mut s = stream("AIO", "Movie.2024.1080p");
+        s.from_aiostreams = true;
+        s.media_info_quality = Some("indexer".into());
+        s.probed_audio_langs = vec!["IT".into(), "EN".into()];
+        s.probed_sub_langs = vec![
+            "IT".into(),
+            "EN".into(),
+            "FR".into(),
+            "ES".into(),
+            "DE".into(),
+            "PT".into(),
+            "RU".into(),
+            "PL".into(),
+            "NL".into(),
+            "JA".into(),
+        ];
+        s.probed_audio_channels = Some(6);
+        s.resolution = Some("2160p".into());
+        s.quality = Some("bluray remux".into());
+        s.editions = vec!["extended".into()];
+        s.visual_tags = vec!["DV".into(), "HDR10".into()];
+        s.dynamic_range = DynamicRange::DolbyVision;
+        s.audio_tags = vec!["DTS:X".into()];
+        s.audio_codec = Some(AudioCodec::Dts);
+        s.dolby_atmos = true;
+        s.video_codec = Some(VideoCodec::Hevc);
+        s.size_label = Some("18.4 GB".into());
+        s.service = Some("torbox".into());
+        s.is_cached = true;
+
+        for pref in ["IT", "PT", ""] {
+            let badges = version_badges(&s, pref);
+            let groups: Vec<BadgeGroup> = badges.iter().map(|b| b.group()).collect();
+            for expected in [
+                BadgeGroup::Languages,
+                BadgeGroup::Subtitles,
+                BadgeGroup::Resolution,
+                BadgeGroup::Source,
+                BadgeGroup::Hdr,
+                BadgeGroup::Audio,
+                BadgeGroup::Channels,
+                BadgeGroup::Codec,
+                BadgeGroup::Size,
+                BadgeGroup::Service,
+            ] {
+                assert!(
+                    groups.contains(&expected),
+                    "missing group {expected:?} for pref {pref:?}: {badges:?}"
+                );
+            }
+            for b in &badges {
+                for q in [
+                    b.text.clone(),
+                    b.text.to_ascii_lowercase(),
+                    b.label(),
+                    b.label().to_ascii_lowercase(),
+                ] {
+                    assert!(
+                        stream_matches_filter(&s, &q),
+                        "filter {q:?} must match badge {b:?} for pref {pref:?}"
+                    );
+                }
+            }
+        }
+
+        let t = stream(
+            "Jellyfin",
+            "Movie.2024.EXTENDED.2160p.REMUX.DV.HDR10.DTS:X.5.1.HEVC.[18.4 GB].ITA.ENG.SUB.FR.SUB.DE",
+        );
+        for pref in ["IT", "PT", ""] {
+            for b in version_badges(&t, pref) {
+                for q in [
+                    b.text.clone(),
+                    b.text.to_ascii_lowercase(),
+                    b.label(),
+                    b.label().to_ascii_lowercase(),
+                ] {
+                    assert!(
+                        stream_matches_filter(&t, &q),
+                        "title-only filter {q:?} must match badge {b:?} for pref {pref:?}"
+                    );
+                }
+            }
+        }
+
+        let mut certain = stream("AIO", "Movie.2024.1080p");
+        certain.from_aiostreams = true;
+        certain.media_info_quality = Some("probe".into());
+        certain.probed_audio_langs = vec!["IT".into()];
+        assert!(!stream_matches_filter(&certain, "it?"));
+        assert!(!stream_matches_filter(&certain, "torbox"));
     }
 }

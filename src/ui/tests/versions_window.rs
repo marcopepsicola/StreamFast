@@ -937,3 +937,69 @@ fn versions_window_error_wraps_and_filter_clear_restores_all_rows() {
         }
     }
 }
+
+// ------------------------------------------------------------------- H
+
+#[test]
+fn versions_window_filter_matches_service_badge() {
+    for &size in &SIZES {
+        let ctx = egui::Context::default();
+        let mut streams = make_versions(2);
+        streams[0].service = Some("torbox".into());
+        streams[1].service = Some("realdebrid".into());
+        let (mut app, _) = versions_app_with(streams);
+        app.versions_filter = "TorBox".into();
+        let out = versions_settled(&mut app, &ctx, size);
+        assert_eq!(count_text(&out, "Copia"), 1, "filter keeps one row at {size:?}");
+        assert_eq!(
+            count_text(&out, "Versione 1"),
+            1,
+            "TorBox service row remains at {size:?}"
+        );
+        assert_eq!(
+            count_text(&out, "Versione 2"),
+            0,
+            "other service row filtered at {size:?}"
+        );
+    }
+}
+
+#[test]
+fn versions_window_aiostreams_language_badge_color() {
+    for &size in &SIZES {
+        let ctx = egui::Context::default();
+        let mut guessed = sample_stream("AIO", "Versione 1");
+        guessed.from_aiostreams = true;
+        guessed.media_info_quality = Some("indexer".into());
+        guessed.probed_audio_langs = vec!["IT".into()];
+        let mut probe = sample_stream("AIO", "Versione 2");
+        probe.from_aiostreams = true;
+        probe.media_info_quality = Some("probe".into());
+        probe.probed_audio_langs = vec!["EN".into()];
+        let (mut app, _) = versions_app_with(vec![guessed, probe]);
+        let out = versions_settled(&mut app, &ctx, size);
+        let (rects, texts) = collect_output(&out);
+        let badge_fill_for = |text: &str| -> Color32 {
+            let t = texts
+                .iter()
+                .find(|t| t.text == text)
+                .unwrap_or_else(|| panic!("badge text {text:?} not painted at {size:?}"));
+            rects
+                .iter()
+                .filter(|r| is_badge_fill(r.fill) && r.rect.contains(t.rect.center()))
+                .min_by(|a, b| a.rect.area().partial_cmp(&b.rect.area()).unwrap())
+                .unwrap_or_else(|| panic!("no badge background for {text:?} at {size:?}"))
+                .fill
+        };
+        assert_eq!(
+            badge_fill_for("IT"),
+            theme::BADGE_GUESSED,
+            "indexer languages are guessed at {size:?}"
+        );
+        assert_eq!(
+            badge_fill_for("EN"),
+            theme::BADGE_PROBED,
+            "probe languages are probed at {size:?}"
+        );
+    }
+}

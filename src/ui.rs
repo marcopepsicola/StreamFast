@@ -46,7 +46,7 @@ use crate::widgets::{
 use crate::title_logo::TitleLogoWaits;
 use crate::title_index::{self, TitleIndex};
 use crate::types::{
-    AioConfig, AudioCodec, CatalogItem, DynamicRange, Episode, ImageRgba, LastVersion, Manifest,
+    AioConfig, CatalogItem, Episode, ImageRgba, LastVersion, Manifest,
     NextUp, PlaybackState, PlayerStatus, Profile, SearchSource, Season, StreamVersion, TmdbFilters,
 };
 use crate::tmdb::{TmdbKeyState, MISSING_NOTICE};
@@ -57,10 +57,9 @@ use crate::tmdb_search::{
 use crate::tmdb_titles::{same_title, today, SearchEnd, TitleSearch};
 use crate::updater::{self, UpdateInfo};
 use crate::resume_recovery::load_resume;
+#[cfg(test)]
 use crate::version_badges::{
-    audio_channel_label, detect_audio_channels_from_title, detect_languages,
-    detect_title_languages, find_sub_section, find_sub_section_pos, prioritize_sub_langs,
-    video_codec_label,
+    detect_title_languages, prioritize_sub_langs, stream_matches_filter,
 };
 use crate::watch_positions::{
     is_finished, UseGuard, WatchStep, WatchStore, WatchTracker, SAVE_INTERVAL,
@@ -81,7 +80,7 @@ mod catalog_view;
 mod login_view;
 mod profiles_view;
 #[cfg(test)]
-use versions_view::draw_aiostreams_badges;
+use versions_view::draw_version_badges;
 
 const MAX_OPEN_CATALOGS: usize = 4;
 const FIRST_CATALOGS: usize = 4;
@@ -6488,83 +6487,6 @@ fn select_similar_movies(
     candidates.into_iter().take(limit).map(|(_, it)| it).collect()
 }
 
-fn stream_matches_filter(stream: &StreamVersion, filter_q: &str) -> bool {
-    let q = filter_q.trim().to_ascii_lowercase();
-    if q.is_empty() {
-        return true;
-    }
-    let mut hay = String::with_capacity(256);
-    hay.push_str(&stream.name);
-    hay.push(' ');
-    hay.push_str(&stream.title);
-    if let Some(ref res) = stream.resolution {
-        hay.push(' ');
-        hay.push_str(res);
-        if res == "2160p" {
-            hay.push_str(" 4k uhd");
-        }
-    }
-    if let Some(ref vc) = stream.video_codec {
-        hay.push(' ');
-        hay.push_str(video_codec_label(vc));
-    }
-    if let Some(ref ac) = stream.audio_codec {
-        hay.push(' ');
-        hay.push_str(match ac {
-            AudioCodec::Eac3 => "eac3 e-ac-3 ddp dd+ dolby digital+",
-            AudioCodec::Ac3 => "ac3 ac-3 dd dolby digital",
-            AudioCodec::TrueHd => "truehd",
-            AudioCodec::Dts => "dts",
-            AudioCodec::Flac => "flac",
-            AudioCodec::Opus => "opus",
-            AudioCodec::Aac => "aac",
-            AudioCodec::Unknown(s) => s.as_str(),
-        });
-    }
-    match stream.dynamic_range {
-        DynamicRange::DolbyVision => hay.push_str(" dv dovi dolby vision"),
-        DynamicRange::Hdr10Plus => hay.push_str(" hdr10+ hdr10plus hdr"),
-        DynamicRange::Hdr10 => hay.push_str(" hdr10 hdr"),
-        DynamicRange::Hlg => hay.push_str(" hlg"),
-        DynamicRange::Sdr => hay.push_str(" sdr"),
-    }
-    if stream.dolby_atmos {
-        hay.push_str(" dolby atmos joc");
-    }
-    if let Some(ch) = stream.probed_audio_channels {
-        let lbl = audio_channel_label(ch);
-        if !lbl.is_empty() {
-            hay.push(' ');
-            hay.push_str(lbl);
-        }
-    }
-    if let Some(ref sz) = stream.size_label {
-        hay.push(' ');
-        hay.push_str(sz);
-    }
-    let push_lang_terms = |hay: &mut String, lang: &str, prefix: &str| {
-        hay.push_str(prefix);
-        hay.push_str(lang);
-        let badge = crate::languages::badge_text(lang);
-        if badge != lang {
-            hay.push_str(prefix);
-            hay.push_str(badge);
-        }
-        let norm = crate::aiostreams::normalize_lang_code(lang);
-        if norm != lang {
-            hay.push_str(prefix);
-            hay.push_str(&norm);
-        }
-    };
-    for l in &stream.probed_audio_langs {
-        push_lang_terms(&mut hay, l, " ");
-    }
-    for l in &stream.probed_sub_langs {
-        push_lang_terms(&mut hay, l, " sub ");
-    }
-    hay.to_ascii_lowercase().contains(&q)
-}
-
 fn find_matching_track_id(tracks: &[crate::player::TrackOption], target_lang: &str) -> Option<i64> {
     let target = crate::aiostreams::normalize_lang_code(target_lang);
     if target.is_empty() {
@@ -6739,7 +6661,9 @@ mod tests {
     use super::*;
     use eframe::egui::{Color32, Rounding, Stroke};
     use crate::player::TrackOption;
-    use crate::types::{CodecCapabilities, MediaTrackInfo, VideoCodec, VideoFrame};
+    use crate::types::{
+        AudioCodec, CodecCapabilities, DynamicRange, MediaTrackInfo, VideoCodec, VideoFrame,
+    };
 
     #[derive(Clone, Default)]
     struct MockLog {
@@ -7871,7 +7795,7 @@ mod tests {
                     ui.set_max_width(width);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-                        draw_aiostreams_badges(ui, &probed, "Movie.2024.4K.REMUX.HEVC");
+                        draw_version_badges(ui, &probed, "IT");
                     });
                 });
             });
@@ -7893,11 +7817,7 @@ mod tests {
                 egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
                     ui.set_max_width(width);
                     ui.horizontal_wrapped(|ui| {
-                        draw_aiostreams_badges(
-                            ui,
-                            &inferred,
-                            "Movie.2024.ITA.ENG.5.1.DDP.Atmos.2160p.DV [18.4 GB]",
-                        );
+                        draw_version_badges(ui, &inferred, "IT");
                     });
                 });
             });
@@ -7912,61 +7832,6 @@ mod tests {
                 "expected yellow 5.1 channel badge on dot-separated title: {:?}",
                 inf_texts.iter().map(|t| &t.text).collect::<Vec<_>>()
             );
-        }
-    }
-
-    #[test]
-    fn test_version_badges_false_positives_and_probed_zero_subs() {
-        let render_texts = |s: &StreamVersion, raw: &str| -> Vec<String> {
-            let ctx = egui::Context::default();
-            let out = run_frame(&ctx, Vec2::new(800.0, 200.0), vec![], |ctx| {
-                egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
-                    ui.horizontal_wrapped(|ui| draw_aiostreams_badges(ui, s, raw));
-                });
-            });
-            collect_output(&out).1.into_iter().map(|t| t.text).collect()
-        };
-
-        let s_dot = sample_stream("AIO", "My.Movie.2024.2160p.HEVC.ITA.5.1.mkv");
-        let t_dot = render_texts(&s_dot, "My.Movie.2024.2160p.HEVC.ITA.5.1.mkv");
-        assert!(t_dot.iter().any(|t| t == "5.1"), "expected 5.1 on dot-separated mkv filename: {t_dot:?}");
-
-        let s_it = sample_stream("AIO", "It (2017) 1080p WEB-DL [15.1 GB]");
-        let t_it = render_texts(&s_it, "It (2017) 1080p WEB-DL [15.1 GB]");
-        assert!(!t_it.iter().any(|t| t == "IT"), "false positive IT on It (2017): {t_it:?}");
-        assert!(!t_it.iter().any(|t| t == "5.1"), "false positive 5.1 on [15.1 GB]: {t_it:?}");
-
-        let s_de = sample_stream("AIO", "La Casa de Papel 1080p [7.1 GB] [7.1GB] IMDb 7.1 7.1/10 [2.0 GB] [2.0MB]");
-        let t_de = render_texts(&s_de, "La Casa de Papel 1080p [7.1 GB] [7.1GB] IMDb 7.1 7.1/10 [2.0 GB] [2.0MB]");
-        assert!(!t_de.iter().any(|t| t == "DE"), "false positive DE on La Casa de Papel: {t_de:?}");
-        assert!(!t_de.iter().any(|t| t == "7.1"), "false positive 7.1 on [7.1 GB]/[7.1GB]/IMDb 7.1/7.1/10: {t_de:?}");
-        assert!(!t_de.iter().any(|t| t == "2.0"), "false positive 2.0 on [2.0 GB]/[2.0MB]: {t_de:?}");
-
-        let s_anime = sample_stream("AIO", "Anime.JAP.SUB.ITA.1080p");
-        let t_anime = render_texts(&s_anime, "Anime.JAP.SUB.ITA.1080p");
-        assert!(t_anime.iter().any(|t| t == "JP"), "missing audio JP: {t_anime:?}");
-        assert!(!t_anime.iter().any(|t| t == "IT"), "SUB.ITA must not emit audio IT: {t_anime:?}");
-        assert!(t_anime.iter().any(|t| t == "SUB IT"), "missing SUB IT: {t_anime:?}");
-
-        let mut s_probed_zero_sub = sample_stream("AIO", "Movie.2024.SUBS.1080p");
-        s_probed_zero_sub.has_probed_media_streams = true;
-        s_probed_zero_sub.probed_audio_langs = vec!["EN".into()];
-        let t_pz = render_texts(&s_probed_zero_sub, "Movie.2024.SUBS.1080p");
-        assert!(!t_pz.iter().any(|t| t.starts_with("SUB")), "must not emit yellow SUB when probed 0 subs: {t_pz:?}");
-
-        let mut s_probed_no_ch = sample_stream("AIO", "Movie.2024.5.1.1080p");
-        s_probed_no_ch.has_probed_media_streams = true;
-        s_probed_no_ch.probed_audio_langs = vec!["IT".into()];
-        let t_no_ch = render_texts(&s_probed_no_ch, "Movie.2024.5.1.1080p");
-        assert!(
-            !t_no_ch.iter().any(|t| t == "5.1"),
-            "must not emit yellow channels from title when probed metadata exists: {t_no_ch:?}"
-        );
-
-        for (ch, lbl) in [(3, "2.1"), (4, "4.0"), (5, "5.0"), (7, "6.1")] {
-            let mut sc = sample_stream("AIO", "Movie");
-            sc.probed_audio_channels = Some(ch);
-            assert!(render_texts(&sc, "Movie").iter().any(|t| t == lbl));
         }
     }
 
@@ -8017,40 +7882,6 @@ mod tests {
     }
 
     #[test]
-    fn test_version_badges_language_table_badges() {
-        let render_texts = |s: &StreamVersion, raw: &str| -> Vec<String> {
-            let ctx = egui::Context::default();
-            let out = run_frame(&ctx, Vec2::new(800.0, 200.0), vec![], |ctx| {
-                egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
-                    ui.horizontal_wrapped(|ui| draw_aiostreams_badges(ui, s, raw));
-                });
-            });
-            collect_output(&out).1.into_iter().map(|t| t.text).collect()
-        };
-
-        let mut probed = sample_stream("AIO", "Movie.2024.1080p");
-        probed.probed_audio_langs =
-            vec!["PT-BR".into(), "ES-419".into(), "JA".into(), "MULTI".into()];
-        probed.probed_sub_langs = vec!["ES-419".into()];
-        let t_probed = render_texts(&probed, "Movie.2024.1080p");
-        for expected in ["PT-BR", "LAT", "JP", "MULTI", "SUB LAT"] {
-            assert!(
-                t_probed.iter().any(|t| t == expected),
-                "missing {expected}: {t_probed:?}"
-            );
-        }
-
-        let s_title = sample_stream("AIO", "Movie.ENG.SUB.Polish.Latino.1080p");
-        let t_title = render_texts(&s_title, "Movie.ENG.SUB.Polish.Latino.1080p");
-        for expected in ["EN", "SUB PL", "SUB LAT"] {
-            assert!(
-                t_title.iter().any(|t| t == expected),
-                "missing {expected}: {t_title:?}"
-            );
-        }
-    }
-
-    #[test]
     fn test_find_matching_track_id_region_codes() {
         let tracks = vec![
             TrackOption { id: 1, label: "POR · Portuguese · aac".into(), selected: false },
@@ -8058,15 +7889,6 @@ mod tests {
         ];
         assert_eq!(find_matching_track_id(&tracks, "PT-BR"), Some(1));
         assert_eq!(find_matching_track_id(&tracks, "ES-419"), Some(2));
-    }
-
-    #[test]
-    fn test_stream_filter_language_badge_and_normalized_terms() {
-        let mut s = sample_stream("AIO", "Movie");
-        s.probed_audio_langs = vec!["ES-419".into(), "JA".into(), "PT-BR".into()];
-        for q in ["lat", "es", "jp", "ja", "pt"] {
-            assert!(stream_matches_filter(&s, q), "filter {q} should match");
-        }
     }
 
     #[test]

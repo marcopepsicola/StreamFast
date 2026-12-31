@@ -6,18 +6,16 @@ use eframe::egui::{
 };
 
 use crate::theme;
-use crate::types::{AudioCodec, DynamicRange, StreamVersion};
+use crate::types::StreamVersion;
+use crate::version_badges::{
+    stream_matches_filter, version_badges, BadgeGroup, BadgeKind, VersionBadge,
+};
 use crate::widgets::{
     compact_button, draw_icon, list_row, loading_line, search_field_on_window, tag, tag_strong,
     window_frame, Icon,
 };
 
-use super::{
-    audio_channel_label, clean_display_text, detect_audio_channels_from_title, detect_languages,
-    detect_title_languages, find_last_version, find_sub_section, find_sub_section_pos,
-    prioritize_sub_langs, stream_matches_filter, truncate_text, video_codec_label, StreamFastApp,
-    View,
-};
+use super::{clean_display_text, find_last_version, truncate_text, StreamFastApp, View};
 
 impl StreamFastApp {
     pub(super) fn render_versions_modal(&mut self, ctx: &egui::Context) {
@@ -171,8 +169,6 @@ impl StreamFastApp {
                                     let active =
                                         active_stream_idx == Some(idx) && in_player;
                                     let is_last = last_idx == Some(idx);
-                                    let combined =
-                                        format!("{} {}", stream.name, stream.title);
                                     let lines: Vec<String> = stream
                                         .title
                                         .lines()
@@ -253,10 +249,9 @@ impl StreamFastApp {
                                                     if is_last {
                                                         tag_strong(ui, "Ultima versione");
                                                     }
-                                                    draw_aiostreams_badges_with_pref(
+                                                    draw_version_badges(
                                                         ui,
                                                         stream,
-                                                        &combined,
                                                         &default_sub_lang,
                                                     );
                                                 });
@@ -438,142 +433,31 @@ fn badge(ui: &mut egui::Ui, label: &str, fill: egui::Color32) {
     tag(ui, &truncate_text(label, 32), fill);
 }
 
-fn draw_aiostreams_badges_with_pref(
-    ui: &mut egui::Ui,
-    stream: &StreamVersion,
-    raw: &str,
-    preferred_sub: &str,
-) {
-    let up = raw.to_ascii_uppercase();
-
-    // Languages & channels:
-    //   GREEN  = probed directly from AIOStreams/Jellyfin MediaStreams
-    //   YELLOW = parsed heuristically from the stream title
-    if !stream.probed_audio_langs.is_empty() {
-        for lang in &stream.probed_audio_langs {
-            badge(ui, crate::languages::badge_text(lang), theme::BADGE_PROBED);
-        }
-    } else if !stream.has_probed_media_streams {
-        let audio_slice = match find_sub_section_pos(raw) {
-            Some(pos) if pos > 0 => &raw[..pos],
-            _ => raw,
-        };
-        for lang in detect_languages(audio_slice) {
-            badge(ui, crate::languages::badge_text(&lang), theme::BADGE_GUESSED);
-        }
-    }
-
-    if !stream.probed_sub_langs.is_empty() {
-        let (shown, extra) = prioritize_sub_langs(&stream.probed_sub_langs, preferred_sub);
-        for lang in shown {
-            badge(
-                ui,
-                &format!("SUB {}", crate::languages::badge_text(&lang)),
-                theme::BADGE_PROBED,
-            );
-        }
-        if extra > 0 {
-            badge(ui, &format!("+{extra}"), theme::BADGE_PROBED);
-        }
-    } else if !stream.has_probed_media_streams {
-        let sub_slice = find_sub_section(raw);
-        if let Some(sub_text) = sub_slice {
-            let detected = detect_title_languages(sub_text, true);
-            if detected.is_empty() {
-                badge(ui, "SUB", theme::BADGE_GUESSED);
+fn badge_fill(badge: &VersionBadge) -> egui::Color32 {
+    match badge.group() {
+        BadgeGroup::Languages | BadgeGroup::Subtitles | BadgeGroup::Channels => {
+            if badge.inferred {
+                theme::BADGE_GUESSED
             } else {
-                for code in detected {
-                    badge(
-                        ui,
-                        &format!("SUB {}", crate::languages::badge_text(&code)),
-                        theme::BADGE_GUESSED,
-                    );
-                }
+                theme::BADGE_PROBED
             }
         }
-    }
-
-    // Resolution
-    if let Some(ref res) = stream.resolution {
-        let lbl = if res == "2160p" { "4K UHD" } else { res.as_str() };
-        badge(ui, lbl, theme::BADGE_NEUTRAL);
-    }
-
-    // Source
-    for (needle, lbl) in [
-        ("REMUX", "REMUX"),
-        ("WEB-DL", "WEB-DL"),
-        ("WEBDL", "WEB-DL"),
-        ("WEBRIP", "WEBRip"),
-        ("BLURAY", "BluRay"),
-        ("BLU-RAY", "BluRay"),
-        ("BDRIP", "BDRip"),
-    ] {
-        if up.contains(needle) {
-            badge(ui, lbl, theme::BADGE_SOURCE);
-            break;
-        }
-    }
-
-    // Dynamic range / HDR / Dolby Vision
-    if stream.dynamic_range != DynamicRange::Sdr {
-        let lbl = match stream.dynamic_range {
-            DynamicRange::DolbyVision => "DOLBY VISION",
-            DynamicRange::Hdr10Plus => "HDR10+",
-            DynamicRange::Hdr10 => "HDR10",
-            DynamicRange::Hlg => "HLG",
-            DynamicRange::Sdr => "SDR",
-        };
-        badge(ui, lbl, theme::BADGE_HDR);
-    }
-
-    // Audio
-    if stream.dolby_atmos {
-        badge(ui, "DOLBY ATMOS", theme::BADGE_ATMOS);
-    }
-    if let Some(ref ac) = stream.audio_codec {
-        let lbl = match ac {
-            AudioCodec::Eac3 => "DOLBY DIGITAL+",
-            AudioCodec::Ac3 => "DD",
-            AudioCodec::TrueHd => "TrueHD",
-            AudioCodec::Dts => "DTS",
-            AudioCodec::Flac => "FLAC",
-            AudioCodec::Opus => "Opus",
-            AudioCodec::Aac => "AAC",
-            AudioCodec::Unknown(s) => s.as_str(),
-        };
-        badge(ui, lbl, theme::BADGE_NEUTRAL);
-    }
-    if let Some(ch) = stream.probed_audio_channels {
-        let lbl = audio_channel_label(ch);
-        if !lbl.is_empty() {
-            badge(ui, lbl, theme::BADGE_PROBED);
-        }
-    } else if !stream.has_probed_media_streams {
-        if let Some(lbl) = detect_audio_channels_from_title(raw) {
-            badge(ui, lbl, theme::BADGE_GUESSED);
-        }
-    }
-
-    // Video codec
-    if let Some(ref vc) = stream.video_codec {
-        badge(ui, video_codec_label(vc), theme::BADGE_NEUTRAL);
-    }
-
-    // Size & cache
-    if let Some(ref sz) = stream.size_label {
-        badge(ui, sz, theme::BADGE_NEUTRAL);
-    }
-    if stream.is_cached {
-        badge(ui, "Cache", theme::BADGE_CACHE);
+        BadgeGroup::Source => theme::BADGE_SOURCE,
+        BadgeGroup::Hdr => theme::BADGE_HDR,
+        _ => match badge.kind {
+            BadgeKind::Atmos => theme::BADGE_ATMOS,
+            BadgeKind::Cache => theme::BADGE_CACHE,
+            _ => theme::BADGE_NEUTRAL,
+        },
     }
 }
 
-#[cfg(test)]
-pub(super) fn draw_aiostreams_badges(
+pub(super) fn draw_version_badges(
     ui: &mut egui::Ui,
     stream: &StreamVersion,
-    raw: &str,
+    preferred_sub: &str,
 ) {
-    draw_aiostreams_badges_with_pref(ui, stream, raw, "IT");
+    for b in version_badges(stream, preferred_sub) {
+        badge(ui, &b.text, badge_fill(&b));
+    }
 }
