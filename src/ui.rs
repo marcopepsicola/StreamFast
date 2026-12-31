@@ -555,7 +555,7 @@ impl StreamFastApp {
         } else {
             Vec::new()
         };
-        let profiles_from_disk = auto_login_pending;
+        let profiles_from_disk = auto_login_pending && !loaded_profiles.is_empty();
         let profiles_account = if auto_login_pending {
             Some(saved_home::account_key(&base_url, &uuid))
         } else {
@@ -2211,6 +2211,9 @@ impl StreamFastApp {
                                 self.manifest_loading = false;
                             }
                         } else {
+                            if self.home_from_disk {
+                                self.clear_saved_home();
+                            }
                             self.error_text = Some(e.clone());
                             self.manifest_loading = false;
                             self.view = View::Login;
@@ -2220,10 +2223,16 @@ impl StreamFastApp {
                 },
                 WorkerMsg::ManifestLoaded { gen, res } if gen == self.generation => match res {
                     Ok(manifest) => {
+                        let had_manifest = self.manifest.is_some();
                         self.error_text = None;
                         self.status_text = format!("{} cataloghi", manifest.catalogs.len());
                         self.save_preferences();
                         self.manifest_loading = false;
+                        if had_manifest {
+                            // A retry with a Home already in memory never moves the view and
+                            // leaves the resume error to the new resume answer.
+                            self.resume_error = None;
+                        }
                         let was_home_from_disk = self.home_from_disk;
                         if was_home_from_disk {
                             self.home_from_disk = false;
@@ -2264,7 +2273,7 @@ impl StreamFastApp {
                         for id in first_ids {
                             self.catalog_queue.request(id);
                         }
-                        if !was_home_from_disk && self.view != View::Player {
+                        if !had_manifest && self.view != View::Player {
                             if self.mode == AppMode::SmokeTest || self.profile_picked {
                                 self.view = View::Browse;
                             } else if !self.profiles.is_empty() {
@@ -2274,7 +2283,7 @@ impl StreamFastApp {
                         self.start_catalogs(ctx);
                     }
                     Err(e) => {
-                        if self.home_from_disk {
+                        if self.manifest.is_some() {
                             if aiostreams::is_refused(&e) {
                                 self.clear_saved_home();
                                 self.manifest_loading = false;
@@ -2335,11 +2344,9 @@ impl StreamFastApp {
                             self.resume_dirty = true;
                         }
                         Err(e) => {
-                            if !self.home_from_disk && !self.profiles_from_disk {
-                                self.resume_error = Some(format!(
-                                    "Impossibile caricare Continua a guardare. {e}"
-                                ));
-                            }
+                            self.resume_error = Some(format!(
+                                "Impossibile caricare Continua a guardare. {e}"
+                            ));
                         }
                     }
                 }
@@ -3408,8 +3415,10 @@ impl StreamFastApp {
                         let resume_top = ui.cursor().top();
                         home_resume_top_rel = resume_top - content_top;
                         if let Some(ref err) = self.resume_error {
-                            page_message(ui, PageMessage::Error, err, pad);
-                            ui.add_space(16.0);
+                            if !self.home_from_disk {
+                                page_message(ui, PageMessage::Error, err, pad);
+                                ui.add_space(16.0);
+                            }
                         }
                         home_resume_h_now = ui.cursor().top() - resume_top;
                         if !resume_copy.is_empty() {
@@ -9378,7 +9387,11 @@ mod tests {
             app.tx
                 .send(WorkerMsg::ManifestLoaded {
                     gen: app.generation,
-                    res: Err("bad credentials".into()),
+                    // A refused login with a manifest in memory goes to Login and drops the start screen.
+                    res: Err(
+                        "Accesso rifiutato dal server (codice 401). Controlla UUID e password."
+                            .into(),
+                    ),
                 })
                 .unwrap();
             let _ = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
@@ -17953,4 +17966,5 @@ mod tests {
     mod player_controls;
     mod instant_search;
     mod start_timing;
+    mod saved_start;
 }

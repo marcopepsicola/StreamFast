@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -889,6 +889,18 @@ struct ServerState {
     poster_segment: Mutex<Option<String>>,
     image_bandwidth: AtomicU64,
     image_link: Mutex<()>,
+    /// While true every answer waits on `hold_cv` until released.
+    hold_answers: Mutex<bool>,
+    hold_cv: Condvar,
+    stopped: AtomicBool,
+    /// While true connections are closed without an answer.
+    close_connections: AtomicBool,
+    /// While true every instance request answers 401.
+    refuse_unauthorized: AtomicBool,
+    /// While true catalog queries list `-copy-1` items (new ids and names).
+    catalog_changed: AtomicBool,
+    /// Resume list per user id (a key with an empty list answers nothing).
+    profile_resume: Mutex<HashMap<String, Vec<String>>>,
 }
 
 impl ServerState {
@@ -1003,6 +1015,13 @@ impl MockJellyfinServer {
             poster_segment: Mutex::new(None),
             image_bandwidth: AtomicU64::new(0),
             image_link: Mutex::new(()),
+            hold_answers: Mutex::new(false),
+            hold_cv: Condvar::new(),
+            stopped: AtomicBool::new(false),
+            close_connections: AtomicBool::new(false),
+            refuse_unauthorized: AtomicBool::new(false),
+            catalog_changed: AtomicBool::new(false),
+            profile_resume: Mutex::new(HashMap::new()),
         });
         let instance_stop = Arc::clone(&stop);
         let instance_state = Arc::clone(&state);
@@ -1145,11 +1164,46 @@ impl MockJellyfinServer {
     pub fn set_image_bandwidth(&self, bytes_per_sec: u64) {
         self.state.image_bandwidth.store(bytes_per_sec, Ordering::Release);
     }
+
+    /// While on, every answer (both hosts) waits until turned off.
+    pub fn set_hold_answers(&self, on: bool) {
+        *self.state.hold_answers.lock().unwrap() = on;
+        if !on {
+            self.state.hold_cv.notify_all();
+        }
+    }
+
+    /// While on, connections are closed without an answer.
+    pub fn set_close_connections(&self, on: bool) {
+        self.state.close_connections.store(on, Ordering::Release);
+    }
+
+    /// While on, every instance request answers 401.
+    pub fn set_refuse_unauthorized(&self, on: bool) {
+        self.state.refuse_unauthorized.store(on, Ordering::Release);
+    }
+
+    /// While on, catalog queries return `-copy-1` items with new ids and names.
+    pub fn set_catalog_changed(&self, on: bool) {
+        self.state.catalog_changed.store(on, Ordering::Release);
+    }
+
+    /// Resume list of one user id; an empty `ids` answers no items.
+    pub fn set_profile_resume(&self, user_id: &str, ids: &[&str]) {
+        self.state
+            .profile_resume
+            .lock()
+            .unwrap()
+            .insert(user_id.to_string(), ids.iter().map(|s| s.to_string()).collect());
+    }
 }
 
 impl Drop for MockJellyfinServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        self.state.stopped.store(true, Ordering::Release);
+        *self.state.hold_answers.lock().unwrap() = false;
+        self.state.hold_cv.notify_all();
         let _ = TcpStream::connect_timeout(&self.instance_addr, Duration::from_millis(200));
         let _ = TcpStream::connect_timeout(&self.images_addr, Duration::from_millis(200));
         if let Some(handle) = self.instance_handle.take() {
@@ -1578,7 +1632,28 @@ fn episode_json(dataset: &Dataset, ep: &EpisodeInfo) -> Value {
     obj
 }
 
-fn resume_json(dataset: &Dataset) -> Value {
+fn resume_json(dataset: &Dataset, override_ids: Option<&[String]>) -> Value {
+    if let Some(ids) = override_ids {
+        let items: Vec<Value> = ids
+            .iter()
+            .filter_map(|id| {
+                let mut obj = if let Some(item) = dataset.items.get(id) {
+                    movie_series_json(item)
+                } else if let Some(ep) = dataset.episodes.get(id) {
+                    episode_json(dataset, ep)
+                } else {
+                    let (base, copy) = dataset.resolve_item_with_copy(id)?;
+                    movie_series_json_as(base, id, &made_item_name(base, copy?))
+                };
+                obj["UserData"] = json!({
+                    "PlayedPercentage": 50.0,
+                    "PlaybackPositionTicks": 20_000_000_000u64,
+                });
+                Some(obj)
+            })
+            .collect();
+        return json!({"Items": items});
+    }
     let entries: [(&str, f32, u64); 5] = [
         (EPISODE_WITH_IMAGE, 42.0, 12_000_000_000),
         (MOVIE_WITH_THUMB, 65.5, 30_000_000_000),
@@ -1865,6 +1940,16 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>, host: MockHost)
     else {
         return;
     };
+    {
+        let mut held = state.hold_answers.lock().unwrap();
+        while *held && !state.stopped.load(Ordering::Acquire) {
+            held = state.hold_cv.wait(held).unwrap();
+        }
+    }
+    if state.close_connections.load(Ordering::Acquire) {
+        state.mark_answered(record_index);
+        return;
+    }
     let path = target.split('?').next().unwrap_or("/").to_string();
     let is_head = method == "HEAD";
     let counted_image = counts_as_open_image(host, &method, &path);
@@ -1916,6 +2001,9 @@ fn dispatch_instance(
     headers: &[(String, String)],
     body: &[u8],
 ) -> Action {
+    if state.refuse_unauthorized.load(Ordering::Acquire) {
+        return Action::Response(unauthorized());
+    }
     let is_head = method == "HEAD";
     let is_get = method == "GET" || is_head;
 
@@ -2071,9 +2159,10 @@ fn dispatch_instance(
             if !user_exists(&segs[1]) {
                 return Action::Response(HttpResponse::empty("404 Not Found", "text/plain"));
             }
+            let override_ids = state.profile_resume.lock().unwrap().get(&segs[1]).cloned();
             return Action::Response(HttpResponse::json(
                 "200 OK",
-                resume_json(&state.assets.dataset),
+                resume_json(&state.assets.dataset, override_ids.as_deref()),
             ));
         }
         if segs.len() == 4 && segs[0] == "Users" && segs[2] == "Items" {
@@ -2255,7 +2344,17 @@ fn handle_items_query(state: &ServerState, target: &str) -> Action {
                         .and_then(|v| v.parse::<usize>().ok())
                         .unwrap_or(0)
                 };
-                all.into_iter().skip(start).collect()
+                let changed = state.catalog_changed.load(Ordering::Acquire);
+                all.into_iter()
+                    .map(|id| {
+                        if changed && made_item_origin(&id).is_none() {
+                            made_item_id(&id, 1)
+                        } else {
+                            id
+                        }
+                    })
+                    .skip(start)
+                    .collect()
             }
             None => Vec::new(),
         }

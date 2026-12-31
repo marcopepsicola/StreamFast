@@ -520,6 +520,10 @@ impl StreamFastApp {
                         }
                         self.forget_saved_images();
                         self.forget_title_index();
+                        self.clear_saved_home();
+                        self.profiles.clear();
+                        self.profile_textures.clear();
+                        self.profiles_account = None;
                         self.view = View::Login;
                         *close = true;
                     }
