@@ -272,6 +272,7 @@ mod tests {
             prepare_ahead: None,
             tmdb_filters: Default::default(),
             search_source: Default::default(),
+            badge_prefs: Default::default(),
         }
     }
 

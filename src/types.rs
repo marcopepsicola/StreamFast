@@ -2,6 +2,8 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::version_badges::BadgePrefs;
+
 /// Languages TMDB reports for titles the user asked never to see.
 pub const INDIAN_LANGUAGES: &[&str] = &[
     "hi", "ta", "te", "ml", "kn", "bn", "mr", "pa", "gu", "or", "as", "ur",
@@ -128,6 +130,8 @@ pub struct AioConfig {
     pub tmdb_filters: TmdbFilters,
     #[serde(default)]
     pub search_source: SearchSource,
+    #[serde(default)]
+    pub badge_prefs: BadgePrefs,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

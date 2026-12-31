@@ -1,5 +1,7 @@
 //! Badge decisions for a stream version: which badges it has, in display order.
 
+use serde::{Deserialize, Serialize};
+
 use crate::types::{AudioCodec, DynamicRange, StreamVersion, VideoCodec};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -14,6 +16,116 @@ pub enum BadgeGroup {
     Codec,
     Size,
     Service,
+}
+
+impl BadgeGroup {
+    pub const ALL: [BadgeGroup; 10] = [
+        BadgeGroup::Languages,
+        BadgeGroup::Subtitles,
+        BadgeGroup::Resolution,
+        BadgeGroup::Source,
+        BadgeGroup::Hdr,
+        BadgeGroup::Audio,
+        BadgeGroup::Channels,
+        BadgeGroup::Codec,
+        BadgeGroup::Size,
+        BadgeGroup::Service,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BadgeGroup::Languages => "Lingue",
+            BadgeGroup::Subtitles => "Sottotitoli",
+            BadgeGroup::Resolution => "Risoluzione",
+            BadgeGroup::Source => "Sorgente",
+            BadgeGroup::Hdr => "HDR",
+            BadgeGroup::Audio => "Audio",
+            BadgeGroup::Channels => "Canali",
+            BadgeGroup::Codec => "Codec",
+            BadgeGroup::Size => "Dimensione",
+            BadgeGroup::Service => "Servizio",
+        }
+    }
+}
+
+/// Which badge groups the versions window shows; saved in the user config.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BadgePrefs {
+    pub languages: bool,
+    pub subtitles: bool,
+    pub resolution: bool,
+    pub source: bool,
+    pub hdr: bool,
+    pub audio: bool,
+    pub channels: bool,
+    pub codec: bool,
+    pub size: bool,
+    pub service: bool,
+}
+
+impl Default for BadgePrefs {
+    fn default() -> Self {
+        Self {
+            languages: true,
+            subtitles: true,
+            resolution: true,
+            source: false,
+            hdr: true,
+            audio: false,
+            channels: false,
+            codec: false,
+            size: true,
+            service: false,
+        }
+    }
+}
+
+impl BadgePrefs {
+    pub fn all() -> Self {
+        Self {
+            languages: true,
+            subtitles: true,
+            resolution: true,
+            source: true,
+            hdr: true,
+            audio: true,
+            channels: true,
+            codec: true,
+            size: true,
+            service: true,
+        }
+    }
+
+    pub fn shows(&self, group: BadgeGroup) -> bool {
+        match group {
+            BadgeGroup::Languages => self.languages,
+            BadgeGroup::Subtitles => self.subtitles,
+            BadgeGroup::Resolution => self.resolution,
+            BadgeGroup::Source => self.source,
+            BadgeGroup::Hdr => self.hdr,
+            BadgeGroup::Audio => self.audio,
+            BadgeGroup::Channels => self.channels,
+            BadgeGroup::Codec => self.codec,
+            BadgeGroup::Size => self.size,
+            BadgeGroup::Service => self.service,
+        }
+    }
+
+    pub fn group_mut(&mut self, group: BadgeGroup) -> &mut bool {
+        match group {
+            BadgeGroup::Languages => &mut self.languages,
+            BadgeGroup::Subtitles => &mut self.subtitles,
+            BadgeGroup::Resolution => &mut self.resolution,
+            BadgeGroup::Source => &mut self.source,
+            BadgeGroup::Hdr => &mut self.hdr,
+            BadgeGroup::Audio => &mut self.audio,
+            BadgeGroup::Channels => &mut self.channels,
+            BadgeGroup::Codec => &mut self.codec,
+            BadgeGroup::Size => &mut self.size,
+            BadgeGroup::Service => &mut self.service,
+        }
+    }
 }
 
 /// What the badge says; the drawing picks shape and colour from it.
@@ -876,6 +988,50 @@ mod tests {
 
     fn all_of_kind(badges: &[VersionBadge], kind: BadgeKind) -> Vec<&VersionBadge> {
         badges.iter().filter(|b| b.kind == kind).collect()
+    }
+
+    #[test]
+    fn badge_prefs_default_shows_exactly_five_groups() {
+        let prefs = BadgePrefs::default();
+        let on: Vec<BadgeGroup> = BadgeGroup::ALL
+            .iter()
+            .copied()
+            .filter(|g| prefs.shows(*g))
+            .collect();
+        assert_eq!(
+            on,
+            vec![
+                BadgeGroup::Languages,
+                BadgeGroup::Subtitles,
+                BadgeGroup::Resolution,
+                BadgeGroup::Hdr,
+                BadgeGroup::Size,
+            ]
+        );
+    }
+
+    #[test]
+    fn badge_prefs_group_mut_and_shows_agree_for_all_groups() {
+        for group in BadgeGroup::ALL {
+            let mut prefs = BadgePrefs::all();
+            assert!(prefs.shows(group), "all() must show {group:?}");
+            *prefs.group_mut(group) = false;
+            assert!(!prefs.shows(group), "group_mut off must hide {group:?}");
+            for other in BadgeGroup::ALL {
+                if other != group {
+                    assert!(
+                        prefs.shows(other),
+                        "group_mut({group:?}) changed {other:?}"
+                    );
+                }
+            }
+        }
+        let default = BadgePrefs::default();
+        for group in BadgeGroup::ALL {
+            let mut prefs = default;
+            *prefs.group_mut(group) = !default.shows(group);
+            assert_eq!(prefs.shows(group), !default.shows(group), "{group:?}");
+        }
     }
 
     #[test]

@@ -102,6 +102,7 @@ mod tests {
             prepare_ahead: None,
             tmdb_filters: Default::default(),
             search_source: Default::default(),
+            badge_prefs: Default::default(),
         };
         save_config_at(&path, &cfg).unwrap();
         assert_eq!(load_config_at(&path), Some(cfg.clone()));
@@ -250,7 +251,11 @@ mod tests {
         let loaded = load_config_at(&path).expect("saved config should load");
         assert_eq!(loaded.tmdb_filters, changed);
         let text = fs::read_to_string(&path).unwrap();
-        assert!(!text.contains("\"languages\""));
+        let saved_json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert!(
+            saved_json["tmdb_filters"].get("languages").is_none(),
+            "old tmdb languages key saved: {text}"
+        );
         assert!(!text.contains("\"little_known\""));
         let _ = fs::remove_dir_all(&dir);
     }
@@ -258,6 +263,7 @@ mod tests {
     #[test]
     fn search_source_absent_and_unknown_load_both_and_all_values_roundtrip() {
         use crate::types::SearchSource;
+        use crate::version_badges::BadgePrefs;
         let base = std::env::var_os("STREAMFAST_TEST_TMPDIR")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
@@ -310,6 +316,51 @@ mod tests {
             let loaded = load_config_at(&path).expect("saved config should load");
             assert_eq!(loaded.search_source, source);
         }
+
+        // Badge preferences: without the field the default applies.
+        assert_eq!(absent.badge_prefs, BadgePrefs::default());
+
+        // A partial badge_prefs sets only the named groups and keeps the rest of
+        // the config file.
+        fs::write(
+            &path,
+            r#"{
+                "base_url": "https://example.com/jellyfin",
+                "uuid": "user5",
+                "password": "pw5",
+                "active_profile_id": "prof5",
+                "default_volume": 35,
+                "search_source": "tmdb",
+                "badge_prefs": {"audio": true, "hdr": false}
+            }"#,
+        )
+        .unwrap();
+        let partial = load_config_at(&path).expect("partial badge prefs should load");
+        assert_eq!(partial.default_volume, Some(35));
+        assert_eq!(partial.search_source, SearchSource::Tmdb);
+        assert_eq!(
+            partial.badge_prefs,
+            BadgePrefs {
+                audio: true,
+                hdr: false,
+                ..BadgePrefs::default()
+            }
+        );
+
+        // A choice different from the default round-trips through save and load.
+        let changed = AioConfig {
+            badge_prefs: BadgePrefs {
+                source: true,
+                service: true,
+                hdr: false,
+                ..BadgePrefs::default()
+            },
+            ..partial.clone()
+        };
+        save_config_at(&path, &changed).unwrap();
+        let loaded = load_config_at(&path).expect("saved badge prefs should load");
+        assert_eq!(loaded, changed);
+        assert_ne!(loaded.badge_prefs, BadgePrefs::default());
         let _ = fs::remove_dir_all(&dir);
     }
 

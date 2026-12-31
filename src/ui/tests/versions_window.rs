@@ -2,6 +2,7 @@ use eframe::egui::{self, Pos2, Rect, Vec2};
 
 use crate::theme;
 use crate::types::{AudioCodec, DynamicRange, VideoCodec};
+use crate::version_badges::BadgePrefs;
 
 use super::*;
 
@@ -559,6 +560,7 @@ fn versions_window_scroll_stays_clipped_inside_list_and_rows_do_not_overlap() {
                 .map(|b| b.label())
                 .collect();
         let (mut app, _) = versions_app_with(streams);
+        app.badge_prefs = BadgePrefs::all();
         let out = versions_settled(&mut app, &ctx, size);
         let area = list_area(&out);
         assert!(
@@ -966,6 +968,143 @@ fn versions_window_filter_matches_service_badge() {
     }
 }
 
+#[test]
+fn versions_window_default_prefs_hide_service_badge_but_filter_finds_it() {
+    for &size in &SIZES {
+        let ctx = egui::Context::default();
+        let mut streams = make_versions(2);
+        streams[0].service = Some("torbox".into());
+        streams[1].service = Some("realdebrid".into());
+        let (mut app, _) = versions_app_with(streams);
+        let out = versions_settled(&mut app, &ctx, size);
+        assert_eq!(
+            count_text(&out, "TorBox"),
+            0,
+            "service badge hidden by default at {size:?}"
+        );
+        app.versions_filter = "torbox".into();
+        let out = versions_settled(&mut app, &ctx, size);
+        assert_eq!(count_text(&out, "Copia"), 1, "filter keeps one row at {size:?}");
+        assert_eq!(
+            count_text(&out, "Versione 1"),
+            1,
+            "TorBox service row remains at {size:?}"
+        );
+        assert_eq!(
+            count_text(&out, "Versione 2"),
+            0,
+            "other service row filtered at {size:?}"
+        );
+        assert_eq!(
+            count_text(&out, "TorBox"),
+            0,
+            "hidden service badge stays unpainted while filtering at {size:?}"
+        );
+    }
+}
+
+#[test]
+fn versions_window_badge_prefs_change_painted_badges_same_list() {
+    let size = SIZES[0];
+    let ctx = egui::Context::default();
+    let mut s = sample_stream("AIO", "Versione 1");
+    s.from_aiostreams = true;
+    s.media_info_quality = Some("probe".into());
+    s.probed_audio_langs = vec!["IT".into()];
+    s.probed_sub_langs = vec!["FR".into()];
+    s.resolution = Some("2160p".into());
+    s.dynamic_range = DynamicRange::Hdr10Plus;
+    s.audio_codec = Some(AudioCodec::TrueHd);
+    s.probed_audio_channels = Some(6);
+    s.service = Some("torbox".into());
+    let (mut app, _) = versions_app_with(vec![s]);
+    let out = versions_settled(&mut app, &ctx, size);
+    for shown in ["4K UHD", "IT", "SUB FR", "HDR10+"] {
+        assert_eq!(count_text(&out, shown), 1, "default shows {shown}");
+    }
+    for hidden in ["TrueHD", "5.1", "TorBox"] {
+        assert_eq!(count_text(&out, hidden), 0, "default hides {hidden}");
+    }
+
+    app.badge_prefs.audio = true;
+    app.badge_prefs.channels = true;
+    app.badge_prefs.service = true;
+    let out = versions_settled(&mut app, &ctx, size);
+    assert_eq!(app.streams.len(), 1, "same list after turning groups on");
+    for shown in ["TrueHD", "5.1", "TorBox"] {
+        assert_eq!(count_text(&out, shown), 1, "turned on {shown}");
+    }
+    assert_eq!(count_text(&out, "4K UHD"), 1, "kept resolution badge");
+
+    app.badge_prefs.languages = false;
+    app.badge_prefs.resolution = false;
+    app.badge_prefs.service = false;
+    let out = versions_settled(&mut app, &ctx, size);
+    assert_eq!(app.streams.len(), 1, "same list after turning groups off");
+    for gone in ["IT", "4K UHD", "TorBox"] {
+        assert_eq!(count_text(&out, gone), 0, "turned off {gone}");
+    }
+    for kept in ["SUB FR", "HDR10+", "TrueHD", "5.1"] {
+        assert_eq!(count_text(&out, kept), 1, "kept {kept}");
+    }
+}
+
+#[test]
+fn versions_window_all_groups_off_leaves_no_badge_gap() {
+    let size = SIZES[0];
+    let ctx = egui::Context::default();
+    let mut s = sample_stream("Jellyfin", "Versione 1\nSeconda riga");
+    s.has_probed_media_streams = true;
+    s.probed_audio_langs = vec!["IT".into()];
+    s.probed_sub_langs = vec!["FR".into()];
+    s.resolution = Some("2160p".into());
+    s.size_label = Some("61.2 GB".into());
+    let (mut app, _) = versions_app_with(vec![s]);
+
+    let hovered_row = |app: &mut StreamFastApp, ctx: &egui::Context, point: Pos2| -> Rect {
+        let out = versions_frame(app, ctx, size, vec![egui::Event::PointerMoved(point)]);
+        let (rects, _) = collect_output(&out);
+        rects
+            .iter()
+            .filter(|r| r.fill == theme::SURFACE_HOVER && r.rect.height() >= 50.0)
+            .map(|r| r.rect)
+            .find(|r| r.contains(point))
+            .expect("hovered row")
+    };
+
+    let with_badges = versions_settled(&mut app, &ctx, size);
+    for shown in ["4K UHD", "IT", "SUB FR", "61.2 GB"] {
+        assert_eq!(count_text(&with_badges, shown), 1, "badge {shown} drawn");
+    }
+    let badge_row = hovered_row(&mut app, &ctx, text_rect(&with_badges, "Versione 1").center());
+
+    let mut none = BadgePrefs::all();
+    for group in crate::version_badges::BadgeGroup::ALL {
+        *none.group_mut(group) = false;
+    }
+    app.badge_prefs = none;
+    let without = versions_settled(&mut app, &ctx, size);
+    for hidden in ["4K UHD", "IT", "SUB FR", "61.2 GB"] {
+        assert_eq!(count_text(&without, hidden), 0, "all groups off hides {hidden}");
+    }
+    let head = text_rect(&without, "Versione 1");
+    let meta = text_rect(&without, "Seconda riga");
+    let text_h = meta.bottom() - head.top();
+    let expected = (text_h + 2.0 * theme::VERSION_ROW_PAD_Y).max(theme::VERSION_ROW_MIN_H);
+    let plain_row = hovered_row(&mut app, &ctx, head.center());
+    assert!(
+        plain_row.height() < badge_row.height() - 0.5,
+        "badge-less row must be shorter: plain {:?} vs badge {:?}",
+        plain_row,
+        badge_row
+    );
+    assert!(
+        (plain_row.height() - expected).abs() <= 0.5,
+        "badge-less row height {} must equal {expected} (text {text_h})",
+        plain_row.height()
+    );
+}
+
 fn painted_texts(output: &egui::FullOutput) -> Vec<(String, Color32)> {
     let mut out = Vec::new();
     for leaf in leaves(output) {
@@ -1000,6 +1139,7 @@ fn versions_window_badges_certain_and_deduced() {
         probed.probed_sub_langs = vec!["DE".into()];
         probed.probed_audio_channels = Some(8);
         let (mut app, _) = versions_app_with(vec![deduced, probed]);
+        app.badge_prefs = BadgePrefs::all();
         let out = versions_settled(&mut app, &ctx, size);
         let texts = painted_texts(&out);
         let colors_of = |text: &str| -> Vec<Color32> {

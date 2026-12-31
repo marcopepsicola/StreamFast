@@ -61,6 +61,7 @@ use crate::resume_recovery::load_resume;
 use crate::version_badges::{
     detect_title_languages, prioritize_sub_langs, stream_matches_filter, version_badges,
 };
+use crate::version_badges::BadgePrefs;
 use crate::watch_positions::{
     is_finished, UseGuard, WatchStep, WatchStore, WatchTracker, SAVE_INTERVAL,
 };
@@ -429,6 +430,7 @@ pub struct StreamFastApp {
     prepare_ahead: bool,
     tmdb_filters: TmdbFilters,
     search_source: SearchSource,
+    badge_prefs: BadgePrefs,
     tmdb_languages_open: bool,
     tmdb_genres_open: bool,
     settings_tab: usize,
@@ -687,6 +689,7 @@ impl StreamFastApp {
         let mut prepare_ahead = true;
         let mut tmdb_filters = TmdbFilters::default();
         let mut search_source = SearchSource::default();
+        let mut badge_prefs = BadgePrefs::default();
 
         let (base_url, uuid, password, active_profile_id) = if let Some(ref srv) = mock_server {
             let cfg = srv.default_config();
@@ -724,6 +727,7 @@ impl StreamFastApp {
                 }
                 tmdb_filters = saved.tmdb_filters;
                 search_source = saved.search_source;
+                badge_prefs = saved.badge_prefs;
                 auto_login_pending = true;
                 (saved.base_url, saved.uuid, saved.password, saved.active_profile_id)
             } else {
@@ -831,6 +835,7 @@ impl StreamFastApp {
             prepare_ahead,
             tmdb_filters,
             search_source,
+            badge_prefs,
             tmdb_languages_open: false,
             tmdb_genres_open: false,
             settings_tab: 0,
@@ -1033,6 +1038,7 @@ impl StreamFastApp {
             prepare_ahead: Some(self.prepare_ahead),
             tmdb_filters: self.tmdb_filters.clone(),
             search_source: self.search_source,
+            badge_prefs: self.badge_prefs,
         }
     }
 
@@ -6831,6 +6837,7 @@ mod tests {
             prepare_ahead: true,
             tmdb_filters: TmdbFilters::default(),
             search_source: SearchSource::default(),
+            badge_prefs: BadgePrefs::default(),
             tmdb_languages_open: false,
             tmdb_genres_open: false,
             settings_tab: 0,
@@ -12105,6 +12112,7 @@ mod tests {
             prepare_ahead: None,
             tmdb_filters: Default::default(),
             search_source: Default::default(),
+            badge_prefs: Default::default(),
         }
     }
 

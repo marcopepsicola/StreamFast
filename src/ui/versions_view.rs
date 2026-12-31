@@ -7,7 +7,9 @@ use eframe::egui::{
 
 use crate::theme;
 use crate::types::StreamVersion;
-use crate::version_badges::{stream_matches_filter, version_badges, VersionBadge};
+use crate::version_badges::{
+    stream_matches_filter, version_badges, BadgePrefs, VersionBadge,
+};
 use crate::widgets::{
     compact_button, draw_icon, list_row, loading_line, search_field_on_window, tag_strong,
     version_badge, window_frame, Icon,
@@ -20,6 +22,7 @@ use super::{clean_display_text, find_last_version, truncate_text, StreamFastApp,
 pub(super) struct VersionRows {
     streams: Vec<StreamVersion>,
     preferred_sub: String,
+    prefs: BadgePrefs,
     filter: String,
     badges: Vec<Vec<VersionBadge>>,
     shown: Vec<bool>,
@@ -28,15 +31,30 @@ pub(super) struct VersionRows {
 }
 
 impl VersionRows {
-    pub(super) fn update(&mut self, streams: &[StreamVersion], preferred_sub: &str, filter_q: &str) {
+    pub(super) fn update(
+        &mut self,
+        streams: &[StreamVersion],
+        preferred_sub: &str,
+        filter_q: &str,
+        prefs: BadgePrefs,
+    ) {
         // Comparing the whole list is on purpose: `streams` is replaced in many
         // places, so none of them has to remember to clear this cache.
-        if self.streams.as_slice() != streams || self.preferred_sub != preferred_sub {
+        if self.streams.as_slice() != streams
+            || self.preferred_sub != preferred_sub
+            || self.prefs != prefs
+        {
             self.streams = streams.to_vec();
             self.preferred_sub = preferred_sub.to_string();
+            self.prefs = prefs;
             self.badges = streams
                 .iter()
-                .map(|s| version_badges(s, preferred_sub))
+                .map(|s| {
+                    version_badges(s, preferred_sub)
+                        .into_iter()
+                        .filter(|b| prefs.shows(b.group()))
+                        .collect()
+                })
                 .collect();
             self.filter = filter_q.to_string();
             self.shown = shown_rows(streams, filter_q);
@@ -129,6 +147,7 @@ impl StreamFastApp {
         };
         let modal_year = self.versions_modal_year.clone();
         let default_sub_lang = self.default_sub_lang.clone();
+        let badge_prefs = self.badge_prefs;
         let streams_loading = self.streams_loading;
         let streams_error = self.streams_error.clone();
         let active_stream_idx = self.active_stream_idx;
@@ -136,7 +155,7 @@ impl StreamFastApp {
         let scroll_pending = self.versions_scroll_pending;
         if !streams_loading {
             self.versions_rows
-                .update(&self.streams, &default_sub_lang, &filter_q);
+                .update(&self.streams, &default_sub_lang, &filter_q, badge_prefs);
         }
         let streams = &self.streams;
         let rows = &self.versions_rows;
@@ -299,20 +318,22 @@ impl StreamFastApp {
                                                         .wrap(),
                                                     );
                                                 }
-                                                text_ui.add_space(theme::VERSION_BADGE_TOP_GAP);
-                                                text_ui.horizontal_wrapped(|ui| {
-                                                    ui.spacing_mut().item_spacing = Vec2::new(
-                                                        theme::VERSION_BADGE_GAP,
-                                                        theme::VERSION_BADGE_GAP,
-                                                    );
-                                                    if is_last {
-                                                        tag_strong(ui, "Ultima versione");
-                                                    }
-                                                    draw_version_badges(
-                                                        ui,
-                                                        &rows.badges[idx],
-                                                    );
-                                                });
+                                                if is_last || !rows.badges[idx].is_empty() {
+                                                    text_ui.add_space(theme::VERSION_BADGE_TOP_GAP);
+                                                    text_ui.horizontal_wrapped(|ui| {
+                                                        ui.spacing_mut().item_spacing = Vec2::new(
+                                                            theme::VERSION_BADGE_GAP,
+                                                            theme::VERSION_BADGE_GAP,
+                                                        );
+                                                        if is_last {
+                                                            tag_strong(ui, "Ultima versione");
+                                                        }
+                                                        draw_version_badges(
+                                                            ui,
+                                                            &rows.badges[idx],
+                                                        );
+                                                    });
+                                                }
                                                 let text_h = (text_ui.min_rect().max.y - text_top)
                                                     .max(0.0);
                                                 let final_h = (text_h

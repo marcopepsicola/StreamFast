@@ -3199,6 +3199,7 @@ mod catalog_page_client_tests {
             prepare_ahead: None,
             tmdb_filters: Default::default(),
             search_source: Default::default(),
+            badge_prefs: Default::default(),
         })
     }
 
@@ -3288,6 +3289,7 @@ mod catalog_page_client_tests {
             prepare_ahead: None,
             tmdb_filters: Default::default(),
             search_source: Default::default(),
+            badge_prefs: Default::default(),
         };
         let (normalized, is_jellyfin) = normalize_config_url(&mut config);
         config.base_url = normalized;
@@ -3394,6 +3396,7 @@ mod catalog_page_client_tests {
             prepare_ahead: None,
             tmdb_filters: Default::default(),
             search_source: Default::default(),
+            badge_prefs: Default::default(),
         };
         let (normalized, is_jellyfin) = normalize_config_url(&mut config);
         config.base_url = normalized;
@@ -3783,6 +3786,7 @@ mod prepare_stream_tests {
             prepare_ahead: None,
             tmdb_filters: Default::default(),
             search_source: Default::default(),
+            badge_prefs: Default::default(),
         })
     }
 
