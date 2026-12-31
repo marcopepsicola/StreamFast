@@ -12,9 +12,16 @@ use super::*;
 fn all_icons_draw_shapes_without_panic() {
     let icons = [
         Icon::Play,
+        Icon::Pause,
+        Icon::Volume,
+        Icon::VolumeMuted,
+        Icon::Fullscreen,
+        Icon::Back,
         Icon::Close,
         Icon::ChevronLeft,
         Icon::ChevronRight,
+        Icon::ChevronDown,
+        Icon::ChevronUp,
         Icon::Info,
         Icon::Alert,
         Icon::Search,

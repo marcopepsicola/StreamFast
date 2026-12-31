@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 
 /// Files still holding style written by hand, not yet cleaned. Each one must still have
 /// offences: the test fails when an entry has none left, so it gets removed from this list.
-const EXCEPTIONS: [&str; 2] = ["src/ui.rs", "src/start_screen.rs"];
+const EXCEPTIONS: [&str; 0] = [];
 
-const KNOWN_FILES: [&str; 9] = [
+const KNOWN_FILES: [&str; 10] = [
     "src/home_view.rs",
     "src/title_logo.rs",
     "src/ui/screens.rs",
@@ -15,6 +15,7 @@ const KNOWN_FILES: [&str; 9] = [
     "src/ui/catalog_view.rs",
     "src/ui/login_view.rs",
     "src/ui/profiles_view.rs",
+    "src/start_screen.rs",
 ];
 
 const CONTROL_METHODS: [&str; 17] = [

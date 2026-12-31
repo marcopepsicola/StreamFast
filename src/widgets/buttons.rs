@@ -95,7 +95,7 @@ pub(super) fn paint_button(
     )
 }
 
-fn paint_button_styled(
+pub(super) fn paint_button_styled(
     ui: &mut egui::Ui,
     label: &str,
     icon: Option<Icon>,
@@ -158,6 +158,13 @@ fn paint_button_styled(
 /// Light filled button, 42px high, optional leading icon.
 pub fn primary_button(ui: &mut egui::Ui, label: &str, icon: Option<Icon>) -> Response {
     paint_button(ui, label, icon, BUTTON_LIGHT, BUTTON_LIGHT_HOVER, BUTTON_LIGHT_TEXT)
+}
+
+/// Natural width of a [`primary_button`] or [`secondary_button`] without an icon.
+pub fn button_width(ui: &egui::Ui, label: &str) -> f32 {
+    let font = FontId::new(FONT_BUTTON, semi_family(ui.ctx()));
+    let natural = one_line(ui.painter(), label, font, TEXT_PRIMARY, f32::INFINITY);
+    (natural.size().x + 2.0 * BUTTON_PAD_X).max(BUTTON_MIN_W)
 }
 
 /// Soft filled button without border, 42px high, optional leading icon.

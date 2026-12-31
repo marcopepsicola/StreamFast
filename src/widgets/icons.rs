@@ -3,6 +3,11 @@ use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
     Play,
+    Pause,
+    Volume,
+    VolumeMuted,
+    Fullscreen,
+    Back,
     Close,
     ChevronLeft,
     ChevronRight,
@@ -29,6 +34,60 @@ pub fn draw_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32
                 color,
                 Stroke::NONE,
             ));
+        }
+        Icon::Pause => {
+            let rounding = egui::Rounding::ZERO;
+            painter.rect_filled(
+                Rect::from_min_max(p(0.25, 0.17), p(0.42, 0.83)),
+                rounding,
+                color,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(p(0.58, 0.17), p(0.75, 0.83)),
+                rounding,
+                color,
+            );
+        }
+        Icon::Volume | Icon::VolumeMuted => {
+            let rounding = egui::Rounding::ZERO;
+            painter.rect_filled(
+                Rect::from_min_max(p(0.21, 0.37), p(0.38, 0.63)),
+                rounding,
+                color,
+            );
+            painter.add(egui::Shape::convex_polygon(
+                vec![p(0.38, 0.37), p(0.58, 0.21), p(0.58, 0.79), p(0.38, 0.63)],
+                color,
+                Stroke::NONE,
+            ));
+            if icon == Icon::VolumeMuted {
+                painter.line_segment([p(0.67, 0.33), p(0.88, 0.67)], stroke);
+                painter.line_segment([p(0.88, 0.33), p(0.67, 0.67)], stroke);
+            } else {
+                painter.line_segment([p(0.71, 0.37), p(0.75, 0.50)], stroke);
+                painter.line_segment([p(0.75, 0.50), p(0.71, 0.63)], stroke);
+                painter.line_segment([p(0.83, 0.29), p(0.90, 0.50)], stroke);
+                painter.line_segment([p(0.90, 0.50), p(0.83, 0.71)], stroke);
+            }
+        }
+        Icon::Fullscreen => {
+            for (x0, y0, x1, y1) in [
+                (0.21, 0.21, 0.38, 0.21),
+                (0.21, 0.21, 0.21, 0.38),
+                (0.79, 0.21, 0.62, 0.21),
+                (0.79, 0.21, 0.79, 0.38),
+                (0.21, 0.79, 0.38, 0.79),
+                (0.21, 0.79, 0.21, 0.62),
+                (0.79, 0.79, 0.62, 0.79),
+                (0.79, 0.79, 0.79, 0.62),
+            ] {
+                painter.line_segment([p(x0, y0), p(x1, y1)], stroke);
+            }
+        }
+        Icon::Back => {
+            painter.line_segment([p(0.17, 0.50), p(0.83, 0.50)], stroke);
+            painter.line_segment([p(0.17, 0.50), p(0.42, 0.25)], stroke);
+            painter.line_segment([p(0.17, 0.50), p(0.42, 0.75)], stroke);
         }
         Icon::Close => {
             painter.line_segment([p(0.26, 0.26), p(0.74, 0.74)], stroke);

@@ -1,12 +1,13 @@
-use eframe::egui::{
-    self, Align, Color32, CursorIcon, FontId, Layout, RichText, Rounding, Stroke, TextureHandle,
-    Vec2,
-};
+use eframe::egui::{self, Align, FontId, Layout, Rounding, TextureHandle};
 use eframe::egui::text::LayoutJob;
 
 use crate::types::{PlaybackState, PlayerStatus};
-use crate::theme::{BG, TEXT_PRIMARY};
-use crate::widgets::cover_uv;
+use crate::theme::{
+    self, BG, BUTTON_HEIGHT, FONT_BODY, FONT_HERO_TITLE_LONG, IMAGE_TINT, SPINNER, SPINNER_GAP,
+    SQUARE, START_SCRIM, START_SCREEN_BUTTON_GAP, START_SCREEN_TITLE_GAP, START_TITLE_MARGIN,
+    START_TITLE_MAX_W, START_TITLE_MIN_W, START_TOP_MIN, TEXT_MUTED, TEXT_PRIMARY,
+};
+use crate::widgets::{cover_uv, loading_line, secondary_button};
 
 /// The "Avvio del video..." screen shown between clicking a "Continua a guardare" card
 /// and the first video frame. No player or network code lives here.
@@ -70,17 +71,17 @@ impl StartScreen {
 pub fn draw(ui: &mut egui::Ui, title: &str, picture: Option<&TextureHandle>) -> bool {
     let rect = ui.max_rect();
     let painter = ui.painter().clone();
-    painter.rect_filled(rect, Rounding::ZERO, BG);
+    painter.rect_filled(rect, Rounding::same(SQUARE), BG);
     if let Some(tex) = picture {
         let uv = cover_uv(tex.size_vec2(), rect.size(), 0.5);
-        painter.image(tex.id(), rect, uv, Color32::WHITE);
-        painter.rect_filled(rect, Rounding::ZERO, Color32::from_black_alpha(176));
+        painter.image(tex.id(), rect, uv, IMAGE_TINT);
+        painter.rect_filled(rect, Rounding::same(SQUARE), START_SCRIM);
     }
 
-    let max_title_w = (rect.width() - 80.0).clamp(120.0, 720.0);
+    let max_title_w = (rect.width() - START_TITLE_MARGIN).clamp(START_TITLE_MIN_W, START_TITLE_MAX_W);
     let mut job = LayoutJob::simple(
         title.to_string(),
-        FontId::proportional(30.0),
+        FontId::new(FONT_HERO_TITLE_LONG, theme::bold_family(ui.ctx())),
         TEXT_PRIMARY,
         max_title_w,
     );
@@ -89,14 +90,22 @@ pub fn draw(ui: &mut egui::Ui, title: &str, picture: Option<&TextureHandle>) -> 
     let title_galley = painter.layout_job(job);
     let title_h = title_galley.size().y;
 
-    const SPINNER_H: f32 = 20.0;
-    const LABEL_H: f32 = 20.0;
-    const BUTTON_H: f32 = 38.0;
-    const GAP_TITLE: f32 = 18.0;
-    const GAP_SPINNER: f32 = 8.0;
-    const GAP_BUTTON: f32 = 24.0;
-    let total_h = title_h + GAP_TITLE + SPINNER_H + GAP_SPINNER + LABEL_H + GAP_BUTTON + BUTTON_H;
-    let top_pad = ((rect.height() - total_h) * 0.5).max(12.0);
+    let loading_font = FontId::new(FONT_BODY, egui::FontFamily::Proportional);
+    let loading_w = (rect.width() - SPINNER - SPINNER_GAP).max(0.0);
+    let loading_h = SPINNER.max(
+        painter
+            .layout_job(LayoutJob::simple(
+                "Avvio del video...".to_owned(),
+                loading_font,
+                TEXT_MUTED,
+                loading_w,
+            ))
+            .size()
+            .y,
+    );
+    let total_h =
+        title_h + START_SCREEN_TITLE_GAP + loading_h + START_SCREEN_BUTTON_GAP + BUTTON_HEIGHT;
+    let top_pad = ((rect.height() - total_h) * 0.5).max(START_TOP_MIN);
 
     let mut content = ui.new_child(
         egui::UiBuilder::new()
@@ -105,21 +114,10 @@ pub fn draw(ui: &mut egui::Ui, title: &str, picture: Option<&TextureHandle>) -> 
     );
     content.add_space(top_pad);
     content.add(egui::Label::new(title_galley));
-    content.add_space(GAP_TITLE);
-    content.spinner();
-    content.add_space(GAP_SPINNER);
-    content.label(RichText::new("Avvio del video...").size(14.5).color(TEXT_PRIMARY));
-    content.add_space(GAP_BUTTON);
-    content
-        .add(
-            egui::Button::new(RichText::new("Annulla").strong().color(Color32::BLACK))
-                .fill(Color32::WHITE)
-                .stroke(Stroke::NONE)
-                .rounding(Rounding::ZERO)
-                .min_size(Vec2::new(200.0, 38.0)),
-        )
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .clicked()
+    content.add_space(START_SCREEN_TITLE_GAP);
+    loading_line(&mut content, "Avvio del video...");
+    content.add_space(START_SCREEN_BUTTON_GAP);
+    secondary_button(&mut content, "Annulla", None).clicked()
 }
 
 #[cfg(test)]

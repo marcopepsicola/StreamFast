@@ -36,6 +36,18 @@ pub const PLAY_DISC: Color32 = Color32::from_rgba_premultiplied(8, 8, 9, 190);
 pub const SELECTION: Color32 = Color32::from_rgb(62, 62, 70);
 /// Colour of a Top 10 rank number.
 pub const RANK_COLOR: Color32 = Color32::from_rgb(58, 58, 64); // was Color32::from_rgb(0x39, 0x40, 0x52)
+/// Black fill behind the video.
+pub const VIDEO_BG: Color32 = Color32::from_rgb(0, 0, 0);
+/// Top of the player's upper shade, over the video.
+pub const PLAYER_SHADE_TOP: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 200);
+/// Bottom of the player's lower shade, over the video.
+pub const PLAYER_SHADE_BOTTOM: Color32 = Color32::from_rgba_premultiplied(11, 11, 13, 232);
+/// Fully transparent end of a player shade.
+pub const SHADE_CLEAR: Color32 = Color32::TRANSPARENT;
+/// Seek bar track: a white veil that stays visible over a bright video.
+pub const PLAYER_TRACK: Color32 = Color32::from_rgba_premultiplied(77, 77, 77, 77);
+/// Dimming over the start screen picture.
+pub const START_SCRIM: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 176);
 // No tint: pictures keep their colours.
 pub const IMAGE_TINT: Color32 = Color32::WHITE;
 /// Badge fill for metadata probed from the server's media streams.
@@ -152,6 +164,70 @@ pub const CHECK_GAP: f32 = 10.0;
 pub const SLIDER_HEIGHT: f32 = 20.0;
 /// Height of a slider rail.
 pub const SLIDER_RAIL: f32 = 4.0;
+/// Height of the player's top shade.
+pub const PLAYER_TOP_SHADE_H: f32 = 96.0;
+/// Height of the player's bottom shade.
+pub const PLAYER_BOTTOM_SHADE_H: f32 = 144.0;
+/// Side padding of an unfilled player text button.
+pub const PLAYER_TEXT_PAD: f32 = 8.0;
+/// Maximum closed width of a player select.
+pub const PLAYER_SELECT_MAX_W: f32 = 200.0;
+/// Maximum width of an open player select list.
+pub const PLAYER_LIST_MAX_W: f32 = 420.0;
+/// Height of the player seek bar when hovered or dragged.
+pub const PLAYER_BAR_ACTIVE_H: f32 = 6.0;
+/// Radius of the player seek bar knob.
+pub const PLAYER_KNOB_RADIUS: f32 = 7.0;
+/// Minimum width of a player message panel.
+pub const PLAYER_MESSAGE_MIN_W: f32 = 280.0;
+/// Maximum width of a player message panel.
+pub const PLAYER_MESSAGE_MAX_W: f32 = 520.0;
+/// Gap between the player play button and the 10 s buttons.
+pub const PLAYER_CTRL_GAP: f32 = 4.0;
+/// Gap between groups in the player control row.
+pub const PLAYER_GROUP_GAP: f32 = 8.0;
+/// Gap between the volume button and its slider.
+pub const PLAYER_VOLUME_GAP: f32 = 4.0;
+/// Width of the player volume slider.
+pub const PLAYER_SLIDER_W: f32 = 64.0;
+/// Clearance between the player title and its neighbours.
+pub const PLAYER_TITLE_GAP: f32 = 12.0;
+/// Minimum width available to show the player title.
+pub const PLAYER_TITLE_MIN_W: f32 = 60.0;
+/// Side inset of the player control row.
+pub const PLAYER_CTRL_INSET_X: f32 = 24.0;
+/// Bottom inset of the player control row.
+pub const PLAYER_CTRL_INSET_BOTTOM: f32 = 8.0;
+/// Height of the player control row.
+pub const PLAYER_CTRL_H: f32 = 36.0;
+/// Right inset of the player remaining-time label.
+pub const PLAYER_TIME_RIGHT: f32 = 24.0;
+/// X of the back button centre from the left edge of the player.
+pub const PLAYER_BACK_CENTER_X: f32 = 37.0;
+/// Y of the back button centre from the top edge of the player.
+pub const PLAYER_BACK_CENTER_Y: f32 = 31.5;
+/// Top of the error panel over a texture picture.
+pub const PLAYER_MSG_TOP: f32 = 33.0;
+/// Top bound of the centred player message (below the back button row).
+pub const PLAYER_MSG_BOUNDS_TOP: f32 = 60.0;
+/// Bottom bound of the centred player message (above the control rows).
+pub const PLAYER_MSG_BOUNDS_BOTTOM: f32 = 80.0;
+/// Gap between a player message text and its actions row.
+pub const PLAYER_MSG_ACTION_GAP: f32 = 16.0;
+/// Gap between the buttons of a player message actions row.
+pub const PLAYER_MSG_BUTTON_GAP: f32 = 10.0;
+/// Gap between the start screen title and its loading line.
+pub const START_SCREEN_TITLE_GAP: f32 = 18.0;
+/// Gap between the start screen loading line and its cancel button.
+pub const START_SCREEN_BUTTON_GAP: f32 = 24.0;
+/// Side margin subtracted from the start screen width for the title block.
+pub const START_TITLE_MARGIN: f32 = 80.0;
+/// Minimum width of the start screen title block.
+pub const START_TITLE_MIN_W: f32 = 120.0;
+/// Maximum width of the start screen title block.
+pub const START_TITLE_MAX_W: f32 = 720.0;
+/// Minimum top padding of the start screen block.
+pub const START_TOP_MIN: f32 = 12.0;
 /// Height of a sidebar entry.
 pub const SIDEBAR_ITEM_H: f32 = 38.0;
 /// Inner padding of a select option row.

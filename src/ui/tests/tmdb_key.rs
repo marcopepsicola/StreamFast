@@ -561,7 +561,7 @@ fn test_settings_info_tab_shows_each_state_texts_logo_and_is_reachable() {
                     Color32::from_rgb(255, 120, 120),
                     "state sentence painted red"
                 );
-                assert_ne!(*color, ACCENT_RED, "state sentence painted accent red");
+                assert_ne!(*color, crate::theme::ACCENT, "state sentence painted accent red");
             }
         }
 
@@ -1163,7 +1163,7 @@ fn test_neutral_notice_border_and_failed_notice_priority() {
         strokes.iter().any(|(_, c)| *c == error),
         "failed-action notice border is not ERROR: {strokes:?}"
     );
-    assert!(!strokes.iter().any(|(_, c)| *c == TEXT_MUTED));
+    assert!(!strokes.iter().any(|(_, c)| *c == theme::TEXT_MUTED));
 
     // After it ends, the neutral one comes with no border.
     app.notice.as_mut().unwrap().1 = Instant::now();

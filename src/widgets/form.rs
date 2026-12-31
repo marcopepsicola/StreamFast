@@ -2,7 +2,7 @@
 
 use std::ops::RangeInclusive;
 
-use eframe::egui::{self, FontId, Margin, Pos2, Rect, Response, Rounding, Sense, Stroke, Vec2};
+use eframe::egui::{self, Color32, FontId, Margin, Pos2, Rect, Response, Rounding, Sense, Stroke, Vec2};
 
 use crate::theme::*;
 
@@ -427,8 +427,27 @@ pub(super) fn paint_option_row(
 /// radius `RADIUS_CONTROL`, `SELECTION` when selected and `CONTROL_HOVER` on hover.
 pub(super) fn option_row(ui: &mut egui::Ui, label: &str, selected: bool) -> Response {
     let width = ui.available_width().max(0.0);
+    option_row_width(ui, label, selected, width)
+}
+
+pub(super) fn option_row_width(
+    ui: &mut egui::Ui,
+    label: &str,
+    selected: bool,
+    width: f32,
+) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, MIN_HIT), Sense::click());
     paint_option_row(ui, rect, response, label, selected, 0.0)
+}
+
+/// Look options of the shared select body.
+pub(super) struct SelectOptions {
+    pub(super) text_font: FontId,
+    pub(super) fill: Color32,
+    pub(super) fill_hover: Color32,
+    pub(super) fill_open: Color32,
+    /// Option row width inside the popup; `None` keeps the select's full available width.
+    pub(super) list_width: Option<f32>,
 }
 
 /// Select wrapping `egui::ComboBox::from_id_salt`: closed control `FIELD_HEIGHT` high and
@@ -441,8 +460,35 @@ pub fn select<S: AsRef<str>>(
     selected: Option<usize>,
     width: f32,
 ) -> SelectResponse {
-    let enabled = ui.is_enabled();
     let total = width.min(ui.available_width().max(0.0)).max(0.0);
+    select_body(
+        ui,
+        id_salt,
+        current,
+        options,
+        selected,
+        total,
+        SelectOptions {
+            text_font: font(FONT_BODY),
+            fill: CONTROL,
+            fill_hover: CONTROL_HOVER,
+            fill_open: CONTROL,
+            list_width: None,
+        },
+    )
+}
+
+/// Body shared by [`select`] and the player's overlay select. `total` is the closed width.
+pub(super) fn select_body<S: AsRef<str>>(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    current: &str,
+    options: &[S],
+    selected: Option<usize>,
+    total: f32,
+    opts: SelectOptions,
+) -> SelectResponse {
+    let enabled = ui.is_enabled();
     let row_rect = Rect::from_min_size(
         ui.available_rect_before_wrap().min,
         Vec2::new(total, FIELD_HEIGHT),
@@ -463,7 +509,7 @@ pub fn select<S: AsRef<str>>(
         outer_h = room_below;
     }
     let inner_h = (outer_h - frame_v).max(0.0);
-    let text_font = font(FONT_BODY);
+    let text_font = opts.text_font;
     let content_h = ui
         .fonts(|f| f.row_height(&text_font))
         .max(ui.spacing().icon_width);
@@ -491,40 +537,55 @@ pub fn select<S: AsRef<str>>(
                 w.rounding = Rounding::same(RADIUS_BTN);
                 w.expansion = 0.0;
             }
-            v.widgets.inactive.bg_fill = CONTROL;
-            v.widgets.inactive.weak_bg_fill = CONTROL;
-            v.widgets.hovered.bg_fill = CONTROL_HOVER;
-            v.widgets.hovered.weak_bg_fill = CONTROL_HOVER;
-            v.widgets.active.bg_fill = CONTROL;
-            v.widgets.active.weak_bg_fill = CONTROL;
-            v.widgets.open.bg_fill = CONTROL;
-            v.widgets.open.weak_bg_fill = CONTROL;
+            v.widgets.inactive.bg_fill = opts.fill;
+            v.widgets.inactive.weak_bg_fill = opts.fill;
+            v.widgets.hovered.bg_fill = opts.fill_hover;
+            v.widgets.hovered.weak_bg_fill = opts.fill_hover;
+            v.widgets.active.bg_fill = opts.fill;
+            v.widgets.active.weak_bg_fill = opts.fill;
+            v.widgets.open.bg_fill = opts.fill_open;
+            v.widgets.open.weak_bg_fill = opts.fill_open;
             v.widgets.noninteractive = v.widgets.inactive;
             if !enabled {
                 ui.disable();
             }
-            ui.scope_builder(egui::UiBuilder::new().max_rect(row_rect), |ui| {
-                egui::ComboBox::from_id_salt(id_salt)
-                    .width(total)
-                    .selected_text(
-                        egui::RichText::new(current)
-                            .font(text_font)
-                            .color(TEXT_PRIMARY),
-                    )
-                    .truncate()
-                    .height(inner_h)
-                    .show_ui(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        for (i, option) in options.iter().enumerate() {
-                            let row = option_row(ui, option.as_ref(), selected == Some(i));
-                            if row.clicked() {
-                                picked = Some(i);
-                                ui.memory_mut(|m| m.close_popup());
+            ui.allocate_ui_with_layout(
+                Vec2::new(total, FIELD_HEIGHT),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    egui::ComboBox::from_id_salt(id_salt)
+                        .width(total)
+                        .selected_text(
+                            egui::RichText::new(current)
+                                .font(text_font)
+                                .color(TEXT_PRIMARY),
+                        )
+                        .truncate()
+                        .height(inner_h)
+                        .show_ui(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            if let Some(w) = opts.list_width {
+                                ui.set_min_width(w);
                             }
-                        }
-                    })
-                    .response
-            })
+                            for (i, option) in options.iter().enumerate() {
+                                let row = match opts.list_width {
+                                    Some(w) => option_row_width(
+                                        ui,
+                                        option.as_ref(),
+                                        selected == Some(i),
+                                        w,
+                                    ),
+                                    None => option_row(ui, option.as_ref(), selected == Some(i)),
+                                };
+                                if row.clicked() {
+                                    picked = Some(i);
+                                    ui.memory_mut(|m| m.close_popup());
+                                }
+                            }
+                        })
+                        .response
+                },
+            )
             .inner
         })
         .inner;

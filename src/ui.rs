@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::scroll_area::ScrollBarVisibility;
 use eframe::egui::{
-    self, Align, Color32, ColorImage, CursorIcon, FontId, Layout, Margin, Pos2, Rect,
-    RichText, Rounding, Stroke, TextureHandle, TextureOptions, Vec2,
+    self, Align, ColorImage, CursorIcon, FontId, Layout, Margin, Pos2, Rect, RichText,
+    TextureHandle, TextureOptions, Vec2,
 };
 
 use crate::aiostreams::AioStreamsClient;
@@ -32,7 +32,9 @@ use crate::home_view::{
 };
 use crate::theme;
 use crate::widgets::{
-    menu_item, menu_separator, notice, paint_vertical_gradient, top_bar, NoticeKind, TopBar,
+    button_width, menu_item, menu_separator, notice, overlay_button, overlay_icon_button,
+    overlay_loading, overlay_select, paint_seek_bar, paint_steady_time, paint_vertical_gradient,
+    player_message, primary_button, secondary_button, slider, top_bar, Icon, NoticeKind, TopBar,
     TopBarProfile, TopBarUpdate,
 };
 use crate::title_logo::TitleLogoWaits;
@@ -64,11 +66,6 @@ mod login_view;
 mod profiles_view;
 #[cfg(test)]
 use versions_view::draw_aiostreams_badges;
-
-const BG_CARD: Color32 = Color32::from_rgb(28, 33, 44);
-const BORDER_SUBTLE: Color32 = Color32::from_rgb(56, 65, 82);
-const ACCENT_RED: Color32 = Color32::from_rgb(229, 9, 20);
-const TEXT_MUTED: Color32 = Color32::from_rgb(156, 163, 176);
 
 const MAX_OPEN_CATALOGS: usize = 4;
 const FIRST_CATALOGS: usize = 4;
@@ -3376,7 +3373,7 @@ impl StreamFastApp {
         }
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(Color32::BLACK))
+            .frame(egui::Frame::none().fill(theme::VIDEO_BG))
             .show(ctx, |ui| {
                 let outer = ui.max_rect();
 
@@ -3410,154 +3407,126 @@ impl StreamFastApp {
                         tex.id(),
                         vid_rect,
                         Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                        Color32::WHITE,
+                        theme::IMAGE_TINT,
                     );
                     if let Some(e) = err_msg {
-                        let banner_rect = Rect::from_center_size(
-                            Pos2::new(outer.center().x, outer.top() + 54.0),
-                            Vec2::new((outer.width() - 120.0).clamp(240.0, 620.0), 42.0),
+                        let bounds = Rect::from_min_max(
+                            Pos2::new(outer.left(), outer.top() + theme::PLAYER_MSG_BOUNDS_TOP),
+                            Pos2::new(
+                                outer.right(),
+                                outer.bottom() - theme::PLAYER_MSG_BOUNDS_BOTTOM,
+                            ),
                         );
-                        let mut banner_ui = ui.new_child(
-                            egui::UiBuilder::new()
-                                .max_rect(banner_rect)
-                                .layout(Layout::top_down(Align::Center)),
+                        player_message(
+                            ui,
+                            bounds,
+                            Some(outer.top() + theme::PLAYER_MSG_TOP),
+                            e,
+                            0.0,
+                            0.0,
+                            |_ui| {},
                         );
-                        egui::Frame::none()
-                            .fill(Color32::from_rgba_unmultiplied(36, 12, 16, 232))
-                            .stroke(Stroke::new(1.0_f32, ACCENT_RED))
-                            .inner_margin(Margin::symmetric(12.0, 8.0))
-                            .show(&mut banner_ui, |ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(e)
-                                            .size(13.5)
-                                            .color(Color32::from_rgb(255, 132, 132)),
-                                    )
-                                    .wrap(),
-                                );
-                            });
                     }
                 } else if !has_gl || err_msg.is_some() || status.state == PlaybackState::Loading {
-                    let msg_rect = Rect::from_center_size(
-                        outer.center(),
-                        Vec2::new((outer.width() - 80.0).clamp(280.0, 660.0), 170.0),
-                    );
-                    #[allow(deprecated)]
-                    ui.allocate_ui_at_rect(msg_rect, |ui| {
-                        ui.vertical_centered(|ui| {
-                            if let Some(e) = err_msg {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(e)
-                                            .size(15.0)
-                                            .color(Color32::from_rgb(255, 118, 118)),
-                                    )
-                                    .wrap(),
-                                );
-                                if !self.streams.is_empty() {
-                                    ui.add_space(16.0);
-                                    ui.horizontal(|ui| {
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new("Scegli un'altra versione")
-                                                        .strong()
-                                                        .color(Color32::BLACK),
-                                                )
-                                                .fill(Color32::WHITE)
-                                                .stroke(Stroke::NONE)
-                                                .rounding(Rounding::ZERO)
-                                                .min_size(Vec2::new(200.0, 38.0)),
-                                            )
-                                            .on_hover_cursor(CursorIcon::PointingHand)
-                                            .clicked()
-                                        {
-                                            self.show_versions_modal = true;
-                                        }
-                                        if self.player.capabilities().backend_name != "libmpv"
-                                            && !self.libmpv_installing
-                                        {
-                                            ui.add_space(10.0);
-                                            if ui
-                                                .add(
-                                                    egui::Button::new(
-                                                        RichText::new("Installa libmpv")
-                                                            .strong()
-                                                            .color(Color32::WHITE),
-                                                    )
-                                                    .fill(ACCENT_RED)
-                                                    .stroke(Stroke::NONE)
-                                                    .rounding(Rounding::ZERO)
-                                                    .min_size(Vec2::new(150.0, 38.0)),
-                                                )
-                                                .on_hover_cursor(CursorIcon::PointingHand)
-                                                .clicked()
-                                            {
-                                                trigger_install_mpv = true;
-                                            }
-                                        }
-                                    });
+                    if let Some(e) = err_msg {
+                        let bounds = Rect::from_min_max(
+                            Pos2::new(outer.left(), outer.top() + theme::PLAYER_MSG_BOUNDS_TOP),
+                            Pos2::new(
+                                outer.right(),
+                                outer.bottom() - theme::PLAYER_MSG_BOUNDS_BOTTOM,
+                            ),
+                        );
+                        let has_streams = !self.streams.is_empty();
+                        let can_install = self.player.capabilities().backend_name != "libmpv"
+                            && !self.libmpv_installing;
+                        let actions_h = if has_streams { theme::BUTTON_HEIGHT } else { 0.0 };
+                        let actions_w = if has_streams {
+                            button_width(ui, "Scegli un'altra versione")
+                                + if can_install {
+                                    theme::PLAYER_MSG_BUTTON_GAP
+                                        + button_width(ui, "Installa libmpv")
+                                } else {
+                                    0.0
                                 }
-                            } else {
-                                ui.spinner();
-                                ui.add_space(10.0);
-                                ui.label(
-                                    RichText::new("Caricamento video...")
-                                        .size(15.0)
-                                        .color(TEXT_MUTED),
-                                );
-                            }
-                        });
-                    });
+                        } else {
+                            0.0
+                        };
+                        let mut choose_versions = false;
+                        let mut install_mpv = false;
+                        player_message(
+                            ui,
+                            bounds,
+                            None,
+                            e,
+                            actions_h,
+                            actions_w,
+                            |ui| {
+                                if !has_streams {
+                                    return;
+                                }
+                                if primary_button(ui, "Scegli un'altra versione", None).clicked() {
+                                    choose_versions = true;
+                                }
+                                if can_install
+                                    && secondary_button(ui, "Installa libmpv", None).clicked()
+                                {
+                                    install_mpv = true;
+                                }
+                            },
+                        );
+                        if choose_versions {
+                            self.show_versions_modal = true;
+                        }
+                        if install_mpv {
+                            trigger_install_mpv = true;
+                        }
+                    } else {
+                        overlay_loading(ui, outer.center(), "Caricamento video...");
+                    }
                 }
 
                 // Floating top & bottom overlays (auto-hide after 3s during playback)
                 if show_controls {
                 let top_grad = Rect::from_min_max(
                     outer.min,
-                    Pos2::new(outer.right(), outer.top() + 72.0),
+                    Pos2::new(outer.right(), outer.top() + theme::PLAYER_TOP_SHADE_H),
                 );
                 paint_vertical_gradient(
                     ui.painter(),
                     top_grad,
-                    Color32::from_black_alpha(175),
-                    Color32::TRANSPARENT,
+                    theme::PLAYER_SHADE_TOP,
+                    theme::SHADE_CLEAR,
                 );
-                let top_ui_rect = Rect::from_min_max(
-                    outer.min + Vec2::new(20.0, 14.0),
-                    Pos2::new(outer.right() - 20.0, outer.top() + 56.0),
+                let back_rect = Rect::from_center_size(
+                    Pos2::new(
+                        outer.left() + theme::PLAYER_BACK_CENTER_X,
+                        outer.top() + theme::PLAYER_BACK_CENTER_Y,
+                    ),
+                    Vec2::splat(theme::MIN_HIT),
                 );
-                #[allow(deprecated)]
-                ui.allocate_ui_at_rect(top_ui_rect, |ui| {
-                    ui.horizontal(|ui| {
-                        let (back_r, back_resp) =
-                            ui.allocate_exact_size(Vec2::splat(34.0), egui::Sense::click());
-                        draw_icon_back(
-                            ui.painter(),
-                            back_r.center(),
-                            if back_resp.hovered() {
-                                ACCENT_RED
-                            } else {
-                                Color32::WHITE
-                            },
-                        );
-                        if back_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                            exit_player = true;
-                        }
-                    });
-                });
+                let back_clicked = ui
+                    .scope_builder(
+                        egui::UiBuilder::new()
+                            .id_salt("player_back")
+                            .max_rect(back_rect),
+                        |ui| overlay_icon_button(ui, Icon::Back),
+                    )
+                    .inner
+                    .clicked();
+                if back_clicked {
+                    exit_player = true;
+                }
 
-                // Floating bottom gradient overlay (Netflix style with app colors)
-                let bot_h = 98.0_f32;
+                // Floating bottom gradient overlay
                 let bot_rect = Rect::from_min_max(
-                    Pos2::new(outer.left(), outer.bottom() - bot_h),
+                    Pos2::new(outer.left(), outer.bottom() - theme::PLAYER_BOTTOM_SHADE_H),
                     outer.right_bottom(),
                 );
                 paint_vertical_gradient(
                     ui.painter(),
                     bot_rect,
-                    Color32::TRANSPARENT,
-                    Color32::from_rgba_unmultiplied(10, 12, 16, 232),
+                    theme::SHADE_CLEAR,
+                    theme::PLAYER_SHADE_BOTTOM,
                 );
 
                 // Red progress bar with knob + time remaining on the right
@@ -3614,6 +3583,7 @@ impl StreamFastApp {
                 } else if bar_resp.drag_stopped() {
                     self.seek_drag_secs = None;
                 }
+                let bar_active = bar_resp.hovered() || bar_resp.dragged();
                 let _ = bar_resp.on_hover_cursor(CursorIcon::PointingHand);
 
                 let progress = if dur > 0.0 {
@@ -3621,300 +3591,267 @@ impl StreamFastApp {
                 } else {
                     0.0
                 };
-                ui.painter()
-                    .rect_filled(bar_rect, Rounding::ZERO, Color32::from_rgb(72, 76, 88));
-                let filled_w = bar_rect.width() * progress;
-                let filled = Rect::from_min_max(
-                    bar_rect.min,
-                    Pos2::new(bar_rect.left() + filled_w, bar_rect.bottom()),
-                );
-                ui.painter().rect_filled(filled, Rounding::ZERO, ACCENT_RED);
-                ui.painter().circle_filled(
-                    Pos2::new(bar_rect.left() + filled_w, bar_rect.center().y),
-                    7.0,
-                    ACCENT_RED,
-                );
+                paint_seek_bar(ui.painter(), bar_rect, progress, bar_active);
                 let remaining_label = if dur.is_finite() && dur > 0.0 {
                     let remaining = (dur - pos).max(0.0);
                     format!("-{}", format_time(remaining))
                 } else {
                     "--:--".to_string()
                 };
-                ui.painter().text(
-                    Pos2::new(outer.right() - 24.0, bar_rect.center().y),
-                    egui::Align2::RIGHT_CENTER,
-                    remaining_label,
-                    FontId::monospace(13.0),
-                    Color32::WHITE,
+                paint_steady_time(
+                    ui.painter(),
+                    Pos2::new(outer.right() - theme::PLAYER_TIME_RIGHT, bar_rect.center().y),
+                    &remaining_label,
+                    theme::TEXT_PRIMARY,
                 );
 
-                // Bottom control row with vector icons, volume, fullscreen
+                // Bottom control row
                 let ctrl_rect = Rect::from_min_max(
-                    Pos2::new(outer.left() + 24.0, outer.bottom() - 44.0),
-                    Pos2::new(outer.right() - 24.0, outer.bottom() - 10.0),
+                    Pos2::new(
+                        outer.left() + theme::PLAYER_CTRL_INSET_X,
+                        outer.bottom()
+                            - theme::PLAYER_CTRL_INSET_BOTTOM
+                            - theme::PLAYER_CTRL_H,
+                    ),
+                    Pos2::new(
+                        outer.right() - theme::PLAYER_CTRL_INSET_X,
+                        outer.bottom() - theme::PLAYER_CTRL_INSET_BOTTOM,
+                    ),
                 );
-                #[allow(deprecated)]
-                ui.allocate_ui_at_rect(ctrl_rect, |ui| {
-                    ui.horizontal(|ui| {
-                        let is_playing = status.state == PlaybackState::Playing;
-                        let (pp_r, pp_resp) =
-                            ui.allocate_exact_size(Vec2::splat(30.0), egui::Sense::click());
-                        let pp_col = if pp_resp.hovered() {
-                            ACCENT_RED
-                        } else {
-                            Color32::WHITE
-                        };
-                        if is_playing {
-                            draw_icon_pause(ui.painter(), pp_r.center(), pp_col);
-                        } else {
-                            draw_icon_play(ui.painter(), pp_r.center(), pp_col);
-                        }
-                        if pp_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                            let res = if is_playing {
-                                self.player.pause()
-                            } else {
-                                if status.state == PlaybackState::Ended {
-                                    self.pending_start_secs = None;
-                                    if let Some(tracker) = self.watch_tracker.as_mut() {
-                                        tracker.user_moved(Instant::now());
-                                    }
-                                    let _ = self.player.seek(0.0);
-                                }
-                                self.player.play()
-                            };
-                            if let Err(e) = res {
-                                self.player_error = Some(e);
+                let mut row_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("player_ctrl_row")
+                        .max_rect(ctrl_rect)
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
+                row_ui.spacing_mut().item_spacing.x = 0.0;
+
+                let is_playing = status.state == PlaybackState::Playing;
+                let pp_icon = if is_playing { Icon::Pause } else { Icon::Play };
+                if overlay_icon_button(&mut row_ui, pp_icon).clicked() {
+                    let res = if is_playing {
+                        self.player.pause()
+                    } else {
+                        if status.state == PlaybackState::Ended {
+                            self.pending_start_secs = None;
+                            if let Some(tracker) = self.watch_tracker.as_mut() {
+                                tracker.user_moved(Instant::now());
                             }
+                            let _ = self.player.seek(0.0);
                         }
+                        self.player.play()
+                    };
+                    if let Err(e) = res {
+                        self.player_error = Some(e);
+                    }
+                }
+                row_ui.add_space(theme::PLAYER_CTRL_GAP);
+                if overlay_button(&mut row_ui, "-10s", false, false).clicked() {
+                    seek_delta = Some(-10.0);
+                }
+                if overlay_button(&mut row_ui, "+10s", false, false).clicked() {
+                    seek_delta = Some(10.0);
+                }
+                row_ui.add_space(theme::PLAYER_GROUP_GAP);
+                let vol_icon = if self.muted || self.volume <= 0.1 {
+                    Icon::VolumeMuted
+                } else {
+                    Icon::Volume
+                };
+                if overlay_icon_button(&mut row_ui, vol_icon).clicked() {
+                    self.muted = !self.muted;
+                    if !self.muted && self.volume <= 0.1 {
+                        self.volume = 80.0;
+                        self.player.set_volume(self.volume as f64);
+                    }
+                    self.player.set_muted(self.muted);
+                }
+                row_ui.add_space(theme::PLAYER_VOLUME_GAP);
+                let slider_x = row_ui.cursor().left();
+                let slider_rect = Rect::from_center_size(
+                    Pos2::new(
+                        slider_x + theme::PLAYER_SLIDER_W * 0.5,
+                        ctrl_rect.center().y,
+                    ),
+                    Vec2::new(theme::PLAYER_SLIDER_W, theme::SLIDER_HEIGHT),
+                );
+                let mut slider_ui = row_ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("player_volume_slider")
+                        .max_rect(slider_rect)
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
+                if slider(
+                    &mut slider_ui,
+                    &mut self.volume,
+                    0.0..=100.0,
+                    theme::PLAYER_SLIDER_W,
+                    false,
+                )
+                .changed()
+                {
+                    self.muted = self.volume <= 0.1;
+                    self.player.set_volume(self.volume as f64);
+                    self.player.set_muted(self.muted);
+                }
+                row_ui.advance_cursor_after_rect(slider_rect);
+                let left_end = row_ui.cursor().left() + theme::PLAYER_TITLE_GAP;
 
-                        ui.add_space(4.0);
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("-10s").size(12.5).color(Color32::WHITE),
-                                )
-                                .fill(Color32::TRANSPARENT)
-                                .stroke(Stroke::NONE)
-                                .rounding(Rounding::ZERO),
-                            )
-                            .on_hover_cursor(CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            seek_delta = Some(-10.0);
-                        }
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("+10s").size(12.5).color(Color32::WHITE),
-                                )
-                                .fill(Color32::TRANSPARENT)
-                                .stroke(Stroke::NONE)
-                                .rounding(Rounding::ZERO),
-                            )
-                            .on_hover_cursor(CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            seek_delta = Some(10.0);
-                        }
+                let right_area = Rect::from_min_max(
+                    Pos2::new(row_ui.cursor().left(), ctrl_rect.top()),
+                    ctrl_rect.right_bottom(),
+                );
+                let mut right_ui = row_ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("player_ctrl_right")
+                        .max_rect(right_area)
+                        .layout(Layout::right_to_left(Align::Center)),
+                );
+                right_ui.spacing_mut().item_spacing.x = 0.0;
+                if overlay_icon_button(&mut right_ui, Icon::Fullscreen).clicked() {
+                    toggle_fullscreen = true;
+                }
+                right_ui.add_space(theme::PLAYER_GROUP_GAP);
+                if !self.streams.is_empty() {
+                    if overlay_button(
+                        &mut right_ui,
+                        "Versioni",
+                        true,
+                        self.show_versions_modal,
+                    )
+                    .clicked()
+                    {
+                        self.show_versions_modal = !self.show_versions_modal;
+                    }
+                    right_ui.add_space(theme::PLAYER_GROUP_GAP);
+                }
 
-                        ui.add_space(8.0);
-                        let (vol_r, vol_resp) =
-                            ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::click());
-                        draw_icon_volume(
-                            ui.painter(),
-                            vol_r.center(),
-                            self.muted || self.volume <= 0.1,
-                            if vol_resp.hovered() {
-                                ACCENT_RED
-                            } else {
-                                Color32::WHITE
-                            },
+                let sub_tracks = self.player.sub_tracks();
+                let active_sub_label = sub_tracks
+                    .iter()
+                    .find(|t| t.selected)
+                    .map(|t| truncate_text(&t.label, 12))
+                    .unwrap_or_else(|| truncate_text(&self.selected_sub, 12));
+                let mut pick_sub: Option<i64> = None;
+                let (sub_options, sub_selected) = if sub_tracks.is_empty() {
+                    let selected = SUB_LANG_OPTIONS
+                        .iter()
+                        .position(|l| *l == self.selected_sub);
+                    (SUB_LANG_OPTIONS.to_vec(), selected)
+                } else {
+                    let none_sel = !sub_tracks.iter().any(|t| t.selected);
+                    let mut opts: Vec<&str> = Vec::with_capacity(sub_tracks.len() + 1);
+                    opts.push("Nessuno");
+                    for t in &sub_tracks {
+                        opts.push(&t.label);
+                    }
+                    let selected = if none_sel {
+                        Some(0)
+                    } else {
+                        sub_tracks
+                            .iter()
+                            .position(|t| t.selected)
+                            .map(|i| i + 1)
+                    };
+                    (opts, selected)
+                };
+                let sub_resp = overlay_select(
+                    &mut right_ui,
+                    "player_sub_lang",
+                    &format!("Sub: {active_sub_label}"),
+                    &sub_options,
+                    sub_selected,
+                );
+                if let Some(idx) = sub_resp.picked {
+                    if sub_tracks.is_empty() {
+                        let lang = SUB_LANG_OPTIONS[idx];
+                        self.selected_sub = lang.to_string();
+                        if lang == "Nessuno" {
+                            pick_sub = Some(0);
+                        }
+                    } else if idx == 0 {
+                        pick_sub = Some(0);
+                        self.selected_sub = "Nessuno".to_string();
+                    } else {
+                        let t = &sub_tracks[idx - 1];
+                        pick_sub = Some(t.id);
+                        self.selected_sub = t.label.clone();
+                    }
+                }
+                if let Some(id) = pick_sub {
+                    self.player.set_sub_track(id);
+                }
+
+                right_ui.add_space(theme::PLAYER_GROUP_GAP);
+                let audio_tracks = self.player.audio_tracks();
+                let active_audio_label = audio_tracks
+                    .iter()
+                    .find(|t| t.selected)
+                    .map(|t| truncate_text(&t.label, 12))
+                    .unwrap_or_else(|| truncate_text(&self.selected_audio, 12));
+                let mut pick_audio: Option<i64> = None;
+                let (audio_options, audio_selected) = if audio_tracks.is_empty() {
+                    let selected = AUDIO_LANG_OPTIONS
+                        .iter()
+                        .position(|l| *l == self.selected_audio);
+                    (AUDIO_LANG_OPTIONS.to_vec(), selected)
+                } else {
+                    let opts: Vec<&str> = audio_tracks.iter().map(|t| t.label.as_str()).collect();
+                    let selected = audio_tracks.iter().position(|t| t.selected);
+                    (opts, selected)
+                };
+                let audio_resp = overlay_select(
+                    &mut right_ui,
+                    "player_audio_lang",
+                    &format!("Audio: {active_audio_label}"),
+                    &audio_options,
+                    audio_selected,
+                );
+                if let Some(idx) = audio_resp.picked {
+                    if audio_tracks.is_empty() {
+                        self.selected_audio = AUDIO_LANG_OPTIONS[idx].to_string();
+                    } else {
+                        let t = &audio_tracks[idx];
+                        pick_audio = Some(t.id);
+                        self.selected_audio = t.label.clone();
+                    }
+                }
+                if let Some(id) = pick_audio {
+                    self.player.set_audio_track(id);
+                }
+                let right_start = audio_resp.response.rect.left();
+
+                let title_right = (right_start - theme::PLAYER_TITLE_GAP).max(left_end);
+                let max_title_px = (title_right - left_end).max(0.0);
+                if let Some(ref title) = self.active_stream_title {
+                    if max_title_px >= theme::PLAYER_TITLE_MIN_W {
+                        let title_rect = Rect::from_min_max(
+                            Pos2::new(left_end, ctrl_rect.top()),
+                            Pos2::new(title_right, ctrl_rect.bottom()),
                         );
-                        if vol_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                            self.muted = !self.muted;
-                            if !self.muted && self.volume <= 0.1 {
-                                self.volume = 80.0;
-                                self.player.set_volume(self.volume as f64);
-                            }
-                            self.player.set_muted(self.muted);
-                        }
-                        ui.spacing_mut().slider_width = 64.0;
-                        if ui
-                            .add(
-                                egui::Slider::new(&mut self.volume, 0.0..=100.0).show_value(false),
+                        let mut title_ui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .id_salt("player_title")
+                                .max_rect(title_rect)
+                                .layout(Layout::left_to_right(Align::Center)),
+                        );
+                        title_ui.set_max_width(max_title_px);
+                        title_ui.set_clip_rect(title_rect);
+                        let max_chars =
+                            (max_title_px / 7.5).floor().clamp(8.0, 44.0) as usize;
+                        title_ui.add(
+                            egui::Label::new(
+                                RichText::new(truncate_text(title, max_chars))
+                                    .font(FontId::new(
+                                        theme::FONT_META,
+                                        theme::semi_family(ui.ctx()),
+                                    ))
+                                    .color(theme::TEXT_PRIMARY),
                             )
-                            .changed()
-                        {
-                            self.muted = self.volume <= 0.1;
-                            self.player.set_volume(self.volume as f64);
-                            self.player.set_muted(self.muted);
-                        }
-
-                        let left_end = ui.cursor().left() + 12.0;
-                        let right_start = ui
-                            .with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let (fs_r, fs_resp) =
-                                    ui.allocate_exact_size(Vec2::splat(28.0), egui::Sense::click());
-                                draw_icon_fullscreen(
-                                    ui.painter(),
-                                    fs_r.center(),
-                                    if fs_resp.hovered() {
-                                        ACCENT_RED
-                                    } else {
-                                        Color32::WHITE
-                                    },
-                                );
-                                if fs_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                    toggle_fullscreen = true;
-                                }
-
-                                ui.add_space(8.0);
-                                if !self.streams.is_empty()
-                                    && ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new("Versioni")
-                                                    .size(12.5)
-                                                    .color(Color32::WHITE),
-                                            )
-                                            .fill(if self.show_versions_modal {
-                                                ACCENT_RED
-                                            } else {
-                                                BG_CARD
-                                            })
-                                            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                                            .rounding(Rounding::ZERO),
-                                        )
-                                        .on_hover_cursor(CursorIcon::PointingHand)
-                                        .clicked()
-                                {
-                                    self.show_versions_modal = !self.show_versions_modal;
-                                }
-
-                                ui.add_space(8.0);
-                                let sub_tracks = self.player.sub_tracks();
-                                let active_sub_label = sub_tracks
-                                    .iter()
-                                    .find(|t| t.selected)
-                                    .map(|t| truncate_text(&t.label, 12))
-                                    .unwrap_or_else(|| truncate_text(&self.selected_sub, 12));
-                                let mut pick_sub: Option<i64> = None;
-                                egui::ComboBox::from_id_salt("player_sub_lang")
-                                    .selected_text(format!("Sub: {active_sub_label}"))
-                                    .width(104.0)
-                                    .show_ui(ui, |ui| {
-                                        if sub_tracks.is_empty() {
-                                            for lang in SUB_LANG_OPTIONS {
-                                                if ui
-                                                    .selectable_value(
-                                                        &mut self.selected_sub,
-                                                        (*lang).to_string(),
-                                                        *lang,
-                                                    )
-                                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                                    .clicked()
-                                                    && *lang == "Nessuno"
-                                                {
-                                                    pick_sub = Some(0);
-                                                }
-                                            }
-                                        } else {
-                                            let none_sel = !sub_tracks.iter().any(|t| t.selected);
-                                            if ui
-                                                .selectable_label(none_sel, "Nessuno")
-                                                .on_hover_cursor(CursorIcon::PointingHand)
-                                                .clicked()
-                                            {
-                                                pick_sub = Some(0);
-                                                self.selected_sub = "Nessuno".to_string();
-                                            }
-                                            for t in &sub_tracks {
-                                                if ui
-                                                    .selectable_label(t.selected, &t.label)
-                                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                                    .clicked()
-                                                {
-                                                    pick_sub = Some(t.id);
-                                                    self.selected_sub = t.label.clone();
-                                                }
-                                            }
-                                        }
-                                    });
-                                if let Some(id) = pick_sub {
-                                    self.player.set_sub_track(id);
-                                }
-
-                                ui.add_space(8.0);
-                                let audio_tracks = self.player.audio_tracks();
-                                let active_audio_label = audio_tracks
-                                    .iter()
-                                    .find(|t| t.selected)
-                                    .map(|t| truncate_text(&t.label, 12))
-                                    .unwrap_or_else(|| truncate_text(&self.selected_audio, 12));
-                                let mut pick_audio: Option<i64> = None;
-                                let audio_resp = egui::ComboBox::from_id_salt("player_audio_lang")
-                                    .selected_text(format!("Audio: {active_audio_label}"))
-                                    .width(114.0)
-                                    .show_ui(ui, |ui| {
-                                        if audio_tracks.is_empty() {
-                                            for lang in AUDIO_LANG_OPTIONS {
-                                                ui.selectable_value(
-                                                    &mut self.selected_audio,
-                                                    (*lang).to_string(),
-                                                    *lang,
-                                                )
-                                                .on_hover_cursor(CursorIcon::PointingHand);
-                                            }
-                                        } else {
-                                            for t in &audio_tracks {
-                                                if ui
-                                                    .selectable_label(t.selected, &t.label)
-                                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                                    .clicked()
-                                                {
-                                                    pick_audio = Some(t.id);
-                                                    self.selected_audio = t.label.clone();
-                                                }
-                                            }
-                                        }
-                                    });
-                                if let Some(id) = pick_audio {
-                                    self.player.set_audio_track(id);
-                                }
-                                audio_resp.response.rect.left()
-                            })
-                            .inner;
-
-                        let title_right = (right_start - 8.0).max(left_end);
-                        let max_title_px = (title_right - left_end).max(0.0);
-                        if let Some(ref title) = self.active_stream_title {
-                            if max_title_px >= 60.0 {
-                                let title_rect = Rect::from_min_max(
-                                    Pos2::new(left_end, ctrl_rect.top()),
-                                    Pos2::new(title_right, ctrl_rect.bottom()),
-                                );
-                                let mut title_ui = ui.new_child(
-                                    egui::UiBuilder::new()
-                                        .max_rect(title_rect)
-                                        .layout(Layout::left_to_right(Align::Center)),
-                                );
-                                title_ui.set_max_width(max_title_px);
-                                title_ui.set_clip_rect(title_rect);
-                                let max_chars =
-                                    (max_title_px / 7.5).floor().clamp(8.0, 44.0) as usize;
-                                title_ui.add(
-                                    egui::Label::new(
-                                        RichText::new(truncate_text(title, max_chars))
-                                            .size(13.5)
-                                            .strong()
-                                            .color(Color32::WHITE),
-                                    )
-                                    .truncate(),
-                                );
-                            }
-                        }
-                    });
-                });
+                            .truncate(),
+                        );
+                    }
+                }
                 }
             });
 
@@ -4233,7 +4170,7 @@ impl StreamFastApp {
             {
                 let player = &mut self.player;
                 egui::CentralPanel::default()
-                    .frame(egui::Frame::none().fill(Color32::BLACK))
+                    .frame(egui::Frame::none().fill(theme::VIDEO_BG))
                     .show(ctx, |ui| {
                         let outer = ui.max_rect();
                         if opened {
@@ -5090,80 +5027,6 @@ fn format_duration_minutes(mins: u32) -> String {
     }
 }
 
-fn draw_icon_back(painter: &egui::Painter, c: Pos2, color: Color32) {
-    let s = Stroke::new(2.2_f32, color);
-    painter.line_segment([Pos2::new(c.x - 8.0, c.y), Pos2::new(c.x + 8.0, c.y)], s);
-    painter.line_segment([Pos2::new(c.x - 8.0, c.y), Pos2::new(c.x - 2.0, c.y - 6.0)], s);
-    painter.line_segment([Pos2::new(c.x - 8.0, c.y), Pos2::new(c.x - 2.0, c.y + 6.0)], s);
-}
-
-fn draw_icon_play(painter: &egui::Painter, c: Pos2, color: Color32) {
-    painter.add(egui::Shape::convex_polygon(
-        vec![
-            Pos2::new(c.x - 6.0, c.y - 8.0),
-            Pos2::new(c.x - 6.0, c.y + 8.0),
-            Pos2::new(c.x + 8.0, c.y),
-        ],
-        color,
-        Stroke::NONE,
-    ));
-}
-
-fn draw_icon_pause(painter: &egui::Painter, c: Pos2, color: Color32) {
-    painter.rect_filled(
-        Rect::from_min_max(Pos2::new(c.x - 6.0, c.y - 8.0), Pos2::new(c.x - 2.0, c.y + 8.0)),
-        Rounding::ZERO,
-        color,
-    );
-    painter.rect_filled(
-        Rect::from_min_max(Pos2::new(c.x + 2.0, c.y - 8.0), Pos2::new(c.x + 6.0, c.y + 8.0)),
-        Rounding::ZERO,
-        color,
-    );
-}
-
-fn draw_icon_volume(painter: &egui::Painter, c: Pos2, muted: bool, color: Color32) {
-    painter.rect_filled(
-        Rect::from_min_max(Pos2::new(c.x - 7.0, c.y - 3.0), Pos2::new(c.x - 3.0, c.y + 3.0)),
-        Rounding::ZERO,
-        color,
-    );
-    painter.add(egui::Shape::convex_polygon(
-        vec![
-            Pos2::new(c.x - 3.0, c.y - 3.0),
-            Pos2::new(c.x + 2.0, c.y - 7.0),
-            Pos2::new(c.x + 2.0, c.y + 7.0),
-            Pos2::new(c.x - 3.0, c.y + 3.0),
-        ],
-        color,
-        Stroke::NONE,
-    ));
-    let s = Stroke::new(1.8_f32, color);
-    if muted {
-        painter.line_segment([Pos2::new(c.x + 4.0, c.y - 4.0), Pos2::new(c.x + 9.0, c.y + 4.0)], s);
-        painter.line_segment([Pos2::new(c.x + 9.0, c.y - 4.0), Pos2::new(c.x + 4.0, c.y + 4.0)], s);
-    } else {
-        painter.line_segment([Pos2::new(c.x + 5.0, c.y - 3.0), Pos2::new(c.x + 6.0, c.y)], s);
-        painter.line_segment([Pos2::new(c.x + 6.0, c.y), Pos2::new(c.x + 5.0, c.y + 3.0)], s);
-        painter.line_segment([Pos2::new(c.x + 8.0, c.y - 5.0), Pos2::new(c.x + 9.5, c.y)], s);
-        painter.line_segment([Pos2::new(c.x + 9.5, c.y), Pos2::new(c.x + 8.0, c.y + 5.0)], s);
-    }
-}
-
-fn draw_icon_fullscreen(painter: &egui::Painter, c: Pos2, color: Color32) {
-    let s = Stroke::new(2.0_f32, color);
-    let r = 7.0_f32;
-    let l = 4.0_f32;
-    painter.line_segment([Pos2::new(c.x - r, c.y - r), Pos2::new(c.x - r + l, c.y - r)], s);
-    painter.line_segment([Pos2::new(c.x - r, c.y - r), Pos2::new(c.x - r, c.y - r + l)], s);
-    painter.line_segment([Pos2::new(c.x + r, c.y - r), Pos2::new(c.x + r - l, c.y - r)], s);
-    painter.line_segment([Pos2::new(c.x + r, c.y - r), Pos2::new(c.x + r, c.y - r + l)], s);
-    painter.line_segment([Pos2::new(c.x - r, c.y + r), Pos2::new(c.x - r + l, c.y + r)], s);
-    painter.line_segment([Pos2::new(c.x - r, c.y + r), Pos2::new(c.x - r, c.y + r - l)], s);
-    painter.line_segment([Pos2::new(c.x + r, c.y + r), Pos2::new(c.x + r - l, c.y + r)], s);
-    painter.line_segment([Pos2::new(c.x + r, c.y + r), Pos2::new(c.x + r, c.y + r - l)], s);
-}
-
 fn video_codec_label(vc: &VideoCodec) -> &str {
     match vc {
         VideoCodec::H264 => "AVC",
@@ -5177,6 +5040,7 @@ fn video_codec_label(vc: &VideoCodec) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eframe::egui::{Color32, Rounding, Stroke};
     use crate::player::TrackOption;
     use crate::types::{CodecCapabilities, MediaTrackInfo, VideoFrame};
 
@@ -9089,14 +8953,15 @@ mod tests {
         );
         let button = rects
             .iter()
-            .find(|r| r.fill == Color32::WHITE && r.rect.contains(annulla.rect.center()))
+            .find(|r| r.fill == theme::BUTTON_SOFT && r.rect.contains(annulla.rect.center()))
             .expect("Annulla button background not painted");
         assert!(
             screen.contains_rect(button.rect),
             "button outside screen: {:?}",
             button.rect
         );
-        assert!(button.rect.width() >= 199.0 && button.rect.height() >= 37.0);
+        assert_eq!(button.rect.height(), theme::BUTTON_HEIGHT);
+        assert!(button.rect.width() >= theme::BUTTON_MIN_W);
     }
 
     #[test]
@@ -17418,4 +17283,5 @@ mod tests {
     mod versions_window;
     mod pages_look;
     mod access_pages;
+    mod player_controls;
 }
