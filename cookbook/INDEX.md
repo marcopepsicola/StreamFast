@@ -51,3 +51,4 @@ C0048 | Round window with scrolling contents: picture under the corners, scroll 
 C0049 | Fixed-size window with window_frame, and list rows whose height comes from their text | ui,egui,area,layout,scroll,widgets | 2026-12-31 | 2.5/T5 | -
 C0050 | Scroll bar beside a grid in window_frame, and messages that never move the page | ui,egui,scroll,window,layout,messages | 2026-12-31 | 2.5/T6 | -
 C0051 | Form that keeps its button on a short window, centred rows, menu with a growing list | ui,egui,layout,form,menu,scroll,test | 2026-12-31 | 2.5/T7 | -
+C0052 | Controls over the video: test on the old code first, bar track, steady digits, real libmpv pictures | ui,egui,player,libmpv,screenshot,test,text | 2026-12-31 | 2.5/T8 | -

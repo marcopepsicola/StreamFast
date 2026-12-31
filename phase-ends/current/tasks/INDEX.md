@@ -8,3 +8,4 @@ T4 | done | Scheda del titolo: rifare testata, trama, stagioni, episodi e titoli
 T5 | done | Finestra delle versioni: elenco pulito senza riquadri, filtro e pulsanti nuovi, badge con angoli smussati | - | tasks/T5.md | logs/T5.md | R2.5-001
 T6 | done | Film, Serie, ricerca e catalogo aperto: titoli, messaggi, menu col tasto destro e barra di scorrimento | - | tasks/T6.md | logs/T6.md | R2.5-001,R2.5-004
 T7 | done | Accesso, profili e tendina del profilo: portarli allo stile nuovo con le stesse funzioni | - | tasks/T7.md | logs/T7.md | R2.5-004
+T8 | done | Comandi del player: cambiare solo l'aspetto di icone, barra, tendine, errore e schermata di avvio | - | tasks/T8.md | logs/T8.md | R2.5-003
