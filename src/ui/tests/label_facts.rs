@@ -1809,3 +1809,67 @@ fn disconnect_login_and_cache_clear_keep_the_facts_cap_and_file_clean() {
         let _ = fs::remove_dir_all(&dir);
     }
 }
+
+#[test]
+fn settled_labels_request_no_repaint() {
+    let server = MockJellyfinServer::start().expect("mock jellyfin");
+    tmdb_series_answer(&server, "970001", &days_ago(3), &days_ago(300));
+    tmdb_series_answer(&server, "970002", &days_ago(3), &days_ago(300));
+    let dir = temp_dir("label_stillness");
+    let (mut app, ctx) = file_app(&server, &dir);
+    let hero = hero_item(&server);
+    let first = series_item(&server, "still_a", "Serie Ferma A", "970001");
+    let second = series_item(&server, "still_b", "Serie Ferma B", "970002");
+    set_home_rows(&mut app, vec![("c0", "Serie", vec![hero, first.clone(), second.clone()])]);
+    let path = facts_file_path(&dir);
+    let saved = frames_until(&mut app, &ctx, Duration::from_secs(20), |_| {
+        fs::read_to_string(&path)
+            .map(|raw| raw.contains("series:970001") && raw.contains("series:970002"))
+            .unwrap_or(false)
+    });
+    assert!(saved, "both answers were not saved");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut out = loop {
+        let out = frame(&mut app, &ctx, Vec::new());
+        if label_inside(&out, &app, &first.id, "Nuovi episodi")
+            && label_inside(&out, &app, &second.id, "Nuovi episodi")
+            && app.poster_labels.facts().open_count() == 0
+            && !app.poster_labels.facts().is_dirty()
+            && app.images.in_flight() == 0
+        {
+            break out;
+        }
+        assert!(Instant::now() < deadline, "labels did not settle");
+        thread::sleep(Duration::from_millis(15));
+    };
+    for _ in 0..10 {
+        out = frame(&mut app, &ctx, Vec::new());
+        thread::sleep(Duration::from_millis(15));
+    }
+    let delay_on = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    let requests_on = facts_requests(&server).len();
+    for _ in 0..10 {
+        out = frame(&mut app, &ctx, Vec::new());
+        thread::sleep(Duration::from_millis(15));
+    }
+    let delay_on_later = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    assert_eq!(
+        delay_on, delay_on_later,
+        "labels kept asking repaints after settling: first {delay_on:?}, then {delay_on_later:?}"
+    );
+    assert_eq!(
+        facts_requests(&server).len(),
+        requests_on,
+        "settled labels asked facts again"
+    );
+    app.poster_labels_enabled = false;
+    for _ in 0..5 {
+        out = frame(&mut app, &ctx, Vec::new());
+    }
+    let delay_off = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    assert_eq!(
+        delay_on, delay_off,
+        "settled labels requested a repaint: labels on {delay_on:?}, labels off {delay_off:?}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
