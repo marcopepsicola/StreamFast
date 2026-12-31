@@ -522,3 +522,568 @@ impl FactsFile {
         let _ = fs::remove_file(&self.path);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicU64;
+
+    const NOW: u64 = 1_000_000_000;
+
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let base = std::env::var_os("STREAMFAST_TEST_TMPDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = base.join(format!(
+            "sf_label_facts_{name}_{}_{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn title_ref(series: bool, tmdb: Option<&str>, imdb: Option<&str>) -> TitleRef {
+        TitleRef {
+            series,
+            tmdb_id: tmdb.map(str::to_string),
+            imdb_id: imdb.map(str::to_string),
+        }
+    }
+
+    fn title_query(series: bool, tmdb: &str) -> FactsQuery {
+        FactsQuery::Title {
+            series,
+            tmdb_id: tmdb.to_string(),
+        }
+    }
+
+    fn find_query(series: bool, imdb: &str) -> FactsQuery {
+        FactsQuery::Find {
+            series,
+            imdb_id: imdb.to_string(),
+        }
+    }
+
+    fn dates(release: &str) -> TitleDates {
+        TitleDates {
+            release_date: Some(release.to_string()),
+            ..TitleDates::default()
+        }
+    }
+
+    fn store_title(facts: &mut LabelFacts, series: bool, tmdb: &str, at: u64, value: TitleDates) {
+        let query = title_query(series, tmdb);
+        assert!(facts.start(&query));
+        facts.finish(
+            &query,
+            &FactsOutcome::Answer(FactsAnswer::Dates(value)),
+            at,
+            Instant::now(),
+        );
+    }
+
+    fn store_find(facts: &mut LabelFacts, series: bool, imdb: &str, at: u64, id: Option<&str>) {
+        let query = find_query(series, imdb);
+        assert!(facts.start(&query));
+        facts.finish(
+            &query,
+            &FactsOutcome::Answer(FactsAnswer::TmdbId(id.map(str::to_string))),
+            at,
+            Instant::now(),
+        );
+    }
+
+    #[test]
+    fn freshness_of_title_answers_series_and_film() {
+        let now = Instant::now();
+        let mut facts = LabelFacts::default();
+        store_title(&mut facts, true, "10", NOW, dates("2026-01-02"));
+        let series = title_ref(true, Some("10"), None);
+        let until = NOW + SERIES_FRESH_SECS;
+        assert_eq!(
+            facts.next_step(&series, until - 1, now),
+            Step::Known { until }
+        );
+        assert_eq!(
+            facts.next_step(&series, until, now),
+            Step::Ask(title_query(true, "10"))
+        );
+
+        store_title(&mut facts, false, "10", NOW, dates("2026-01-03"));
+        let film = title_ref(false, Some("10"), None);
+        let until = NOW + FILM_FRESH_SECS;
+        assert_eq!(
+            facts.next_step(&film, until - 1, now),
+            Step::Known { until }
+        );
+        assert_eq!(
+            facts.next_step(&film, until, now),
+            Step::Ask(title_query(false, "10"))
+        );
+    }
+
+    #[test]
+    fn freshness_of_found_id_is_thirty_days_for_both_kinds() {
+        let now = Instant::now();
+        let until = NOW + FILM_FRESH_SECS;
+        for series in [false, true] {
+            let mut facts = LabelFacts::default();
+            store_find(&mut facts, series, "tt1", NOW, Some("55"));
+            let title = title_ref(series, None, Some("tt1"));
+            assert_eq!(
+                facts.next_step(&title, until - 1, now),
+                Step::Ask(title_query(series, "55"))
+            );
+            assert_eq!(
+                facts.next_step(&title, until, now),
+                Step::Ask(find_query(series, "tt1"))
+            );
+        }
+    }
+
+    #[test]
+    fn freshness_of_no_id_answer_by_kind_and_future_at() {
+        let now = Instant::now();
+        for (series, lifetime) in [(false, FILM_FRESH_SECS), (true, SERIES_FRESH_SECS)] {
+            let mut facts = LabelFacts::default();
+            store_find(&mut facts, series, "tt1", NOW, None);
+            let title = title_ref(series, None, Some("tt1"));
+            let until = NOW + lifetime;
+            assert_eq!(
+                facts.next_step(&title, until - 1, now),
+                Step::Known { until }
+            );
+            assert_eq!(
+                facts.next_step(&title, until, now),
+                Step::Ask(find_query(series, "tt1"))
+            );
+        }
+
+        // `at` in the future is not fresh.
+        let mut facts = LabelFacts::default();
+        store_title(&mut facts, true, "10", NOW + 100, dates("2026-01-02"));
+        assert_eq!(
+            facts.next_step(&title_ref(true, Some("10"), None), NOW, now),
+            Step::Ask(title_query(true, "10"))
+        );
+        store_find(&mut facts, false, "tt1", NOW + 100, None);
+        assert_eq!(
+            facts.next_step(&title_ref(false, None, Some("tt1")), NOW, now),
+            Step::Ask(find_query(false, "tt1"))
+        );
+    }
+
+    #[test]
+    fn find_first_then_title() {
+        let now = Instant::now();
+        let mut facts = LabelFacts::default();
+        let title = title_ref(true, None, Some("tt9"));
+        let find = find_query(true, "tt9");
+        assert_eq!(facts.next_step(&title, NOW, now), Step::Ask(find.clone()));
+        assert!(facts.start(&find));
+        facts.finish(
+            &find,
+            &FactsOutcome::Answer(FactsAnswer::TmdbId(Some("77".to_string()))),
+            NOW,
+            now,
+        );
+        let title_q = title_query(true, "77");
+        assert_eq!(facts.next_step(&title, NOW, now), Step::Ask(title_q.clone()));
+        assert!(facts.start(&title_q));
+        facts.finish(
+            &title_q,
+            &FactsOutcome::Answer(FactsAnswer::Dates(dates("2026-01-05"))),
+            NOW,
+            now,
+        );
+        assert_eq!(
+            facts.next_step(&title, NOW, now),
+            Step::Known {
+                until: NOW + SERIES_FRESH_SECS
+            }
+        );
+        assert_eq!(
+            facts.dates_for(&title).and_then(|d| d.release_date.as_deref()),
+            Some("2026-01-05")
+        );
+    }
+
+    #[test]
+    fn film_and_series_with_the_same_number_stay_apart() {
+        let now = Instant::now();
+        let mut facts = LabelFacts::default();
+        store_title(&mut facts, false, "42", NOW, dates("2026-02-01"));
+        store_title(&mut facts, true, "42", NOW, dates("2026-02-02"));
+        store_find(&mut facts, false, "tt5", NOW, Some("42"));
+        store_find(&mut facts, true, "tt5", NOW, Some("43"));
+        assert_eq!(
+            facts
+                .dates_for(&title_ref(false, Some("42"), None))
+                .and_then(|d| d.release_date.as_deref()),
+            Some("2026-02-01")
+        );
+        assert_eq!(
+            facts
+                .dates_for(&title_ref(true, Some("42"), None))
+                .and_then(|d| d.release_date.as_deref()),
+            Some("2026-02-02")
+        );
+        assert_eq!(
+            facts
+                .dates_for(&title_ref(false, None, Some("tt5")))
+                .and_then(|d| d.release_date.as_deref()),
+            Some("2026-02-01")
+        );
+        assert_eq!(
+            facts.dates_for(&title_ref(true, None, Some("tt5"))),
+            None
+        );
+        // After one day the series answer is stale, the film answer is fresh.
+        let after = NOW + SERIES_FRESH_SECS;
+        assert_eq!(
+            facts.next_step(&title_ref(true, Some("42"), None), after, now),
+            Step::Ask(title_query(true, "42"))
+        );
+        assert_eq!(
+            facts.next_step(&title_ref(false, Some("42"), None), after, now),
+            Step::Known {
+                until: NOW + FILM_FRESH_SECS
+            }
+        );
+        // A valid TMDB id wins over the IMDb one.
+        assert_eq!(
+            facts
+                .dates_for(&title_ref(true, Some("42"), Some("tt5")))
+                .and_then(|d| d.release_date.as_deref()),
+            Some("2026-02-02")
+        );
+    }
+
+    #[test]
+    fn cap_of_open_queries_and_third_waits_for_a_finish() {
+        let now = Instant::now();
+        let mut facts = LabelFacts::default();
+        let q1 = title_query(false, "1");
+        let q2 = title_query(false, "2");
+        let q3 = title_query(false, "3");
+        assert!(facts.start(&q1));
+        assert!(!facts.start(&q1));
+        assert!(facts.start(&q2));
+        assert_eq!(facts.open_count(), 2);
+        assert!(!facts.start(&q3));
+        facts.finish(&q1, &FactsOutcome::Failed, NOW, now);
+        assert_eq!(facts.open_count(), 1);
+        assert!(facts.start(&q3));
+        assert_eq!(facts.open_count(), 2);
+    }
+
+    #[test]
+    fn failed_waits_ten_minutes_and_is_not_in_the_file() {
+        let now = Instant::now();
+        let dir = temp_dir("failed_file");
+        let file = FactsFile::new(&dir);
+        let mut facts = LabelFacts::default();
+        let query = title_query(true, "7");
+        assert!(facts.start(&query));
+        assert!(!facts.finish(&query, &FactsOutcome::Failed, NOW, now));
+        assert!(!facts.is_dirty());
+        let title = title_ref(true, Some("7"), None);
+        assert_eq!(
+            facts.next_step(&title, NOW, now + FAILED_RETRY - Duration::from_secs(1)),
+            Step::Wait
+        );
+        assert_eq!(
+            facts.next_step(&title, NOW, now + FAILED_RETRY),
+            Step::Ask(query.clone())
+        );
+        let ticket = file.ticket(&mut facts, NOW, &[]);
+        assert!(file.write(ticket));
+        let raw = fs::read_to_string(file.path.clone()).unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(saved["titles"].as_object().unwrap().len(), 0);
+        assert_eq!(saved["ids"].as_object().unwrap().len(), 0);
+        assert_eq!(facts.dates_for(&title), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn limited_and_rejected_leave_nothing_and_ask_again_at_once() {
+        let now = Instant::now();
+        for outcome in [
+            FactsOutcome::Limited(Duration::from_secs(30)),
+            FactsOutcome::Rejected,
+        ] {
+            let mut facts = LabelFacts::default();
+            let query = title_query(true, "8");
+            assert!(facts.start(&query));
+            assert!(!facts.finish(&query, &outcome, NOW, now));
+            assert!(!facts.is_dirty());
+            assert_eq!(
+                facts.next_step(&title_ref(true, Some("8"), None), NOW, now),
+                Step::Ask(query.clone())
+            );
+            assert_eq!(facts.open_count(), 0);
+            assert_eq!(facts.dates_for(&title_ref(true, Some("8"), None)), None);
+        }
+    }
+
+    #[test]
+    fn forget_empties_facts_but_keeps_open_queries_counted() {
+        let mut facts = LabelFacts::default();
+        let now = Instant::now();
+        store_title(&mut facts, true, "1", NOW, dates("2026-01-02"));
+        store_find(&mut facts, true, "tt1", NOW, Some("1"));
+        assert!(facts.is_dirty());
+        let q1 = title_query(true, "2");
+        let q2 = title_query(true, "3");
+        let q3 = title_query(true, "4");
+        assert!(facts.start(&q1));
+        assert!(facts.start(&q2));
+        facts.forget();
+        assert_eq!(facts.dates_for(&title_ref(true, Some("1"), None)), None);
+        assert_eq!(facts.dates_for(&title_ref(true, None, Some("tt1"))), None);
+        assert!(!facts.is_dirty());
+        assert_eq!(facts.open_count(), 2);
+        assert!(!facts.start(&q3));
+        facts.finish(&q1, &FactsOutcome::Failed, NOW, now);
+        assert!(facts.start(&q3));
+    }
+
+    #[test]
+    fn wrong_kind_answer_counts_as_failed() {
+        let now = Instant::now();
+        let mut facts = LabelFacts::default();
+        let title_q = title_query(true, "9");
+        assert!(facts.start(&title_q));
+        assert!(!facts.finish(
+            &title_q,
+            &FactsOutcome::Answer(FactsAnswer::TmdbId(Some("9".to_string()))),
+            NOW,
+            now
+        ));
+        assert!(!facts.is_dirty());
+        assert_eq!(facts.dates_for(&title_ref(true, Some("9"), None)), None);
+        assert_eq!(
+            facts.next_step(&title_ref(true, Some("9"), None), NOW, now),
+            Step::Wait
+        );
+        assert_eq!(
+            facts.next_step(
+                &title_ref(true, Some("9"), None),
+                NOW,
+                now + FAILED_RETRY
+            ),
+            Step::Ask(title_q)
+        );
+
+        let find_q = find_query(true, "tt2");
+        assert!(facts.start(&find_q));
+        assert!(!facts.finish(
+            &find_q,
+            &FactsOutcome::Answer(FactsAnswer::Dates(dates("2026-01-02"))),
+            NOW,
+            now
+        ));
+        assert_eq!(
+            facts.next_step(&title_ref(true, None, Some("tt2")), NOW, now + FAILED_RETRY),
+            Step::Ask(find_q)
+        );
+        assert_eq!(facts.dates_for(&title_ref(true, None, Some("tt2"))), None);
+    }
+
+    #[test]
+    fn file_round_trip_and_expired_entries_dropped_at_load() {
+        let dir = temp_dir("round_trip");
+        let file = FactsFile::new(&dir);
+        let mut facts = LabelFacts::default();
+        store_title(&mut facts, true, "11", NOW, dates("2026-01-02"));
+        store_title(&mut facts, false, "12", NOW, dates("2026-01-03"));
+        store_find(&mut facts, true, "tt1", NOW, Some("11"));
+        store_find(&mut facts, true, "tt3", NOW, None);
+        store_find(&mut facts, false, "tt2", NOW, None);
+        assert!(facts.is_dirty());
+        let ticket = file.ticket(&mut facts, NOW, &[]);
+        assert!(!facts.is_dirty());
+        assert!(file.write(ticket));
+        assert_eq!(file.path, dir.join("tmdb-labels.json"));
+        let loaded = file.load(NOW + 10);
+        assert_eq!(
+            loaded
+                .dates_for(&title_ref(true, Some("11"), None))
+                .and_then(|d| d.release_date.as_deref()),
+            Some("2026-01-02")
+        );
+        assert_eq!(
+            loaded
+                .dates_for(&title_ref(false, None, Some("tt2")))
+                .map(|d| d.release_date.clone()),
+            None
+        );
+        assert!(loaded.ids.contains_key("film:tt2"));
+        assert!(loaded.titles.contains_key("film:12"));
+
+        // After one day the series title answer and the series no-id answer are old;
+        // the found id is fresh for thirty days for both kinds.
+        let loaded = file.load(NOW + SERIES_FRESH_SECS);
+        assert!(!loaded.titles.contains_key("series:11"));
+        assert!(loaded.titles.contains_key("film:12"));
+        assert!(loaded.ids.contains_key("series:tt1"));
+        assert!(!loaded.ids.contains_key("series:tt3"));
+        assert!(loaded.ids.contains_key("film:tt2"));
+        // After thirty days the film entries are old too.
+        let loaded = file.load(NOW + FILM_FRESH_SECS);
+        assert!(loaded.titles.is_empty());
+        assert!(loaded.ids.is_empty());
+
+        // Future `at` is dropped at load too.
+        let mut future = LabelFacts::default();
+        store_title(&mut future, false, "13", NOW + 500, dates("2026-01-04"));
+        let ticket = file.ticket(&mut future, NOW + 500, &[]);
+        assert!(file.write(ticket));
+        let loaded = file.load(NOW);
+        assert!(loaded.titles.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn broken_file_is_deleted_and_gives_default() {
+        let dir = temp_dir("broken");
+        let file = FactsFile::new(&dir);
+        fs::write(&file.path, b"{ not json").unwrap();
+        let loaded = file.load(NOW);
+        assert!(loaded.titles.is_empty());
+        assert!(loaded.ids.is_empty());
+        assert!(!file.path.exists());
+        fs::write(&file.path, br#"{"titles": "wrong"}"#).unwrap();
+        let loaded = file.load(NOW);
+        assert!(loaded.titles.is_empty());
+        assert!(!file.path.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_then_write_of_an_older_ticket_leaves_no_file() {
+        let dir = temp_dir("clear_ticket");
+        let file = FactsFile::new(&dir);
+        let mut facts = LabelFacts::default();
+        store_title(&mut facts, false, "21", NOW, dates("2026-01-02"));
+        let ticket = file.ticket(&mut facts, NOW, &[]);
+        file.clear();
+        assert!(!file.path.exists());
+        assert!(!file.write(ticket));
+        assert!(!file.path.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_tickets_in_wrong_order_leave_the_later_one() {
+        let dir = temp_dir("order");
+        let file = FactsFile::new(&dir);
+        let mut facts = LabelFacts::default();
+        store_title(&mut facts, false, "31", NOW, dates("2026-01-02"));
+        let first = file.ticket(&mut facts, NOW, &[]);
+        store_title(&mut facts, false, "31", NOW, dates("2026-01-03"));
+        let second = file.ticket(&mut facts, NOW, &[]);
+        assert!(file.write(second));
+        assert!(!file.write(first));
+        let loaded = file.load(NOW);
+        assert_eq!(
+            loaded
+                .dates_for(&title_ref(false, Some("31"), None))
+                .and_then(|d| d.release_date.as_deref()),
+            Some("2026-01-03")
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ticket_keeps_at_most_three_thousand_titles_and_ids_dropping_oldest() {
+        let dir = temp_dir("cap");
+        let file = FactsFile::new(&dir);
+        let mut facts = LabelFacts::default();
+        for index in 0..(MAX_KEPT as u64 + 5) {
+            let key = format!("film:{}", 1000 + index);
+            facts.titles.insert(
+                key,
+                TitleEntry {
+                    at: NOW - 10_000 + index,
+                    dates: dates("2026-01-02"),
+                },
+            );
+        }
+        for index in 0..(MAX_KEPT as u64 + 2) {
+            let key = format!("film:tt{}", 1000 + index);
+            facts.ids.insert(
+                key,
+                IdEntry {
+                    at: NOW - 10_000 + index,
+                    tmdb_id: Some("7".to_string()),
+                },
+            );
+        }
+        let ticket = file.ticket(&mut facts, NOW, &[]);
+        assert!(file.write(ticket));
+        let loaded = file.load(NOW);
+        assert_eq!(loaded.titles.len(), MAX_KEPT);
+        assert_eq!(loaded.ids.len(), MAX_KEPT);
+        for index in 0..5 {
+            assert!(!loaded.titles.contains_key(&format!("film:{}", 1000 + index)));
+        }
+        assert!(loaded.titles.contains_key(&format!("film:{}", 1000 + 5)));
+        assert!(loaded.titles.contains_key(&format!(
+            "film:{}",
+            1000 + MAX_KEPT as u64 + 4
+        )));
+        assert!(!loaded.ids.contains_key("film:tt1000"));
+        assert!(!loaded.ids.contains_key("film:tt1001"));
+        assert!(loaded.ids.contains_key("film:tt1002"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn secrets_and_addresses_in_names_never_reach_the_file() {
+        let dir = temp_dir("secrets");
+        let file = FactsFile::new(&dir);
+        let secret = "s3cr3t-pass";
+        let secrets = vec![secret.to_string()];
+        let mut facts = LabelFacts::default();
+        facts.titles.insert(
+            "film:41".to_string(),
+            TitleEntry {
+                at: NOW,
+                dates: TitleDates {
+                    release_date: Some("2026-01-02".to_string()),
+                    last_episode_date: None,
+                    directors: vec![
+                        "Good Director".to_string(),
+                        format!("Bea {secret}"),
+                        format!("Cara {}", secret.to_uppercase()),
+                        "Dino https://host.example/x".to_string(),
+                    ],
+                    cast: vec![
+                        "Good Actor".to_string(),
+                        format!("Eva {secret}"),
+                        "Fay http://host.example/y".to_string(),
+                    ],
+                },
+            },
+        );
+        let ticket = file.ticket(&mut facts, NOW, &secrets);
+        assert!(file.write(ticket));
+        let raw = fs::read_to_string(&file.path).unwrap();
+        assert!(!raw.to_lowercase().contains(secret));
+        assert!(!raw.contains("://"));
+        assert!(raw.contains("Good Director"));
+        assert!(raw.contains("Good Actor"));
+        let loaded = file.load(NOW);
+        let saved = loaded.titles.get("film:41").unwrap();
+        assert_eq!(saved.dates.directors, vec!["Good Director".to_string()]);
+        assert_eq!(saved.dates.cast, vec!["Good Actor".to_string()]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
