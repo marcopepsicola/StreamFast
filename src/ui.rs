@@ -48,7 +48,6 @@ use crate::title_index::{self, TitleIndex};
 use crate::types::{
     AioConfig, AudioCodec, CatalogItem, DynamicRange, Episode, ImageRgba, LastVersion, Manifest,
     NextUp, PlaybackState, PlayerStatus, Profile, SearchSource, Season, StreamVersion, TmdbFilters,
-    VideoCodec,
 };
 use crate::tmdb::{TmdbKeyState, MISSING_NOTICE};
 use crate::tmdb_search::{
@@ -58,6 +57,11 @@ use crate::tmdb_search::{
 use crate::tmdb_titles::{same_title, today, SearchEnd, TitleSearch};
 use crate::updater::{self, UpdateInfo};
 use crate::resume_recovery::load_resume;
+use crate::version_badges::{
+    audio_channel_label, detect_audio_channels_from_title, detect_languages,
+    detect_title_languages, find_sub_section, find_sub_section_pos, prioritize_sub_langs,
+    video_codec_label,
+};
 use crate::watch_positions::{
     is_finished, UseGuard, WatchStep, WatchStore, WatchTracker, SAVE_INTERVAL,
 };
@@ -6484,20 +6488,6 @@ fn select_similar_movies(
     candidates.into_iter().take(limit).map(|(_, it)| it).collect()
 }
 
-fn audio_channel_label(ch: u32) -> &'static str {
-    match ch {
-        8 => "7.1",
-        7 => "6.1",
-        6 => "5.1",
-        5 => "5.0",
-        4 => "4.0",
-        3 => "2.1",
-        2 => "2.0",
-        1 => "1.0",
-        _ => "",
-    }
-}
-
 fn stream_matches_filter(stream: &StreamVersion, filter_q: &str) -> bool {
     let q = filter_q.trim().to_ascii_lowercase();
     if q.is_empty() {
@@ -6607,137 +6597,6 @@ fn find_matching_track_id(tracks: &[crate::player::TrackOption], target_lang: &s
     None
 }
 
-fn prioritize_sub_langs(langs: &[String], preferred_sub: &str) -> (Vec<String>, usize) {
-    let pref = crate::aiostreams::normalize_lang_code(preferred_sub);
-    let mut ordered = Vec::with_capacity(langs.len());
-    for wanted in [pref.as_str(), "IT", "EN"] {
-        if wanted.is_empty() {
-            continue;
-        }
-        for l in langs {
-            if l.eq_ignore_ascii_case(wanted) && !ordered.iter().any(|x: &String| x == l) {
-                ordered.push(l.clone());
-            }
-        }
-        for l in langs {
-            if crate::aiostreams::normalize_lang_code(l).eq_ignore_ascii_case(wanted)
-                && !ordered.iter().any(|x: &String| x == l)
-            {
-                ordered.push(l.clone());
-            }
-        }
-    }
-    for l in langs {
-        if !ordered.iter().any(|x| x == l) {
-            ordered.push(l.clone());
-        }
-    }
-    let extra = ordered.len().saturating_sub(4);
-    ordered.truncate(4);
-    (ordered, extra)
-}
-
-fn detect_audio_channels_from_title(raw: &str) -> Option<&'static str> {
-    let upper = raw.to_ascii_uppercase();
-    for (ch_str, canonical) in [("7.1", "7.1"), ("5.1", "5.1"), ("2.0", "2.0")] {
-        let mut start = 0;
-        while let Some(rel) = upper[start..].find(ch_str) {
-            let idx = start + rel;
-            let end = idx + ch_str.len();
-            start = idx + 1;
-
-            let before = &upper[..idx];
-            let prev_char = before.chars().next_back();
-            let left_delim = prev_char.is_none_or(|c| !c.is_ascii_alphanumeric());
-            let left_codec_prefix = ["DD", "DDP", "DD+", "DTS", "AAC", "AC3", "EAC3"]
-                .iter()
-                .any(|pref| {
-                    before.strip_suffix(pref).is_some_and(|head| {
-                        head.chars().next_back().is_none_or(|c| !c.is_ascii_alphanumeric())
-                    })
-                });
-            if !left_delim && !left_codec_prefix {
-                continue;
-            }
-
-            let after = &upper[end..];
-            let next_char = after.chars().next();
-            if next_char.is_some_and(|c| c.is_ascii_digit() || c == '/') {
-                continue;
-            }
-            let right_delim = next_char.is_none_or(|c| !c.is_ascii_alphanumeric());
-            let right_ch = after.strip_prefix("CH").is_some_and(|tail| {
-                tail.chars().next().is_none_or(|c| !c.is_ascii_alphanumeric())
-            });
-            if !right_delim && !right_ch {
-                continue;
-            }
-
-            let after_trimmed = after
-                .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '.' | '-' | '_'));
-            let is_size_suffix = ["GB", "GIB", "MB", "MIB", "TB", "TIB", "KB", "KIB"]
-                .iter()
-                .any(|unit| {
-                    after_trimmed.strip_prefix(unit).is_some_and(|tail| {
-                        tail.chars().next().is_none_or(|c| !c.is_ascii_alphanumeric())
-                    })
-                });
-            if is_size_suffix {
-                continue;
-            }
-
-            let before_trimmed = before.trim_end_matches(|c: char| {
-                c.is_whitespace() || matches!(c, '.' | '-' | '_' | ':' | '(' | '[')
-            });
-            let is_rating_prefix = ["IMDB", "RATING", "VOTO", "TMDB"].iter().any(|tag| {
-                before_trimmed.strip_suffix(tag).is_some_and(|head| {
-                    head.chars().next_back().is_none_or(|c| !c.is_ascii_alphanumeric())
-                })
-            });
-            if is_rating_prefix {
-                continue;
-            }
-
-            return Some(canonical);
-        }
-    }
-    None
-}
-
-fn find_sub_section_pos(raw: &str) -> Option<usize> {
-    let up = raw.to_ascii_uppercase();
-    for tok in ["SUBITA", "SUBENG", "SUBSPA", "SUBESP", "SUBFRA", "SUBFRE", "SUBDEU", "SUBGER", "SUBJPN", "SUBJAP", "SUBS", "SUB"] {
-        if let Some(pos) = find_word_pos(&up, tok) {
-            return Some(pos);
-        }
-    }
-    None
-}
-
-fn find_sub_section(raw: &str) -> Option<&str> {
-    find_sub_section_pos(raw).map(|pos| &raw[pos..])
-}
-
-fn find_word_pos(haystack: &str, token: &str) -> Option<usize> {
-    let bytes = haystack.as_bytes();
-    let t_bytes = token.as_bytes();
-    if t_bytes.is_empty() || bytes.len() < t_bytes.len() {
-        return None;
-    }
-    let mut start = 0;
-    while let Some(pos) = haystack[start..].find(token) {
-        let idx = start + pos;
-        let left_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
-        let right_idx = idx + t_bytes.len();
-        let right_ok = right_idx == bytes.len() || !bytes[right_idx].is_ascii_alphanumeric();
-        if left_ok && right_ok {
-            return Some(idx);
-        }
-        start = idx + 1;
-    }
-    None
-}
-
 pub(crate) fn is_series(media_type: &str) -> bool {
     media_type.eq_ignore_ascii_case("series") || media_type.eq_ignore_ascii_case("tv")
 }
@@ -6787,114 +6646,6 @@ fn clean_display_text(s: &str) -> String {
         .filter(|l| !l.is_empty())
         .collect::<Vec<_>>()
         .join("  |  ")
-}
-
-fn contains_word(haystack: &str, token: &str) -> bool {
-    find_word_pos(haystack, token).is_some()
-}
-
-/// Matches a 2-letter ISO 639-1 tag only when explicitly tagged (bracketed,
-/// pipe/bullet/slash/dot/hyphen/underscore-delimited uppercase token), avoiding
-/// false positives on English/Romance words like "It (2017)" or "La Casa de Papel".
-fn contains_explicit_lang_tag(text: &str, code2: &str) -> bool {
-    let bytes = text.as_bytes();
-    let c_bytes = code2.as_bytes();
-    if c_bytes.len() != 2 || bytes.len() < 2 {
-        return false;
-    }
-    let mut i = 0;
-    while i + 2 <= bytes.len() {
-        if bytes[i..i + 2] == *c_bytes {
-            let prev = if i > 0 {
-                text[..i].chars().next_back()
-            } else {
-                None
-            };
-            let next = text[i + 2..].chars().next();
-            let prev_is_alnum = prev.is_some_and(|c| c.is_alphanumeric());
-            let next_is_alnum = next.is_some_and(|c| c.is_alphanumeric());
-            if !prev_is_alnum && !next_is_alnum {
-                let is_bracketed = matches!(
-                    (prev, next),
-                    (Some('['), Some(']'))
-                        | (Some('('), Some(')'))
-                        | (Some('{'), Some('}'))
-                );
-                let is_delim_tag = matches!(
-                    prev,
-                    Some('.' | '-' | '_' | '|' | '/' | '·' | '•' | '[' | '(' | '+')
-                ) || matches!(
-                    next,
-                    Some('.' | '-' | '_' | '|' | '/' | '·' | '•' | ']' | ')' | '+')
-                );
-                if is_bracketed || is_delim_tag {
-                    return true;
-                }
-            }
-        }
-        i += 1;
-    }
-    false
-}
-
-pub(crate) fn detect_languages(text: &str) -> Vec<String> {
-    detect_title_languages(text, false)
-}
-
-/// Every whole-word match of `needle` in `lower` is blanked in place in both
-/// strings (same byte length), so a region row (PT-BR, ES-419) consumes its
-/// own phrase before the base row (PT, ES) is tested.
-fn blank_word_matches(lower: &mut String, original: &mut String, needle: &str) {
-    let mut from = 0;
-    while from <= lower.len() {
-        let Some(rel) = find_word_pos(&lower[from..], needle) else {
-            break;
-        };
-        let idx = from + rel;
-        let end = idx + needle.len();
-        let spaces = " ".repeat(needle.len());
-        lower.replace_range(idx..end, &spaces);
-        original.replace_range(idx..end, &spaces);
-        from = end;
-    }
-}
-
-/// Language codes detected in a stream title, in `LANGUAGES` table order.
-/// With `subs`, only spoken rows are considered and "sub<tag>" compounds match.
-pub(crate) fn detect_title_languages(text: &str, subs: bool) -> Vec<String> {
-    let mut original = text.to_string();
-    let mut lower_bytes = text.to_ascii_lowercase().into_bytes();
-    for b in &mut lower_bytes {
-        if matches!(*b, b'.' | b'_' | b'-') {
-            *b = b' ';
-        }
-    }
-    let mut lower = String::from_utf8(lower_bytes).expect("ASCII replacements keep UTF-8 valid");
-    let mut out = Vec::new();
-    for row in crate::languages::LANGUAGES.iter() {
-        if !row.in_title || (subs && !row.spoken) {
-            continue;
-        }
-        let matched = (!subs && row.flags.iter().any(|f| original.contains(f)))
-            || row.names.iter().any(|n| contains_word(&lower, n))
-            || row.title_tags.iter().any(|t| contains_word(&lower, t))
-            || (subs
-                && row
-                    .title_tags
-                    .iter()
-                    .any(|t| contains_word(&lower, &format!("sub{t}"))))
-            || (!row.title_tags.is_empty()
-                && contains_explicit_lang_tag(&original, row.code));
-        if matched {
-            out.push(row.code.to_string());
-        }
-        if row.code.contains('-') {
-            for name in row.names {
-                blank_word_matches(&mut lower, &mut original, name);
-            }
-        }
-    }
-    out
 }
 
 fn finish_fetched_image(job: &ImageJob, image: ImageRgba) -> Option<ImageRgba> {
@@ -6983,22 +6734,12 @@ fn format_duration_minutes(mins: u32) -> String {
     }
 }
 
-fn video_codec_label(vc: &VideoCodec) -> &str {
-    match vc {
-        VideoCodec::H264 => "AVC",
-        VideoCodec::Hevc => "HEVC",
-        VideoCodec::Av1 => "AV1",
-        VideoCodec::Vp9 => "VP9",
-        VideoCodec::Unknown(s) => s.as_str(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use eframe::egui::{Color32, Rounding, Stroke};
     use crate::player::TrackOption;
-    use crate::types::{CodecCapabilities, MediaTrackInfo, VideoFrame};
+    use crate::types::{CodecCapabilities, MediaTrackInfo, VideoCodec, VideoFrame};
 
     #[derive(Clone, Default)]
     struct MockLog {

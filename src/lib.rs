@@ -30,5 +30,6 @@ pub mod tmdb;
 pub mod tmdb_search;
 pub mod tmdb_titles;
 pub mod theme;
+pub mod version_badges;
 pub mod widgets;
 pub(crate) mod home_view;
