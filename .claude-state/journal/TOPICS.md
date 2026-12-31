@@ -1,5 +1,5 @@
 # Journal records -- rebuilt by tools/records.py index; one line per outcome
-# filed through: 2026-12-31T00:29:29.537Z
+# filed through: 2026-12-31T00:54:20.039Z
 # id | date | kind | status | topic | first sentence | entry
 R1 | 2026-12-29 | decision | in force | Coder esterno: OpenCode Go | Plan tasks' code is always written by opencode-go/deepseek, one lane, never the Claude coder; on fa… | .claude-state/journal/2026-12-29.md#135636-054r-claude-record
 R2 | 2026-12-29 | finding | in force | Coder esterno: OpenCode Go | OpenCode Go rejects PA3's setup test as shipped (Cloudflare 403 `error code: 1010` on urllib's defa… | .claude-state/journal/2026-12-29.md#135636-054r-claude-record
@@ -101,3 +101,4 @@ R97 | 2026-12-31 | decision | in force | AIOMux e audio da un'altra versione | S
 R98 | 2026-12-31 | open | in force | AIOMux e audio da un'altra versione | Esperimento "video di una versione, audio di un'altra" con spostamento manuale, da provare su film… | .claude-state/journal/2026-12-31/014522-234r-claude-record.md
 R99 | 2026-12-31 | finding | in force | Sottotitoli | L'app non carica alcun sottotitolo esterno (mostra solo quelli dentro il video), e gli addon della… | .claude-state/journal/2026-12-31/014522-234r-claude-record.md
 R100 | 2026-12-31 | open | in force | Sottotitoli | Dopo la 2.5: l'app cerca i sottotitoli da sola senza chiavi (addon OpenSubtitles di Stremio, uso da… | .claude-state/journal/2026-12-31/014522-234r-claude-record.md
+R101 | 2026-12-31 | open | in force | Coder esterno: OpenCode Go | Durante la 2.5 (T7.c1) il giudice ha reimparato `Bash(bash tools/run.sh:*)`, fatto togliere con R84… | .claude-state/journal/2026-12-31/020932-238r-claude-record.md
