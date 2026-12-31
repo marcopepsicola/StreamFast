@@ -316,10 +316,21 @@ impl StreamFastApp {
         }
     }
 
-    /// Badge settings: which badge groups the versions window shows, with a live example.
+    /// Badge settings: the poster labels switch and which badge groups the versions
+    /// window shows, with a live example.
     /// Returns true when the choice changed.
     fn render_badge_settings(&mut self, ui: &mut egui::Ui) -> bool {
         let mut changed = false;
+        if check_box(ui, &mut self.poster_labels_enabled, "Etichette sui poster").changed() {
+            changed = true;
+        }
+        body_text(
+            ui,
+            "Una scritta sul poster segnala le nuove uscite, i nuovi episodi e i registi e gli attori che conosci già.",
+            theme::TEXT_MUTED,
+        );
+        ui.add_space(theme::SETTINGS_BLOCK_GAP);
+        body_text(ui, "Badge delle versioni", theme::TEXT_PRIMARY);
         body_text(
             ui,
             "Scegli quali badge vedere accanto a ogni versione. Quelli nascosti si trovano comunque scrivendoli nel filtro.",
@@ -673,10 +684,6 @@ impl StreamFastApp {
                         ui.spacing_mut().item_spacing.y = theme::SETTINGS_ROW_GAP;
                     }
                 }
-                // DISABLED: "Etichette sui poster" checkbox — phase 1.3
-                // Original intent: turn labels on the posters ("Nuova uscita", "Con X", ...) on and off.
-                // Why disabled: nothing draws the labels, so the option had no effect.
-                // Re-enable if: the poster labels are drawn and read `poster_labels_enabled`.
             }
             5 => {
                 if let Some(p) = self
