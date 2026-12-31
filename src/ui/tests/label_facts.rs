@@ -16,7 +16,7 @@ use crate::mock_jellyfin::{
 };
 use crate::posters::ImageKind;
 use crate::tmdb::TmdbKeyState;
-use crate::tmdb_search::Query;
+use crate::tmdb_search::{FactsOutcome, FactsQuery, Query};
 use crate::types::{CatalogItem, CatalogRef, Manifest};
 use crate::watch_positions::WatchStore;
 
@@ -1530,4 +1530,86 @@ fn switching_profile_while_facts_request_is_in_flight_keeps_marco_people_off_giu
     assert_eq!(target_requests(&server), 2, "asked more than twice");
     server.set_tmdb_facts_delay(Duration::from_millis(0));
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn late_rejection_or_limit_from_the_old_key_read_leaves_the_new_key_alone() {
+    for outcome in [
+        FactsOutcome::Rejected,
+        FactsOutcome::Limited(Duration::from_secs(7)),
+    ] {
+        let rejected = matches!(outcome, FactsOutcome::Rejected);
+        let server = MockJellyfinServer::start().expect("mock jellyfin");
+        let ctx = egui::Context::default();
+        tmdb_series_answer(&server, "930001", &days_ago(3), &days_ago(300));
+        server.set_tmdb_facts_delay(Duration::from_millis(700));
+        let hero = hero_item(&server);
+        let item = series_item(&server, "late_key", "Serie Chiave", "930001");
+        let mut app = fallback_home_app(
+            &server,
+            vec![("c0", "Serie")],
+            vec![("c0", vec![hero, item])],
+        );
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let _ = run_draw_frame(&mut app, &ctx, SIZE);
+            if !facts_requests(&server).is_empty()
+                && app.poster_labels.facts().open_count() == 1
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "facts question did not leave: {:?}",
+                facts_requests(&server)
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        let old_read = app.tmdb_read;
+        let old_gen = app.generation;
+        app.read_tmdb_key(&ctx);
+        wait_key_state(&mut app, &ctx, |s| matches!(s, TmdbKeyState::Present(_)));
+        assert_ne!(app.tmdb_read, old_read, "the new key read reused the old read");
+        assert!(matches!(app.tmdb_key, TmdbKeyState::Present(_)));
+        assert!(app.tmdb_client.is_some(), "new key has no client");
+        assert_eq!(app.poster_labels.facts().open_count(), 1);
+        // The mock decides 401 and 429 before its facts delay, so send the late
+        // answer of the old read at once, as the old worker thread would.
+        let _ = app.tx.send(WorkerMsg::LabelFacts {
+            read: old_read,
+            gen: old_gen,
+            query: FactsQuery::Title {
+                series: true,
+                tmdb_id: "930001".into(),
+            },
+            outcome,
+        });
+        app.process_messages(&ctx);
+        assert!(
+            matches!(app.tmdb_key, TmdbKeyState::Present(_)),
+            "a late answer of the old read changed the new key"
+        );
+        assert!(app.tmdb_client.is_some(), "a late answer dropped the new client");
+        assert!(
+            app.tmdb_searches.paused_for(Instant::now()).is_none(),
+            "a late answer of the old read paused the new key"
+        );
+        assert_eq!(
+            app.poster_labels.facts().open_count(),
+            0,
+            "a late answer did not give its place back"
+        );
+        assert!(
+            app.poster_labels
+                .facts()
+                .dates_for(&crate::label_facts::TitleRef {
+                    series: true,
+                    tmdb_id: Some("930001".into()),
+                    imdb_id: None,
+                })
+                .is_none(),
+            "a late answer stored its facts ({rejected})"
+        );
+        server.set_tmdb_facts_delay(Duration::from_millis(0));
+    }
 }
