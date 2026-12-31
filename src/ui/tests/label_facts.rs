@@ -20,7 +20,9 @@ use crate::tmdb_search::{FactsOutcome, FactsQuery, Query};
 use crate::types::{CatalogItem, CatalogRef, Manifest};
 use crate::watch_positions::WatchStore;
 
-use super::saved_start::{frame, frames_until, new_ctx, reopened_app, temp_dir};
+use super::saved_start::{
+    click_painted_text, frame, frames_until, new_ctx, reopened_app, temp_dir,
+};
 use super::tmdb_fallback::{
     api_requests, fake_hosts, fallback_home_app, login_tmdb_app, request_path, run_draw_frame,
     wait_key_state, wait_login_ready,
@@ -1611,5 +1613,199 @@ fn late_rejection_or_limit_from_the_old_key_read_leaves_the_new_key_alone() {
             "a late answer stored its facts ({rejected})"
         );
         server.set_tmdb_facts_delay(Duration::from_millis(0));
+    }
+}
+
+#[test]
+fn disconnect_login_and_cache_clear_keep_the_facts_cap_and_file_clean() {
+    // Two questions in flight, "Disconnetti", a new login at once.
+    {
+        let server = MockJellyfinServer::start().expect("mock jellyfin");
+        tmdb_series_answer(&server, "940001", &days_ago(3), &days_ago(300));
+        tmdb_series_answer(&server, "940002", &days_ago(3), &days_ago(300));
+        server.set_tmdb_facts_delay(Duration::from_millis(2000));
+        let dir = temp_dir("label_two_in_flight_logout");
+        let (mut app, ctx) = file_app(&server, &dir);
+        let hero = hero_item(&server);
+        let first = series_item(&server, "two_a", "Serie Due A", "940001");
+        let second = series_item(&server, "two_b", "Serie Due B", "940002");
+        let items = vec![hero, first, second];
+        set_home_rows(&mut app, vec![("c0", "Serie", items.clone())]);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let _ = frame(&mut app, &ctx, Vec::new());
+            if facts_requests(&server).len() >= 2
+                && app.poster_labels.facts().open_count() == 2
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "two questions did not leave together");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            server.requests().iter().all(|r| {
+                !is_facts_path(request_path(&r.target)) || r.answered_at.is_none()
+            }),
+            "a question answered before Disconnetti"
+        );
+        app.show_settings_modal = true;
+        app.settings_tab = 5;
+        let _ = frame(&mut app, &ctx, Vec::new());
+        let _ = frame(&mut app, &ctx, Vec::new());
+        click_painted_text(&mut app, &ctx, "Disconnetti");
+        assert_eq!(app.view, View::Login);
+        assert_eq!(
+            app.poster_labels.facts().open_count(),
+            2,
+            "logout dropped the open questions from the cap"
+        );
+        click_painted_text(&mut app, &ctx, "Connetti");
+        wait_login_ready(&mut app, &ctx);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let out = frame(&mut app, &ctx, Vec::new());
+            let painted = collect_output(&out)
+                .1
+                .iter()
+                .any(|t| t.text == MARCO && t.rect.min.y >= crate::theme::TOP_BAR_HEIGHT);
+            if painted {
+                break;
+            }
+            assert!(Instant::now() < deadline, "Marco tile did not appear after login");
+            thread::sleep(Duration::from_millis(15));
+        }
+        click_painted_text(&mut app, &ctx, "Marco");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let _ = frame(&mut app, &ctx, Vec::new());
+            if app.view == View::Browse && app.manifest.is_some() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "Marco's home did not open after login");
+            thread::sleep(Duration::from_millis(15));
+        }
+        set_home_rows(&mut app, vec![("c0", "Serie", items)]);
+        let count_of = |server: &MockJellyfinServer, tmdb: &str| {
+            let path = format!("/3/tv/{tmdb}");
+            facts_requests(server)
+                .iter()
+                .filter(|p| **p == path)
+                .count()
+        };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while count_of(&server, "940001") < 2 || count_of(&server, "940002") < 2 {
+            let _ = frame(&mut app, &ctx, Vec::new());
+            assert!(Instant::now() < deadline, "the new session did not ask both titles");
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert_eq!(
+            server.max_open_tmdb_facts(),
+            2,
+            "TMDB facts open together across logout: {}",
+            server.max_open_tmdb_facts()
+        );
+        server.set_tmdb_facts_delay(Duration::from_millis(0));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // One question in flight, then "Disconnetti": no file and no facts in memory.
+    {
+        let server = MockJellyfinServer::start().expect("mock jellyfin");
+        tmdb_series_answer(&server, "950001", &days_ago(3), &days_ago(300));
+        server.set_tmdb_facts_delay(Duration::from_millis(700));
+        let dir = temp_dir("label_one_in_flight_logout");
+        let (mut app, ctx) = file_app(&server, &dir);
+        let hero = hero_item(&server);
+        let item = series_item(&server, "one_in_flight", "Serie in Volo", "950001");
+        set_home_rows(&mut app, vec![("c0", "Serie", vec![hero, item])]);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let _ = frame(&mut app, &ctx, Vec::new());
+            if !facts_requests(&server).is_empty()
+                && app.poster_labels.facts().open_count() == 1
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the question did not leave");
+            thread::sleep(Duration::from_millis(10));
+        }
+        app.show_settings_modal = true;
+        app.settings_tab = 5;
+        let _ = frame(&mut app, &ctx, Vec::new());
+        let _ = frame(&mut app, &ctx, Vec::new());
+        click_painted_text(&mut app, &ctx, "Disconnetti");
+        assert_eq!(app.view, View::Login);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let _ = frame(&mut app, &ctx, Vec::new());
+            let answered = server
+                .requests()
+                .iter()
+                .any(|r| is_facts_path(request_path(&r.target)) && r.answered_at.is_some());
+            if answered && app.poster_labels.facts().open_count() == 0 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the late answer was not processed");
+            thread::sleep(Duration::from_millis(15));
+        }
+        for _ in 0..8 {
+            let _ = frame(&mut app, &ctx, Vec::new());
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert!(
+            !facts_file_path(&dir).exists(),
+            "the answer after Disconnetti wrote tmdb-labels.json"
+        );
+        let title_ref = crate::label_facts::TitleRef {
+            series: true,
+            tmdb_id: Some("950001".into()),
+            imdb_id: None,
+        };
+        assert!(
+            app.poster_labels.facts().dates_for(&title_ref).is_none(),
+            "the answer after Disconnetti landed in memory"
+        );
+        server.set_tmdb_facts_delay(Duration::from_millis(0));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // A normal session writes the file; "Svuota cache" deletes it and it stays gone.
+    {
+        let server = MockJellyfinServer::start().expect("mock jellyfin");
+        tmdb_series_answer(&server, "960001", &days_ago(3), &days_ago(300));
+        let dir = temp_dir("label_session_cache_clear");
+        let (mut app, ctx) = file_app(&server, &dir);
+        let hero = hero_item(&server);
+        let item = series_item(&server, "session_file", "Serie File", "960001");
+        set_home_rows(&mut app, vec![("c0", "Serie", vec![hero, item])]);
+        let path = facts_file_path(&dir);
+        let saved = frames_until(&mut app, &ctx, Duration::from_secs(20), |_| {
+            fs::read_to_string(&path)
+                .map(|raw| raw.contains("series:960001"))
+                .unwrap_or(false)
+        });
+        assert!(saved, "the normal session wrote no facts file");
+        let requests_before = facts_requests(&server).len();
+        app.show_settings_modal = true;
+        app.settings_tab = 6;
+        let _ = frame(&mut app, &ctx, Vec::new());
+        let _ = frame(&mut app, &ctx, Vec::new());
+        click_painted_text(&mut app, &ctx, "Svuota cache");
+        assert!(!path.exists(), "Svuota cache did not delete tmdb-labels.json");
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(900) {
+            let _ = frame(&mut app, &ctx, Vec::new());
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert!(
+            !path.exists(),
+            "tmdb-labels.json came back without a new answer"
+        );
+        assert_eq!(
+            facts_requests(&server).len(),
+            requests_before,
+            "Svuota cache asked the titles again"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }
