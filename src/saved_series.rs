@@ -226,8 +226,13 @@ pub fn load_series_in(dir: &Path, account: &str, series_id: &str) -> Option<Save
 
 /// Removes every saved series and point reached under `dir`.
 pub fn clear_in(dir: &Path) {
-    let _ = fs::remove_dir_all(series_dir(dir));
+    clear_series_in(dir);
     clear_reached_in(dir);
+}
+
+/// Removes only the saved series folder under `dir`, keeping the points reached.
+pub fn clear_series_in(dir: &Path) {
+    let _ = fs::remove_dir_all(series_dir(dir));
 }
 
 /// Removes only the saved points reached under `dir`.

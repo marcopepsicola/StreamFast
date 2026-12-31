@@ -2,6 +2,7 @@
 //! settling the season and episode the sheet shows.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -14,20 +15,6 @@ use crate::title_index;
 use crate::types::{Episode, NextUp, Season};
 
 use super::{is_series, ItemAction, StreamFastApp, WorkerMsg};
-
-/// An answer that arrived while the pointer was on the episode list and waits there.
-pub(super) enum HeldAnswer {
-    Seasons {
-        series_id: String,
-        seasons: Vec<Season>,
-    },
-    Episodes {
-        series_id: String,
-        season_id: String,
-        episodes: Vec<Episode>,
-    },
-    Target(Option<Target>),
-}
 
 fn now_secs() -> u64 {
     SystemTime::now()
@@ -64,6 +51,25 @@ fn next_up_target(next: &NextUp, seasons: &[Season]) -> Option<Target> {
     }
 }
 
+/// Keeps the season picked by hand across a new seasons list: by id, then number, then index.
+fn hand_picked_idx(
+    seasons: &[Season],
+    old_id: Option<&str>,
+    old_number: Option<u32>,
+    old_idx: usize,
+) -> Option<usize> {
+    if seasons.is_empty() {
+        return None;
+    }
+    let found = old_id
+        .and_then(|id| seasons.iter().position(|s| s.id == id))
+        .or_else(|| old_number.and_then(|n| seasons.iter().position(|s| s.number == n)));
+    Some(match found {
+        Some(idx) => idx,
+        None => old_idx.min(seasons.len() - 1),
+    })
+}
+
 impl StreamFastApp {
     pub(super) fn clear_series_state(&mut self) {
         self.seasons.clear();
@@ -79,7 +85,7 @@ impl StreamFastApp {
         self.series_target = None;
         self.series_next_up = None;
         self.season_by_hand = false;
-        self.series_held.clear();
+        self.series_settle_waits = false;
         self.series_list_engaged = false;
         self.series_last_pointer = None;
         self.series_episode_list_rect = None;
@@ -180,7 +186,7 @@ impl StreamFastApp {
 
     pub(super) fn load_seasons(&mut self, series_id: &str, ctx: &egui::Context) {
         self.seasons_series_id = Some(series_id.to_string());
-        self.series_held.clear();
+        self.series_settle_waits = false;
         if let Some(cached) = self.seasons_cache.get(series_id).cloned() {
             self.seasons = cached;
             if !self.series_fresh.contains(series_id) && self.client.is_some() {
@@ -315,6 +321,7 @@ impl StreamFastApp {
         ctx: &egui::Context,
     ) {
         self.season_by_hand = true;
+        self.series_settle_waits = false;
         self.selected_season_idx = idx;
         self.load_episodes(series_id, season, ctx);
     }
@@ -395,18 +402,110 @@ impl StreamFastApp {
         self.start_episode_fetch(series_id, &season, ctx);
     }
 
-    /// Applies `place` to the shown season, its episodes and the highlighted row.
+    fn hand_season_number(&self) -> Option<u32> {
+        self.seasons
+            .get(self.selected_season_idx)
+            .map(|s| s.number)
+            .or_else(|| {
+                self.selected_season_id.as_deref().and_then(|id| {
+                    self.seasons
+                        .iter()
+                        .find(|s| s.id == id)
+                        .map(|s| s.number)
+                })
+            })
+    }
+
+    /// Computes from the caches what the view would be: the shown season id and its episode ids.
+    fn cached_view(&self) -> (Option<String>, Vec<String>) {
+        let Some(series_id) = self.seasons_series_id.as_deref() else {
+            return self.view_ids();
+        };
+        let Some(seasons) = self.seasons_cache.get(series_id) else {
+            return self.view_ids();
+        };
+        let ids_of = |season_id: &str| -> Vec<String> {
+            self.episodes_cache
+                .get(&format!("{series_id}:{season_id}"))
+                .map(|eps| eps.iter().map(|e| e.id.clone()).collect())
+                .unwrap_or_default()
+        };
+        if self.season_by_hand {
+            let Some(idx) = hand_picked_idx(
+                seasons,
+                self.selected_season_id.as_deref(),
+                self.hand_season_number(),
+                self.selected_season_idx,
+            ) else {
+                return (None, Vec::new());
+            };
+            let sid = seasons[idx].id.clone();
+            return (Some(sid.clone()), ids_of(&sid));
+        }
+        match place(self.series_target, seasons, &|sid| {
+            self.episodes_cache
+                .get(&format!("{series_id}:{sid}"))
+                .cloned()
+        }) {
+            None => (None, Vec::new()),
+            Some(p) => {
+                let sid = seasons[p.season_idx].id.clone();
+                (Some(sid.clone()), ids_of(&sid))
+            }
+        }
+    }
+
+    /// Applies the caches to the shown season, its episodes and the highlighted row.
     pub(super) fn settle_place(&mut self, ctx: &egui::Context) {
+        self.series_settle_waits = false;
         let Some(series_id) = self.seasons_series_id.clone() else {
             return;
         };
-        let placed = place(self.series_target, &self.seasons, &|season_id| {
-            self.episodes_cache
-                .get(&format!("{series_id}:{season_id}"))
-                .cloned()
-        });
+        let Some(seasons) = self.seasons_cache.get(&series_id).cloned() else {
+            return;
+        };
         if self.season_by_hand {
-            let highlight = match &placed {
+            let old_id = self.selected_season_id.clone();
+            let old_number = self.hand_season_number();
+            self.seasons = seasons;
+            let idx = hand_picked_idx(
+                &self.seasons,
+                old_id.as_deref(),
+                old_number,
+                self.selected_season_idx,
+            );
+            let Some(idx) = idx else {
+                self.selected_season_idx = 0;
+                self.selected_season_id = None;
+                self.episodes.clear();
+                self.episodes_loading = false;
+                self.episodes_error = None;
+                self.reached_episode_id = None;
+                return;
+            };
+            self.selected_season_idx = idx;
+            let season = self.seasons.get(idx).cloned();
+            let new_id = season.as_ref().map(|s| s.id.clone());
+            let same_id = new_id.is_some() && new_id == old_id;
+            self.selected_season_id = new_id;
+            if let Some(season) = season {
+                if !same_id {
+                    self.episodes_error = None;
+                    self.episodes_loading = false;
+                    self.selected_episode_id = None;
+                    self.selected_episode_label = None;
+                    self.streams.clear();
+                    self.versions_item_id = None;
+                    self.episodes.clear();
+                }
+                self.load_episodes_for_selected(&series_id, &season, ctx);
+            }
+            let placed = place(self.series_target, &self.seasons, &|sid| {
+                self.episodes_cache
+                    .get(&format!("{series_id}:{sid}"))
+                    .cloned()
+            });
+            let highlight = match placed {
                 Some(p)
                     if p.season_idx == self.selected_season_idx
                         && self
@@ -417,7 +516,6 @@ impl StreamFastApp {
                             }) =>
                 {
                     p.episode_id
-                        .clone()
                         .filter(|id| self.episodes.iter().any(|e| &e.id == id))
                 }
                 _ => None,
@@ -426,6 +524,12 @@ impl StreamFastApp {
             self.expand_for_highlight(&series_id);
             return;
         }
+        self.seasons = seasons;
+        let placed = place(self.series_target, &self.seasons, &|season_id| {
+            self.episodes_cache
+                .get(&format!("{series_id}:{season_id}"))
+                .cloned()
+        });
         match placed {
             None => {
                 self.selected_season_idx = 0;
@@ -489,224 +593,15 @@ impl StreamFastApp {
         )
     }
 
-    fn preview_seasons_view(
-        &self,
-        series_id: &str,
-        new_seasons: &[Season],
-    ) -> (Option<String>, Vec<String>) {
-        if self.season_by_hand {
-            let old_id = self.selected_season_id.clone();
-            let old_number = self.seasons.get(self.selected_season_idx).map(|s| s.number);
-            let found = old_id
-                .as_deref()
-                .and_then(|id| new_seasons.iter().position(|s| s.id == id))
-                .or_else(|| {
-                    old_number.and_then(|n| new_seasons.iter().position(|s| s.number == n))
-                });
-            let idx = match found {
-                Some(idx) => idx,
-                None => {
-                    if new_seasons.is_empty() {
-                        return (None, Vec::new());
-                    }
-                    self.selected_season_idx.min(new_seasons.len() - 1)
-                }
-            };
-            let sid = new_seasons[idx].id.clone();
-            if old_id.as_deref() == Some(sid.as_str()) {
-                return (old_id, self.episodes.iter().map(|e| e.id.clone()).collect());
-            }
-            let eps = self
-                .episodes_cache
-                .get(&format!("{series_id}:{sid}"))
-                .map(|v| v.iter().map(|e| e.id.clone()).collect())
-                .unwrap_or_default();
-            return (Some(sid), eps);
-        }
-        let target = match &self.series_next_up {
-            Some(next) => next_up_target(next, new_seasons),
-            None => self.series_target,
-        };
-        match place(target, new_seasons, &|sid| {
-            self.episodes_cache.get(&format!("{series_id}:{sid}")).cloned()
-        }) {
-            None => (None, Vec::new()),
-            Some(p) => {
-                let sid = new_seasons[p.season_idx].id.clone();
-                let eps = self
-                    .episodes_cache
-                    .get(&format!("{series_id}:{sid}"))
-                    .map(|v| v.iter().map(|e| e.id.clone()).collect())
-                    .unwrap_or_default();
-                (Some(sid), eps)
-            }
-        }
-    }
-
-    fn preview_episodes_view(
-        &self,
-        series_id: &str,
-        season_id: &str,
-        eps: &[Episode],
-    ) -> (Option<String>, Vec<String>) {
-        let ids: Vec<String> = eps.iter().map(|e| e.id.clone()).collect();
-        if self.season_by_hand {
-            if self.selected_season_id.as_deref() == Some(season_id) {
-                return (self.selected_season_id.clone(), ids);
-            }
-            return self.view_ids();
-        }
-        match place(self.series_target, &self.seasons, &|sid| {
-            if sid == season_id {
-                Some(eps.to_vec())
-            } else {
-                self.episodes_cache.get(&format!("{series_id}:{sid}")).cloned()
-            }
-        }) {
-            None => {
-                if self.seasons.is_empty() {
-                    self.view_ids()
-                } else {
-                    (None, Vec::new())
-                }
-            }
-            Some(p) => {
-                let sid = self.seasons[p.season_idx].id.clone();
-                let eps = if sid == season_id {
-                    ids
-                } else {
-                    self.episodes_cache
-                        .get(&format!("{series_id}:{sid}"))
-                        .map(|v| v.iter().map(|e| e.id.clone()).collect())
-                        .unwrap_or_default()
-                };
-                (Some(sid), eps)
-            }
-        }
-    }
-
-    fn preview_target_view(
-        &self,
-        series_id: &str,
-        target: Option<Target>,
-    ) -> (Option<String>, Vec<String>) {
-        if self.season_by_hand {
-            return self.view_ids();
-        }
-        match place(target, &self.seasons, &|sid| {
-            self.episodes_cache.get(&format!("{series_id}:{sid}")).cloned()
-        }) {
-            None => {
-                if self.seasons.is_empty() {
-                    self.view_ids()
-                } else {
-                    (None, Vec::new())
-                }
-            }
-            Some(p) => {
-                let sid = self.seasons[p.season_idx].id.clone();
-                let eps = self
-                    .episodes_cache
-                    .get(&format!("{series_id}:{sid}"))
-                    .map(|v| v.iter().map(|e| e.id.clone()).collect())
-                    .unwrap_or_default();
-                (Some(sid), eps)
-            }
-        }
-    }
-
-    fn apply_seasons_answer(
-        &mut self,
-        series_id: String,
-        seasons: Vec<Season>,
-        ctx: &egui::Context,
-    ) {
-        self.seasons_cache.insert(series_id.clone(), seasons.clone());
-        self.mark_series_dirty(&series_id);
-        if self.seasons_series_id.as_deref() != Some(series_id.as_str()) {
+    fn settle_or_wait(&mut self, ctx: &egui::Context) {
+        if self.series_settle_waits {
             return;
         }
-        let effective_target = match &self.series_next_up {
-            Some(next) => next_up_target(next, &seasons),
-            None => self.series_target,
-        };
-        self.series_target = effective_target;
-        if self.season_by_hand {
-            let old_id = self.selected_season_id.clone();
-            let old_number = self.seasons.get(self.selected_season_idx).map(|s| s.number);
-            let found = old_id
-                .as_deref()
-                .and_then(|id| seasons.iter().position(|s| s.id == id))
-                .or_else(|| {
-                    old_number.and_then(|n| seasons.iter().position(|s| s.number == n))
-                });
-            let idx = match found {
-                Some(idx) => idx,
-                None => {
-                    if seasons.is_empty() {
-                        0
-                    } else {
-                        self.selected_season_idx.min(seasons.len() - 1)
-                    }
-                }
-            };
-            self.seasons = seasons;
-            self.selected_season_idx = idx;
-            let new_season = self.seasons.get(idx).cloned();
-            let new_id = new_season.as_ref().map(|s| s.id.clone());
-            let same_id = new_id.is_some() && new_id == old_id;
-            self.selected_season_id = new_id;
-            if !same_id {
-                self.episodes.clear();
-                self.selected_episode_id = None;
-                self.selected_episode_label = None;
-                self.episodes_error = None;
-                self.episodes_loading = false;
-                if let Some(season) = new_season {
-                    self.load_episodes_for_selected(&series_id, &season, ctx);
-                }
-            }
-            self.settle_place(ctx);
-        } else {
-            self.seasons = seasons;
-            self.settle_place(ctx);
-        }
-    }
-
-    fn apply_episodes_answer(
-        &mut self,
-        series_id: &str,
-        season_id: &str,
-        eps: Vec<Episode>,
-        ctx: &egui::Context,
-    ) {
-        let key = format!("{series_id}:{season_id}");
-        self.episodes_cache.insert(key.clone(), eps.clone());
-        self.episodes_from_disk.remove(&key);
-        self.mark_series_dirty(series_id);
-        if self.seasons_series_id.as_deref() != Some(series_id) {
+        if self.cached_view() != self.view_ids() && self.should_hold_series_answer(ctx) {
+            self.series_settle_waits = true;
             return;
         }
-        if self.seasons.is_empty() {
-            if !self.season_by_hand
-                && self.selected_season_id.as_deref() == Some(season_id)
-            {
-                self.episodes = eps;
-                self.episodes_loading = false;
-                self.episodes_error = None;
-            }
-            return;
-        }
-        if self.season_by_hand {
-            if self.selected_season_id.as_deref() == Some(season_id) {
-                self.episodes = eps;
-                self.episodes_loading = false;
-                self.episodes_error = None;
-            }
-            self.settle_place(ctx);
-        } else {
-            self.settle_place(ctx);
-        }
+        self.settle_place(ctx);
     }
 
     pub(super) fn series_seasons_loaded(
@@ -723,14 +618,20 @@ impl StreamFastApp {
                     self.episodes_fetching
                         .insert(format!("{series_id}:{season_id}"));
                 }
-                let changed = self.preview_seasons_view(&series_id, &seasons) != self.view_ids();
-                if changed && self.should_hold_series_answer(ctx) {
-                    self.series_held.push(HeldAnswer::Seasons { series_id, seasons });
+                self.seasons_cache.insert(series_id.clone(), seasons.clone());
+                self.mark_series_dirty(&series_id);
+                if self.seasons_series_id.as_deref() != Some(series_id.as_str()) {
                     return;
                 }
-                self.apply_seasons_answer(series_id, seasons, ctx);
+                if let Some(next) = &self.series_next_up {
+                    self.series_target = next_up_target(next, &seasons);
+                }
+                self.settle_or_wait(ctx);
             }
             Err(e) => {
+                if self.seasons_series_id.as_deref() != Some(series_id.as_str()) {
+                    return;
+                }
                 if !self.seasons_cache.contains_key(&series_id) {
                     self.episodes_loading = false;
                     self.episodes_error = Some(format!("Impossibile caricare le stagioni. {e}"));
@@ -750,21 +651,19 @@ impl StreamFastApp {
         self.episodes_fetching.remove(&key);
         match res {
             Ok(eps) => {
-                let changed =
-                    self.preview_episodes_view(&series_id, &season_id, &eps) != self.view_ids();
-                if changed && self.should_hold_series_answer(ctx) {
-                    self.series_held.push(HeldAnswer::Episodes {
-                        series_id,
-                        season_id,
-                        episodes: eps,
-                    });
+                self.episodes_cache.insert(key.clone(), eps);
+                self.episodes_from_disk.remove(&key);
+                self.mark_series_dirty(&series_id);
+                if self.seasons_series_id.as_deref() != Some(series_id.as_str()) {
                     return;
                 }
-                self.apply_episodes_answer(&series_id, &season_id, eps, ctx);
+                self.settle_or_wait(ctx);
             }
             Err(e) => {
-                let is_current = self.seasons_series_id.as_deref() == Some(series_id.as_str())
-                    && self.selected_season_id.as_deref() == Some(season_id.as_str());
+                if self.seasons_series_id.as_deref() != Some(series_id.as_str()) {
+                    return;
+                }
+                let is_current = self.selected_season_id.as_deref() == Some(season_id.as_str());
                 if is_current {
                     self.episodes_loading = false;
                     if !self.episodes_cache.contains_key(&key)
@@ -789,48 +688,28 @@ impl StreamFastApp {
             return;
         };
         self.series_next_up = Some(next.clone());
-        let new_target = next_up_target(&next, &self.seasons);
-        if self.season_by_hand {
-            self.series_target = new_target;
-            self.settle_place(ctx);
-            return;
-        }
+        let seasons = self
+            .seasons_cache
+            .get(series_id)
+            .cloned()
+            .unwrap_or_default();
+        let new_target = next_up_target(&next, &seasons);
         if new_target == self.series_target {
             return;
         }
-        let changed = self.preview_target_view(series_id, new_target) != self.view_ids();
-        if changed && self.should_hold_series_answer(ctx) {
-            self.series_held.push(HeldAnswer::Target(new_target));
+        self.series_target = new_target;
+        if self.seasons_series_id.as_deref() != Some(series_id) {
             return;
         }
-        self.series_target = new_target;
-        self.settle_place(ctx);
+        self.settle_or_wait(ctx);
     }
 
-    /// A stored answer whose effect changes the sheet waits while the pointer is on the list.
+    /// A waiting redraw is applied once from the caches when the pointer leaves the list.
     pub(super) fn release_held_series_if_clear(&mut self, ctx: &egui::Context) {
-        if self.series_held.is_empty() || self.should_hold_series_answer(ctx) {
+        if !self.series_settle_waits || self.should_hold_series_answer(ctx) {
             return;
         }
-        let held = std::mem::take(&mut self.series_held);
-        for answer in held {
-            match answer {
-                HeldAnswer::Seasons { series_id, seasons } => {
-                    self.apply_seasons_answer(series_id, seasons, ctx);
-                }
-                HeldAnswer::Episodes {
-                    series_id,
-                    season_id,
-                    episodes,
-                } => {
-                    self.apply_episodes_answer(&series_id, &season_id, episodes, ctx);
-                }
-                HeldAnswer::Target(target) => {
-                    self.series_target = target;
-                    self.settle_place(ctx);
-                }
-            }
-        }
+        self.settle_place(ctx);
     }
 
     fn should_hold_series_answer(&self, ctx: &egui::Context) -> bool {
@@ -875,10 +754,17 @@ impl StreamFastApp {
     }
 
     fn episode_ref(&self, item_id: &str) -> Option<(String, u32, u32)> {
-        for (key, eps) in &self.episodes_cache {
-            if let Some(ep) = eps.iter().find(|e| e.id == item_id) {
-                if let Some((series_id, _)) = key.split_once(':') {
-                    return Some((series_id.to_string(), ep.season_number, ep.episode_number));
+        for (series_id, seasons) in &self.seasons_cache {
+            for season in seasons {
+                let key = format!("{series_id}:{}", season.id);
+                if let Some(eps) = self.episodes_cache.get(&key) {
+                    if let Some(ep) = eps.iter().find(|e| e.id == item_id) {
+                        return Some((
+                            series_id.clone(),
+                            ep.season_number,
+                            ep.episode_number,
+                        ));
+                    }
                 }
             }
         }
@@ -1003,6 +889,23 @@ impl StreamFastApp {
         self.series_dirty.insert(series_id.to_string());
     }
 
+    /// Owner for a reached save; with no owner loaded yet, merges the file so old points stay
+    /// (points in memory win).
+    fn reached_owner_for_save(&mut self, dir: &Path) -> Option<String> {
+        if let Some(owner) = self.reached_owner.clone() {
+            return Some(owner);
+        }
+        let profile = self.active_profile_id.clone()?;
+        let owner = title_index::owner_key(&self.base_url, &self.uuid, &profile);
+        let mut merged = saved_series::load_reached_in(dir, &owner);
+        for (id, r) in &self.reached {
+            merged.insert(id.clone(), r.clone());
+        }
+        self.reached = merged;
+        self.reached_owner = Some(owner.clone());
+        Some(owner)
+    }
+
     pub(super) fn save_reached_if_idle(&mut self, ctx: &egui::Context) {
         if self.reached_saver.is_some() || !self.reached_dirty || self.reached_discard {
             return;
@@ -1010,16 +913,8 @@ impl StreamFastApp {
         let Some(dir) = self.catalogs_dir.clone() else {
             return;
         };
-        let owner = match self.reached_owner.clone() {
-            Some(owner) => owner,
-            None => {
-                let Some(profile) = self.active_profile_id.clone() else {
-                    return;
-                };
-                let owner = title_index::owner_key(&self.base_url, &self.uuid, &profile);
-                self.reached_owner = Some(owner.clone());
-                owner
-            }
+        let Some(owner) = self.reached_owner_for_save(&dir) else {
+            return;
         };
         let snapshot = self.reached.clone();
         self.reached_dirty = false;
@@ -1054,9 +949,10 @@ impl StreamFastApp {
                 saved_series::clear_reached_in(dir);
             }
         } else if write_dirty && self.reached_dirty {
-            if let (Some(dir), Some(owner)) = (self.catalogs_dir.clone(), self.reached_owner.clone())
-            {
-                saved_series::save_reached_in(&dir, &owner, &self.reached);
+            if let Some(dir) = self.catalogs_dir.clone() {
+                if let Some(owner) = self.reached_owner_for_save(&dir) {
+                    saved_series::save_reached_in(&dir, &owner, &self.reached);
+                }
             }
         }
         self.reached_dirty = false;
@@ -1118,7 +1014,7 @@ impl StreamFastApp {
                 self.series_discard = false;
             }
             if let Some(dir) = self.catalogs_dir.as_deref() {
-                saved_series::clear_in(dir);
+                saved_series::clear_series_in(dir);
             }
         } else {
             self.save_series_if_idle(ctx);
@@ -1136,7 +1032,7 @@ impl StreamFastApp {
         if self.series_discard {
             self.series_discard = false;
             if let Some(dir) = self.catalogs_dir.as_deref() {
-                saved_series::clear_in(dir);
+                saved_series::clear_series_in(dir);
             }
         } else if let Some(dir) = self.catalogs_dir.clone() {
             let account = saved_home::account_key(&self.base_url, &self.uuid);

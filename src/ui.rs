@@ -472,7 +472,7 @@ pub struct StreamFastApp {
     series_next_up: Option<NextUp>,
     season_by_hand: bool,
     open_id: u64,
-    series_held: Vec<series_open::HeldAnswer>,
+    series_settle_waits: bool,
     series_list_engaged: bool,
     series_last_pointer: Option<Pos2>,
     series_episode_list_rect: Option<Rect>,
@@ -817,7 +817,7 @@ impl StreamFastApp {
             series_next_up: None,
             season_by_hand: false,
             open_id: 0,
-            series_held: Vec::new(),
+            series_settle_waits: false,
             series_list_engaged: false,
             series_last_pointer: None,
             series_episode_list_rect: None,
@@ -997,6 +997,7 @@ impl StreamFastApp {
             self.series_account = Some(account.clone());
         }
         let from_login = self.view == View::Login;
+        self.episodes_fetching.clear();
         self.generation += 1;
         self.tmdb_searches.new_connection();
         self.manifest_loading = true;
@@ -1184,14 +1185,20 @@ impl StreamFastApp {
     }
 
     fn load_saved_resume(&mut self) {
+        self.flush_reached(true);
         let Some(dir) = self.catalogs_dir.clone() else {
+            self.reached.clear();
+            self.reached_now.clear();
+            self.reached_owner = None;
             return;
         };
         let Some(profile) = self.active_profile_id.clone() else {
+            self.reached.clear();
+            self.reached_now.clear();
+            self.reached_owner = None;
             return;
         };
         let owner = title_index::owner_key(&self.base_url, &self.uuid, &profile);
-        self.flush_reached(true);
         self.reached = crate::saved_series::load_reached_in(&dir, &owner);
         self.reached_owner = Some(owner.clone());
         self.reached_now.clear();
@@ -2663,7 +2670,7 @@ impl StreamFastApp {
                     series_id,
                     res,
                     prefetch,
-                } if gen == self.generation && self.seasons_series_id.as_deref() == Some(&series_id) => {
+                } if gen == self.generation => {
                     self.series_seasons_loaded(series_id, res, prefetch, ctx);
                 }
                 WorkerMsg::EpisodesLoaded {
@@ -2671,7 +2678,7 @@ impl StreamFastApp {
                     series_id,
                     season_id,
                     res,
-                } if gen == self.generation && self.seasons_series_id.as_deref() == Some(&series_id) => {
+                } if gen == self.generation => {
                     self.series_episodes_loaded(series_id, season_id, res, ctx);
                 }
                 WorkerMsg::NextUpLoaded {
@@ -6549,7 +6556,7 @@ mod tests {
             series_next_up: None,
             season_by_hand: false,
             open_id: 0,
-            series_held: Vec::new(),
+            series_settle_waits: false,
             series_list_engaged: false,
             series_last_pointer: None,
             series_episode_list_rect: None,
