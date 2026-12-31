@@ -766,6 +766,13 @@ fn version(
         version_id: Some(version_id.to_string()),
         release: Some(release.to_string()),
         server_cached: None,
+        from_aiostreams: false,
+        quality: None,
+        editions: Vec::new(),
+        service: None,
+        visual_tags: Vec::new(),
+        audio_tags: Vec::new(),
+        media_info_quality: None,
     }
 }
 

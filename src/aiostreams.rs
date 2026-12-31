@@ -406,6 +406,14 @@ struct JfAioMeta {
     languages: Vec<String>,
     #[serde(default)]
     cached: Option<bool>,
+    #[serde(default, deserialize_with = "lenient")]
+    quality: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    editions: Vec<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    service: Option<String>,
+    #[serde(default, rename = "mediaInfoQuality", deserialize_with = "lenient")]
+    media_info_quality: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2007,6 +2015,19 @@ impl AioStreamsClient {
             let title = ms.name.unwrap_or_else(|| "Stream".to_string());
             let mut parsed = parse_stream_metadata(&title, &title, &raw_url);
             if let Some(ref aio) = ms.aiostreams {
+                parsed.from_aiostreams = true;
+                parsed.quality = aio.quality.clone().filter(|s| !s.is_empty());
+                parsed.editions = aio
+                    .editions
+                    .iter()
+                    .filter(|s| !s.is_empty())
+                    .cloned()
+                    .collect();
+                parsed.service = aio.service.clone().filter(|s| !s.is_empty());
+                parsed.visual_tags = aio.visual_tags.clone();
+                parsed.audio_tags = aio.audio_tags.clone();
+                parsed.media_info_quality =
+                    aio.media_info_quality.clone().filter(|s| !s.is_empty());
                 parsed.version_id = aio.id.clone().filter(|s| !s.is_empty());
                 parsed.release = aio.release.clone().filter(|s| !s.is_empty());
                 parsed.server_cached = aio.cached;
@@ -2853,6 +2874,13 @@ pub fn parse_stream_metadata(name: &str, title: &str, url: &str) -> StreamVersio
         version_id: None,
         release: None,
         server_cached: None,
+        from_aiostreams: false,
+        quality: None,
+        editions: Vec::new(),
+        service: None,
+        visual_tags: Vec::new(),
+        audio_tags: Vec::new(),
+        media_info_quality: None,
     }
 }
 

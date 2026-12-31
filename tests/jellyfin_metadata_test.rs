@@ -6,7 +6,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use streamfast::aiostreams::{normalize_lang_code, AioStreamsClient};
-use streamfast::types::{AioConfig, AudioCodec, DynamicRange, VideoCodec};
+use streamfast::types::{AioConfig, AudioCodec, DynamicRange, StreamVersion, VideoCodec};
 
 struct MockJellyfinServer {
     base_url: String,
@@ -550,6 +550,107 @@ fn handle_jf_conn(
         );
         return;
     }
+    if method == "POST" && path == "/jellyfin/Items/m_aioinfo/PlaybackInfo" {
+        send_json(
+            stream,
+            "200 OK",
+            r#"{"MediaSources":[
+                {
+                    "Id":"ms_aio_a",
+                    "Name":"AIOMeta A",
+                    "Container":"mkv",
+                    "MediaStreams":[
+                        {"Type":"Video","Codec":"hevc","Width":3840,"Height":2160,"VideoRange":"HDR","VideoRangeType":"DOVIWithHDR10"},
+                        {"Type":"Audio","Codec":"truehd","Language":"ita","Channels":6},
+                        {"Type":"Subtitle","Language":"ita"}
+                    ],
+                    "aiostreams":{
+                        "mediaInfoQuality":"probe",
+                        "quality":"BluRay REMUX",
+                        "editions":["Extended","IMAX"],
+                        "service":"torbox",
+                        "visualTags":["DV","HDR10","IMAX","10bit"],
+                        "audioTags":["Atmos","TrueHD"]
+                    }
+                },
+                {
+                    "Id":"ms_aio_b",
+                    "Name":"AIOMeta B",
+                    "Container":"mkv",
+                    "MediaStreams":[
+                        {"Type":"Video","Codec":"hevc","Width":3840,"Height":2160,"VideoRange":"HDR","VideoRangeType":"DOVIWithHDR10"},
+                        {"Type":"Audio","Codec":"truehd","Language":"ita","Channels":6},
+                        {"Type":"Subtitle","Language":"ita"}
+                    ],
+                    "aiostreams":{"mediaInfoQuality":"PROBE"}
+                },
+                {
+                    "Id":"ms_aio_c",
+                    "Name":"AIOMeta C",
+                    "Container":"mkv",
+                    "MediaStreams":[
+                        {"Type":"Video","Codec":"hevc","Width":3840,"Height":2160,"VideoRange":"HDR","VideoRangeType":"DOVIWithHDR10"},
+                        {"Type":"Audio","Codec":"truehd","Language":"ita","Channels":6},
+                        {"Type":"Subtitle","Language":"ita"}
+                    ],
+                    "aiostreams":{"mediaInfoQuality":"indexer"}
+                },
+                {
+                    "Id":"ms_aio_d",
+                    "Name":"AIOMeta D",
+                    "Container":"mkv",
+                    "MediaStreams":[
+                        {"Type":"Video","Codec":"hevc","Width":3840,"Height":2160,"VideoRange":"HDR","VideoRangeType":"DOVIWithHDR10"},
+                        {"Type":"Audio","Codec":"truehd","Language":"ita","Channels":6},
+                        {"Type":"Subtitle","Language":"ita"}
+                    ],
+                    "aiostreams":{"mediaInfoQuality":"addon"}
+                },
+                {
+                    "Id":"ms_aio_e",
+                    "Name":"AIOMeta E",
+                    "Container":"mkv",
+                    "MediaStreams":[
+                        {"Type":"Video","Codec":"hevc","Width":3840,"Height":2160,"VideoRange":"HDR","VideoRangeType":"DOVIWithHDR10"},
+                        {"Type":"Audio","Codec":"truehd","Language":"ita","Channels":6},
+                        {"Type":"Subtitle","Language":"ita"}
+                    ],
+                    "aiostreams":{}
+                },
+                {
+                    "Id":"ms_aio_f",
+                    "Name":"AIOMeta F",
+                    "Container":"mkv",
+                    "MediaStreams":[
+                        {"Type":"Video","Codec":"hevc","Width":3840,"Height":2160,"VideoRange":"HDR","VideoRangeType":"DOVIWithHDR10"},
+                        {"Type":"Audio","Codec":"truehd","Language":"ita","Channels":6},
+                        {"Type":"Subtitle","Language":"ita"}
+                    ]
+                },
+                {
+                    "Id":"ms_aio_g",
+                    "Name":"Film 2024 ITA 5.1 1080p",
+                    "Container":"mkv"
+                },
+                {
+                    "Id":"ms_aio_h",
+                    "Name":"AIOMeta H",
+                    "Container":"mkv",
+                    "aiostreams":{"quality":7,"editions":null,"service":{},"mediaInfoQuality":[]}
+                },
+                {
+                    "Id":"ms_aio_i",
+                    "Name":"AIOMeta I",
+                    "Container":"mkv",
+                    "MediaStreams":[
+                        {"Type":"Video","Codec":"hevc","Width":3840,"Height":2160,"VideoRange":"HDR","VideoRangeType":"DOVIWithHDR10"}
+                    ],
+                    "aiostreams":{"mediaInfoQuality":"probe"}
+                }
+            ]}"#,
+        );
+        return;
+    }
     if method == "POST" && path == "/jellyfin/Sessions/Playing" {
         started_reports.lock().unwrap().push(body);
         send_json(stream, "204 No Content", "");
@@ -917,6 +1018,93 @@ fn test_fetch_streams_keeps_aiostreams_language_codes() {
         streams[0].probed_audio_langs,
         vec!["PT-BR", "ES-419", "DUAL", "MULTI", "TH"]
     );
+}
+
+fn fetch_aioinfo_streams() -> Vec<StreamVersion> {
+    let srv = MockJellyfinServer::start();
+    srv.client()
+        .fetch_streams("movie", "m_aioinfo")
+        .expect("PlaybackInfo for m_aioinfo")
+}
+
+fn assert_aioinfo_certainty(stream: &StreamVersion, certain: bool, probed: bool) {
+    assert_eq!(stream.file_was_read(), certain);
+    assert_eq!(stream.audio_langs_certain(), certain);
+    assert_eq!(stream.sub_langs_certain(), certain);
+    assert_eq!(stream.channels_certain(), certain);
+    assert_eq!(stream.has_probed_media_streams, probed);
+}
+
+#[test]
+fn test_fetch_streams_aio_probe_marks_metadata_certain() {
+    let streams = fetch_aioinfo_streams();
+    let a = &streams[0];
+    assert_aioinfo_certainty(a, true, true);
+    assert_eq!(a.quality.as_deref(), Some("BluRay REMUX"));
+    assert_eq!(a.editions, vec!["Extended", "IMAX"]);
+    assert_eq!(a.service.as_deref(), Some("torbox"));
+    assert_eq!(a.visual_tags, vec!["DV", "HDR10", "IMAX", "10bit"]);
+    assert_eq!(a.audio_tags, vec!["Atmos", "TrueHD"]);
+    assert_eq!(a.dynamic_range, DynamicRange::DolbyVision);
+}
+
+#[test]
+fn test_fetch_streams_aio_probe_uppercase_marks_metadata_certain() {
+    let streams = fetch_aioinfo_streams();
+    assert_aioinfo_certainty(&streams[1], true, true);
+}
+
+#[test]
+fn test_fetch_streams_aio_indexer_leaves_metadata_uncertain() {
+    let streams = fetch_aioinfo_streams();
+    assert_aioinfo_certainty(&streams[2], false, true);
+}
+
+#[test]
+fn test_fetch_streams_aio_addon_leaves_metadata_uncertain() {
+    let streams = fetch_aioinfo_streams();
+    assert_aioinfo_certainty(&streams[3], false, true);
+}
+
+#[test]
+fn test_fetch_streams_aio_missing_quality_leaves_metadata_uncertain() {
+    let streams = fetch_aioinfo_streams();
+    assert_aioinfo_certainty(&streams[4], false, true);
+}
+
+#[test]
+fn test_fetch_streams_without_aio_with_probed_streams_marks_metadata_certain() {
+    let streams = fetch_aioinfo_streams();
+    assert_aioinfo_certainty(&streams[5], true, true);
+}
+
+#[test]
+fn test_fetch_streams_title_only_leaves_metadata_uncertain() {
+    let streams = fetch_aioinfo_streams();
+    assert_aioinfo_certainty(&streams[6], false, false);
+}
+
+#[test]
+fn test_fetch_streams_aio_odd_new_fields_keep_the_list() {
+    let streams = fetch_aioinfo_streams();
+    assert_eq!(streams.len(), 9);
+    let h = &streams[7];
+    assert!(h.from_aiostreams);
+    assert_eq!(h.quality, None);
+    assert!(h.editions.is_empty());
+    assert_eq!(h.service, None);
+    assert_eq!(h.media_info_quality, None);
+}
+
+#[test]
+fn test_fetch_streams_aio_probe_video_only_leaves_metadata_uncertain() {
+    let streams = fetch_aioinfo_streams();
+    let i = &streams[8];
+    assert!(i.from_aiostreams);
+    assert!(i.has_probed_media_streams);
+    assert!(!i.audio_langs_certain());
+    assert!(!i.sub_langs_certain());
+    assert!(!i.channels_certain());
 }
 
 #[test]

@@ -293,6 +293,55 @@ pub struct StreamVersion {
     /// What the server itself says about the cache; `None` when it says nothing.
     #[serde(default)]
     pub server_cached: Option<bool>,
+    /// The server sent the `aiostreams` object for this version.
+    #[serde(default)]
+    pub from_aiostreams: bool,
+    #[serde(default)]
+    pub quality: Option<String>,
+    #[serde(default)]
+    pub editions: Vec<String>,
+    /// Service id, e.g. "torbox".
+    #[serde(default)]
+    pub service: Option<String>,
+    /// All visual tags as sent, same order and case.
+    #[serde(default)]
+    pub visual_tags: Vec<String>,
+    /// All audio tags as sent, same order and case.
+    #[serde(default)]
+    pub audio_tags: Vec<String>,
+    /// As sent: "probe", "indexer" or "addon".
+    #[serde(default)]
+    pub media_info_quality: Option<String>,
+}
+
+impl StreamVersion {
+    /// AIOStreams also fills MediaStreams from the file name, so there only
+    /// `media_info_quality == "probe"` proves the file was read.
+    pub fn file_was_read(&self) -> bool {
+        if self.from_aiostreams {
+            self.media_info_quality
+                .as_deref()
+                .map(|q| q.trim().eq_ignore_ascii_case("probe"))
+                .unwrap_or(false)
+        } else {
+            self.has_probed_media_streams
+        }
+    }
+
+    /// Without server data the text comes from the title, so it is never certain.
+    pub fn audio_langs_certain(&self) -> bool {
+        !self.probed_audio_langs.is_empty() && self.file_was_read()
+    }
+
+    /// Without server data the text comes from the title, so it is never certain.
+    pub fn sub_langs_certain(&self) -> bool {
+        !self.probed_sub_langs.is_empty() && self.file_was_read()
+    }
+
+    /// Without server data the text comes from the title, so it is never certain.
+    pub fn channels_certain(&self) -> bool {
+        self.probed_audio_channels.is_some() && self.file_was_read()
+    }
 }
 
 /// Last-used version identity remembered for a profile and title.
@@ -359,4 +408,94 @@ pub struct PlayerStatus {
     pub position_secs: f64,
     pub duration_secs: f64,
     pub tracks: MediaTrackInfo,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_stream_version_old_json_list_deserializes_with_empty_new_fields() {
+        let old = r#"[
+            {
+                "name":"Film 2024",
+                "title":"Film 2024",
+                "url":"http://example.test/stream",
+                "resolution":"2160p",
+                "video_codec":"Hevc",
+                "audio_codec":"TrueHd",
+                "dynamic_range":"DolbyVision",
+                "dolby_atmos":true,
+                "size_label":"10 GB",
+                "is_cached":true,
+                "probed_audio_langs":["ita"],
+                "probed_sub_langs":["ita"],
+                "probed_audio_channels":6,
+                "has_probed_media_streams":true,
+                "version_id":"v1",
+                "release":"r1",
+                "server_cached":true
+            }
+        ]"#;
+        let list: Vec<StreamVersion> = serde_json::from_str(old).expect("old json list");
+        assert_eq!(list.len(), 1);
+        let v = &list[0];
+        assert_eq!(v.name, "Film 2024");
+        assert_eq!(v.title, "Film 2024");
+        assert_eq!(v.url, "http://example.test/stream");
+        assert_eq!(v.resolution.as_deref(), Some("2160p"));
+        assert_eq!(v.video_codec, Some(VideoCodec::Hevc));
+        assert_eq!(v.audio_codec, Some(AudioCodec::TrueHd));
+        assert_eq!(v.dynamic_range, DynamicRange::DolbyVision);
+        assert!(v.dolby_atmos);
+        assert_eq!(v.size_label.as_deref(), Some("10 GB"));
+        assert!(v.is_cached);
+        assert_eq!(v.probed_audio_langs, vec!["ita"]);
+        assert_eq!(v.probed_sub_langs, vec!["ita"]);
+        assert_eq!(v.probed_audio_channels, Some(6));
+        assert!(v.has_probed_media_streams);
+        assert_eq!(v.version_id.as_deref(), Some("v1"));
+        assert_eq!(v.release.as_deref(), Some("r1"));
+        assert_eq!(v.server_cached, Some(true));
+        assert!(!v.from_aiostreams);
+        assert_eq!(v.quality, None);
+        assert!(v.editions.is_empty());
+        assert_eq!(v.service, None);
+        assert!(v.visual_tags.is_empty());
+        assert!(v.audio_tags.is_empty());
+        assert_eq!(v.media_info_quality, None);
+    }
+
+    #[test]
+    fn test_stream_version_new_fields_round_trip() {
+        let v = StreamVersion {
+            name: "Film 2024".to_string(),
+            title: "Film 2024".to_string(),
+            url: "http://example.test/stream".to_string(),
+            resolution: Some("2160p".to_string()),
+            video_codec: Some(VideoCodec::Hevc),
+            audio_codec: Some(AudioCodec::TrueHd),
+            dynamic_range: DynamicRange::DolbyVision,
+            dolby_atmos: true,
+            size_label: Some("10 GB".to_string()),
+            is_cached: true,
+            probed_audio_langs: vec!["ita".to_string()],
+            probed_sub_langs: vec!["ita".to_string()],
+            probed_audio_channels: Some(6),
+            has_probed_media_streams: true,
+            version_id: Some("v1".to_string()),
+            release: Some("r1".to_string()),
+            server_cached: Some(true),
+            from_aiostreams: true,
+            quality: Some("BluRay REMUX".to_string()),
+            editions: vec!["Extended".to_string(), "IMAX".to_string()],
+            service: Some("torbox".to_string()),
+            visual_tags: vec!["DV".to_string(), "HDR10".to_string()],
+            audio_tags: vec!["Atmos".to_string(), "TrueHD".to_string()],
+            media_info_quality: Some("probe".to_string()),
+        };
+        let json = serde_json::to_string(&v).expect("serialize");
+        let back: StreamVersion = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, v);
+    }
 }
