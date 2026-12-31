@@ -22,3 +22,4 @@ T19 | done | Correzioni dalle sue prove | - | tasks/T19.md | logs/T19.md | R2.5-
 T20 | done | Avvio del video: scoprire perché sull'istanza vera la preparazione dalla scheda non fa partire prima, e correggere | - | tasks/T20.md | logs/T20.md | -
 T22 | done | Ricerca istantanea su TMDB: trovare mentre scrive anche i titoli mai visti, con filtri propri | - | tasks/T22.md | logs/T22.md | R2.5-011,R2.5-012
 T21 | done | Exe di prova dopo le correzioni | - | tasks/T21.md | logs/T21.md | -
+T23 | done | Filtri della ricerca personalizzabili dalle Impostazioni | - | tasks/T23.md | logs/T23.md | -
