@@ -22,6 +22,7 @@ pub mod watch_positions;
 pub mod server_reports;
 pub mod resume_recovery;
 pub mod saved_home;
+pub mod saved_series;
 pub mod tmdb;
 pub mod tmdb_search;
 pub mod theme;

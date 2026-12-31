@@ -903,6 +903,10 @@ struct ServerState {
     catalog_reversed: AtomicBool,
     /// Resume list per user id (a key with an empty list answers nothing).
     profile_resume: Mutex<HashMap<String, Vec<String>>>,
+    /// Chosen `Shows/NextUp` episode per series id.
+    series_next_up: Mutex<HashMap<String, String>>,
+    next_up_delay_nanos: AtomicU64,
+    fail_next_up_requests: AtomicUsize,
 }
 
 impl ServerState {
@@ -926,6 +930,10 @@ impl ServerState {
 
     fn catalog_delay(&self) -> Duration {
         Duration::from_nanos(self.catalog_delay_nanos.load(Ordering::Acquire))
+    }
+
+    fn next_up_delay(&self) -> Duration {
+        Duration::from_nanos(self.next_up_delay_nanos.load(Ordering::Acquire))
     }
 
     fn catalog_size(&self) -> usize {
@@ -957,6 +965,23 @@ impl ServerState {
             }
             if self
                 .fail_catalog_requests
+                .compare_exchange(current, current - 1, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return true;
+            }
+        }
+    }
+
+    /// True when a `Shows/NextUp` request must answer 500; counts down the configured failures.
+    fn take_next_up_failure(&self) -> bool {
+        loop {
+            let current = self.fail_next_up_requests.load(Ordering::Acquire);
+            if current == 0 {
+                return false;
+            }
+            if self
+                .fail_next_up_requests
                 .compare_exchange(current, current - 1, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
             {
@@ -1025,6 +1050,9 @@ impl MockJellyfinServer {
             catalog_changed: AtomicBool::new(false),
             catalog_reversed: AtomicBool::new(false),
             profile_resume: Mutex::new(HashMap::new()),
+            series_next_up: Mutex::new(HashMap::new()),
+            next_up_delay_nanos: AtomicU64::new(0),
+            fail_next_up_requests: AtomicUsize::new(0),
         });
         let instance_stop = Arc::clone(&stop);
         let instance_state = Arc::clone(&state);
@@ -1203,6 +1231,30 @@ impl MockJellyfinServer {
             .lock()
             .unwrap()
             .insert(user_id.to_string(), ids.iter().map(|s| s.to_string()).collect());
+    }
+
+    /// Episode `GET /Shows/NextUp` answers for `series_id`; `None` removes the choice.
+    pub fn set_series_next_up(&self, series_id: &str, episode_id: Option<&str>) {
+        let mut map = self.state.series_next_up.lock().unwrap();
+        match episode_id {
+            Some(id) => {
+                map.insert(series_id.to_string(), id.to_string());
+            }
+            None => {
+                map.remove(series_id);
+            }
+        }
+    }
+
+    /// While on, `GET /Shows/NextUp` sleeps before answering.
+    pub fn set_next_up_delay(&self, delay: Duration) {
+        let nanos = delay.as_nanos().min(u64::MAX as u128) as u64;
+        self.state.next_up_delay_nanos.store(nanos, Ordering::Release);
+    }
+
+    /// The next `n` `GET /Shows/NextUp` queries answer 500.
+    pub fn fail_next_up_requests(&self, n: usize) {
+        self.state.fail_next_up_requests.store(n, Ordering::Release);
     }
 }
 
@@ -1640,6 +1692,16 @@ fn episode_json(dataset: &Dataset, ep: &EpisodeInfo) -> Value {
     obj
 }
 
+const RESUME_OVERRIDE_PCT: f32 = 50.0;
+const RESUME_OVERRIDE_TICKS: u64 = 20_000_000_000;
+const RESUME_DEFAULT: [(&str, f32, u64); 5] = [
+    (EPISODE_WITH_IMAGE, 42.0, 12_000_000_000),
+    (MOVIE_WITH_THUMB, 65.5, 30_000_000_000),
+    (EPISODE_WITHOUT_IMAGE, 18.0, 3_000_000_000),
+    (MOVIE_ONLY_BACKDROP, 55.0, 24_000_000_000),
+    (MOVIE_NO_IMAGES, 25.0, 9_000_000_000),
+];
+
 fn resume_json(dataset: &Dataset, override_ids: Option<&[String]>) -> Value {
     if let Some(ids) = override_ids {
         let items: Vec<Value> = ids
@@ -1654,22 +1716,15 @@ fn resume_json(dataset: &Dataset, override_ids: Option<&[String]>) -> Value {
                     movie_series_json_as(base, id, &made_item_name(base, copy?))
                 };
                 obj["UserData"] = json!({
-                    "PlayedPercentage": 50.0,
-                    "PlaybackPositionTicks": 20_000_000_000u64,
+                    "PlayedPercentage": RESUME_OVERRIDE_PCT,
+                    "PlaybackPositionTicks": RESUME_OVERRIDE_TICKS,
                 });
                 Some(obj)
             })
             .collect();
         return json!({"Items": items});
     }
-    let entries: [(&str, f32, u64); 5] = [
-        (EPISODE_WITH_IMAGE, 42.0, 12_000_000_000),
-        (MOVIE_WITH_THUMB, 65.5, 30_000_000_000),
-        (EPISODE_WITHOUT_IMAGE, 18.0, 3_000_000_000),
-        (MOVIE_ONLY_BACKDROP, 55.0, 24_000_000_000),
-        (MOVIE_NO_IMAGES, 25.0, 9_000_000_000),
-    ];
-    let items: Vec<Value> = entries
+    let items: Vec<Value> = RESUME_DEFAULT
         .iter()
         .filter_map(|&(id, pct, ticks)| {
             let mut obj = if let Some(item) = dataset.items.get(id) {
@@ -1683,6 +1738,54 @@ fn resume_json(dataset: &Dataset, override_ids: Option<&[String]>) -> Value {
             });
             Some(obj)
         })
+        .collect();
+    json!({"Items": items})
+}
+
+/// `Shows/NextUp` for one series: a chosen episode, or the episode among the resume entries.
+fn next_up_json(
+    dataset: &Dataset,
+    series_id: &str,
+    override_ids: Option<&[String]>,
+    chosen_id: Option<&str>,
+) -> Value {
+    let find_episode = |id: &str| {
+        dataset
+            .episodes
+            .get(id)
+            .filter(|ep| ep.series_id.eq_ignore_ascii_case(series_id))
+    };
+    let (episode, pct, ticks) = if let Some(id) = chosen_id {
+        (
+            find_episode(id),
+            RESUME_OVERRIDE_PCT,
+            RESUME_OVERRIDE_TICKS,
+        )
+    } else if let Some(ids) = override_ids {
+        (
+            ids.iter().find_map(|id| find_episode(id)),
+            RESUME_OVERRIDE_PCT,
+            RESUME_OVERRIDE_TICKS,
+        )
+    } else {
+        match RESUME_DEFAULT
+            .iter()
+            .find_map(|&(id, pct, ticks)| find_episode(id).map(|ep| (ep, pct, ticks)))
+        {
+            Some((ep, pct, ticks)) => (Some(ep), pct, ticks),
+            None => (None, RESUME_OVERRIDE_PCT, RESUME_OVERRIDE_TICKS),
+        }
+    };
+    let items: Vec<Value> = episode
+        .map(|ep| {
+            let mut obj = episode_json(dataset, ep);
+            obj["UserData"] = json!({
+                "PlayedPercentage": pct,
+                "PlaybackPositionTicks": ticks,
+            });
+            obj
+        })
+        .into_iter()
         .collect();
     json!({"Items": items})
 }
@@ -2257,6 +2360,39 @@ fn dispatch_instance(
                 }
             }
             return Action::Response(HttpResponse::json("200 OK", json!({"Items": items})));
+        }
+        if segs.len() == 2 && segs[0] == "Shows" && segs[1] == "NextUp" {
+            if !is_authorized(state, target, headers) {
+                return Action::Response(unauthorized());
+            }
+            let delay = state.next_up_delay();
+            if !delay.is_zero() {
+                thread::sleep(delay);
+            }
+            if state.take_next_up_failure() {
+                return Action::Response(HttpResponse::json(
+                    "500 Internal Server Error",
+                    json!({"error": "mock next up failure"}),
+                ));
+            }
+            let dataset = &state.assets.dataset;
+            let series_id = query_param(target, "SeriesId").unwrap_or_default();
+            let chosen = state.series_next_up.lock().unwrap().get(&series_id).cloned();
+            let override_ids = if chosen.is_some() {
+                None
+            } else {
+                let user_id = query_param(target, "UserId").unwrap_or_default();
+                state.profile_resume.lock().unwrap().get(&user_id).cloned()
+            };
+            return Action::Response(HttpResponse::json(
+                "200 OK",
+                next_up_json(
+                    dataset,
+                    &series_id,
+                    override_ids.as_deref(),
+                    chosen.as_deref(),
+                ),
+            ));
         }
     }
 
@@ -4193,5 +4329,81 @@ mod tests {
             ))
             .expect("base item image");
         assert_eq!(made_image.pixels, base_image.pixels);
+    }
+
+    #[test]
+    fn shows_next_up_answers_resume_episode_chosen_episode_and_failures() {
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        let client = AioStreamsClient::new(server.default_config());
+
+        let first = client
+            .fetch_next_up(SERIES_WITH_LOGO, None)
+            .expect("next up")
+            .expect("series with logo has a resume episode");
+        assert_eq!(first.episode_id, EPISODE_WITH_IMAGE);
+        assert_eq!((first.season, first.number), (1, 3));
+        assert!(first.started);
+        let target = server
+            .requests()
+            .into_iter()
+            .map(|r| r.target)
+            .find(|t| t.contains("/Shows/NextUp?"))
+            .expect("next up request");
+        assert!(target.contains(&format!("SeriesId={SERIES_WITH_LOGO}")), "{target}");
+        assert!(target.contains(&format!("UserId={}", USERS[0].id)), "{target}");
+        assert!(target.ends_with("&Limit=1"), "{target}");
+
+        let second = client
+            .fetch_next_up(SERIES_NO_LOGO, None)
+            .expect("next up 2")
+            .expect("series without logo has a resume episode");
+        assert_eq!(second.episode_id, EPISODE_WITHOUT_IMAGE);
+        assert_eq!((second.season, second.number), (1, 3));
+        assert!(second.started);
+
+        // Chosen episode overrides the resume default; removing it restores it.
+        let seasons = client.fetch_seasons(SERIES_NO_LOGO).expect("seasons");
+        let eps = client
+            .fetch_episodes(SERIES_NO_LOGO, &seasons[0])
+            .expect("episodes");
+        let chosen_id = eps[0].id.clone();
+        assert_ne!(chosen_id, EPISODE_WITHOUT_IMAGE);
+        server.set_series_next_up(SERIES_NO_LOGO, Some(&chosen_id));
+        let chosen = client
+            .fetch_next_up(SERIES_NO_LOGO, None)
+            .expect("chosen next up")
+            .expect("chosen episode");
+        assert_eq!(chosen.episode_id, chosen_id);
+        assert_eq!((chosen.season, chosen.number), (1, 1));
+        server.set_series_next_up(SERIES_NO_LOGO, None);
+        assert_eq!(
+            client
+                .fetch_next_up(SERIES_NO_LOGO, None)
+                .expect("restored next up")
+                .map(|n| n.episode_id),
+            Some(EPISODE_WITHOUT_IMAGE.to_string())
+        );
+
+        // No episode among the resume entries: empty Items.
+        server.set_profile_resume(USERS[0].id, &[MOVIE_WITH_THUMB]);
+        assert_eq!(
+            client.fetch_next_up(SERIES_WITH_LOGO, None).expect("empty next up"),
+            None
+        );
+        server.set_profile_resume(USERS[0].id, &[]);
+        assert_eq!(
+            client.fetch_next_up(SERIES_WITH_LOGO, None).expect("override empty"),
+            None
+        );
+
+        // Failures and delay only hit this route's configured count.
+        server.fail_next_up_requests(1);
+        assert!(client.fetch_next_up(SERIES_WITH_LOGO, None).is_err());
+        assert!(client.fetch_next_up(SERIES_WITH_LOGO, None).is_ok());
+        server.set_next_up_delay(std::time::Duration::from_millis(60));
+        let started = std::time::Instant::now();
+        assert!(client.fetch_next_up(SERIES_WITH_LOGO, None).is_ok());
+        assert!(started.elapsed() >= std::time::Duration::from_millis(50));
+        server.set_next_up_delay(std::time::Duration::from_millis(0));
     }
 }

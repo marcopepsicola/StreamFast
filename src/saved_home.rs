@@ -87,7 +87,7 @@ fn contains_secret(url: &str, secrets: &[String]) -> bool {
     })
 }
 
-fn safe_url(url: Option<String>, secrets: &[String]) -> Option<String> {
+pub(crate) fn safe_url(url: Option<String>, secrets: &[String]) -> Option<String> {
     let url = crate::title_index::scrub_url(url)?;
     if contains_secret(&url, secrets) {
         None

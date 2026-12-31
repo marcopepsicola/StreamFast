@@ -85,6 +85,15 @@ pub struct Episode {
     pub premiere_date: Option<String>,
 }
 
+/// First unwatched episode of a series, as Jellyfin's NextUp reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NextUp {
+    pub episode_id: String,
+    pub season: u32,
+    pub number: u32,
+    pub started: bool,
+}
+
 /// Series an episode card belongs to, with its season and episode numbers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EpisodeOf {

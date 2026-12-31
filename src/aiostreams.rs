@@ -11,7 +11,7 @@ use ureq::Agent;
 use crate::image_cache::ImageCache;
 use crate::types::{
     AioConfig, AudioCodec, CatalogItem, CatalogRef, DynamicRange, Episode, EpisodeOf, ImageRgba,
-    Manifest, Profile, Season, StreamVersion, VideoCodec, MIXED_MEDIA_TYPE,
+    Manifest, NextUp, Profile, Season, StreamVersion, VideoCodec, MIXED_MEDIA_TYPE,
 };
 use crate::tmdb::{from_user_answer, TmdbKeyState};
 use crate::web_address::{resolve_location, same_origin, without_api_key};
@@ -912,6 +912,57 @@ impl AioStreamsClient {
             items.push(item);
         }
         Ok(ResumeList { items, positions })
+    }
+
+    /// First episode up next for a series; `Ok(None)` when there is none or it does not belong to the series.
+    pub fn fetch_next_up(
+        &self,
+        series_id: &str,
+        profile_id: Option<&str>,
+    ) -> Result<Option<NextUp>, String> {
+        if !self.is_jellyfin {
+            return Ok(None);
+        }
+        let sess = self.jf_session_for_profile(profile_id)?;
+        let uid = profile_id
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&sess.user_id);
+        let url = format!(
+            "{}/Shows/NextUp?SeriesId={}&UserId={}&Limit=1",
+            self.config.base_url,
+            percent_encode(series_id),
+            percent_encode(uid),
+        );
+        let body = self
+            .jf_get_bytes(&url, Some(&sess.access_token))
+            .map_err(HttpError::into_string)?;
+        let env: JfItemsEnvelope = parse_json(&body)?;
+        let Some(it) = env.items.into_iter().next() else {
+            return Ok(None);
+        };
+        let Some(season) = it.parent_index_number else {
+            return Ok(None);
+        };
+        let Some(number) = it.index_number else {
+            return Ok(None);
+        };
+        let Some(item_series) = it.series_id.as_deref() else {
+            return Ok(None);
+        };
+        if !item_series.eq_ignore_ascii_case(series_id) {
+            return Ok(None);
+        }
+        let started = it
+            .user_data
+            .as_ref()
+            .and_then(|ud| ud.playback_position_ticks)
+            .is_some_and(|ticks| ticks > 0.0);
+        Ok(Some(NextUp {
+            episode_id: it.id,
+            season,
+            number,
+            started,
+        }))
     }
 
     pub fn fetch_continue_watching(&self, profile_id: Option<&str>) -> Result<Vec<CatalogItem>, String> {
@@ -3059,6 +3110,107 @@ mod catalog_page_client_tests {
             targets[1].ends_with("&Limit=60&StartIndex=60"),
             "later address: {}",
             targets[1]
+        );
+    }
+
+    fn jellyfin_client(base: &str) -> AioStreamsClient {
+        let mut config = AioConfig {
+            base_url: format!("{base}/jellyfin"),
+            uuid: "u1".to_string(),
+            password: "p1".to_string(),
+            active_profile_id: None,
+            default_audio_lang: None,
+            default_sub_lang: None,
+            auto_play_first_stream: false,
+            top10_mode: None,
+            top10_catalog_ids: Vec::new(),
+            default_volume: None,
+            poster_labels_enabled: None,
+        };
+        let (normalized, is_jellyfin) = normalize_config_url(&mut config);
+        config.base_url = normalized;
+        assert!(is_jellyfin);
+        let client = AioStreamsClient::new(config);
+        *client.jf_session.lock().unwrap() = Some(JellyfinSession {
+            access_token: "tok".to_string(),
+            user_id: "user-1".to_string(),
+            user_name: "User".to_string(),
+            avatar_tag: None,
+        });
+        client
+    }
+
+    #[test]
+    fn test_jellyfin_next_up_address_and_not_jellyfin_is_none_without_request() {
+        let (base, seen, handle) = serve(vec![]);
+        let stremio = stremio_client(&base);
+        assert_eq!(stremio.fetch_next_up("ser/1", None), Ok(None));
+        handle.join().expect("join server");
+        assert!(seen.lock().unwrap().is_empty(), "no request for Stremio");
+
+        let (base, seen, handle) = serve(vec![(
+            "200 OK",
+            r#"{"Items":[{"Id":"ep-3","ParentIndexNumber":1,"IndexNumber":3,"SeriesId":"SER/1","UserData":{"PlaybackPositionTicks":12000000000}}]}"#,
+        )]);
+        let client = jellyfin_client(&base);
+        let got = client.fetch_next_up("ser/1", None).expect("next up");
+        handle.join().expect("join server");
+        assert_eq!(
+            got,
+            Some(NextUp {
+                episode_id: "ep-3".into(),
+                season: 1,
+                number: 3,
+                started: true,
+            })
+        );
+        let targets = seen.lock().unwrap().clone();
+        assert_eq!(
+            targets,
+            vec!["/jellyfin/Shows/NextUp?SeriesId=ser%2F1&UserId=user-1&Limit=1".to_string()]
+        );
+    }
+
+    #[test]
+    fn test_jellyfin_next_up_none_cases() {
+        let cases: [(&'static str, &'static str); 4] = [
+            ("empty list", r#"{"Items":[]}"#),
+            (
+                "missing season",
+                r#"{"Items":[{"Id":"e1","IndexNumber":3,"SeriesId":"s1"}]}"#,
+            ),
+            (
+                "missing number",
+                r#"{"Items":[{"Id":"e1","ParentIndexNumber":1,"SeriesId":"s1"}]}"#,
+            ),
+            (
+                "other series",
+                r#"{"Items":[{"Id":"e1","ParentIndexNumber":1,"IndexNumber":3,"SeriesId":"s2"}]}"#,
+            ),
+        ];
+        for (label, body) in cases {
+            let (base, _seen, handle) = serve(vec![("200 OK", body)]);
+            let client = jellyfin_client(&base);
+            let got = client.fetch_next_up("s1", None);
+            handle.join().expect("join server");
+            assert_eq!(got, Ok(None), "{label}");
+        }
+        // The series id ignores ASCII case; no ticks means not started.
+        let (base, _seen, handle) = serve(vec![(
+            "200 OK",
+            r#"{"Items":[{"Id":"e1","ParentIndexNumber":2,"IndexNumber":4,"SeriesId":"S-1"}]}"#,
+        )]);
+        let client = jellyfin_client(&base);
+        let got = client.fetch_next_up("s-1", None);
+        handle.join().expect("join server");
+        assert_eq!(
+            got,
+            Ok(Some(NextUp {
+                episode_id: "e1".into(),
+                season: 2,
+                number: 4,
+                started: false,
+            }))
         );
     }
 
