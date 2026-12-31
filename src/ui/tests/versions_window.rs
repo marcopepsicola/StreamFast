@@ -1148,3 +1148,118 @@ fn versions_window_shows_no_count_while_searching() {
         );
     }
 }
+
+#[test]
+fn versions_window_rows_update_badges_and_filter() {
+    let size = SIZES[0];
+    let ctx = egui::Context::default();
+    let mut s0 = sample_stream("Jellyfin", "Versione 1");
+    s0.has_probed_media_streams = true;
+    s0.probed_audio_langs = vec!["FR".into()];
+    let mut s1 = sample_stream("Jellyfin", "Versione 2");
+    s1.has_probed_media_streams = true;
+    s1.probed_audio_langs = vec!["DE".into()];
+    let (mut app, _) = versions_app_with(vec![s0, s1]);
+
+    let out = versions_settled(&mut app, &ctx, size);
+    assert_eq!(count_text(&out, "FR"), 1, "first badge before edit");
+    assert_eq!(count_text(&out, "DE"), 1, "second badge before edit");
+
+    // Changing one language in place must refresh its badge.
+    app.streams[0].probed_audio_langs = vec!["ES".into()];
+    let out = versions_settled(&mut app, &ctx, size);
+    assert_eq!(count_text(&out, "ES"), 1, "edited language badge");
+    assert_eq!(count_text(&out, "FR"), 0, "old language badge gone");
+    assert_eq!(count_text(&out, "DE"), 1, "other row badge kept");
+
+    // Replacing the list with a same-length list shows the new badges.
+    let mut n0 = sample_stream("Jellyfin", "Versione 1");
+    n0.has_probed_media_streams = true;
+    n0.probed_audio_langs = vec!["PT".into()];
+    let mut n1 = sample_stream("Jellyfin", "Versione 2");
+    n1.has_probed_media_streams = true;
+    n1.probed_audio_langs = vec!["RU".into()];
+    n1.probed_sub_langs = vec![
+        "FR".into(),
+        "DE".into(),
+        "ES".into(),
+        "PL".into(),
+        "NL".into(),
+        "RU".into(),
+    ];
+    app.streams = vec![n0, n1];
+    let out = versions_settled(&mut app, &ctx, size);
+    assert_eq!(count_text(&out, "PT"), 1, "new first row badge");
+    assert_eq!(count_text(&out, "RU"), 1, "new second row badge");
+    assert_eq!(count_text(&out, "ES"), 0, "old in-place badge gone");
+    assert_eq!(count_text(&out, "FR"), 0, "old list badge gone");
+    assert_eq!(count_text(&out, "DE"), 0, "old list badge gone");
+
+    // Changing default_sub_lang changes which subtitle comes first.
+    let comes_before = |out: &egui::FullOutput, a: &str, b: &str| -> bool {
+        let ra = text_rect(out, a);
+        let rb = text_rect(out, b);
+        if (ra.top() - rb.top()).abs() > 0.5 {
+            ra.top() < rb.top()
+        } else {
+            ra.left() < rb.left()
+        }
+    };
+    for wanted in ["SUB FR", "SUB DE", "SUB ES", "SUB PL", "+2"] {
+        assert_eq!(count_text(&out, wanted), 1, "subtitle badge {wanted:?} with IT");
+    }
+    assert!(
+        comes_before(&out, "SUB FR", "SUB DE"),
+        "FR must come before DE with default_sub_lang IT"
+    );
+    app.default_sub_lang = "DE".into();
+    let out = versions_settled(&mut app, &ctx, size);
+    assert!(
+        comes_before(&out, "SUB DE", "SUB FR"),
+        "DE must come before FR with default_sub_lang DE"
+    );
+    for wanted in ["SUB ES", "SUB PL", "+2"] {
+        assert_eq!(count_text(&out, wanted), 1, "subtitle badge {wanted:?} with DE");
+    }
+
+    // Typing, changing and clearing a filter shows the right rows.
+    app.versions_filter = "Versione 2".into();
+    let out = versions_settled(&mut app, &ctx, size);
+    assert_eq!(count_text(&out, "Copia"), 1, "filter keeps one row");
+    assert_eq!(count_text(&out, "Versione 1"), 0, "non-matching row hidden");
+
+    app.versions_filter = "Versione 1".into();
+    let out = versions_settled(&mut app, &ctx, size);
+    assert_eq!(count_text(&out, "Copia"), 1, "changed filter keeps one row");
+    assert_eq!(count_text(&out, "Versione 2"), 0, "other non-matching row hidden");
+
+    app.versions_filter.clear();
+    let out = versions_settled(&mut app, &ctx, size);
+    assert_eq!(count_text(&out, "Copia"), 2, "cleared filter shows both rows");
+    assert_eq!(count_text(&out, "Versione 1"), 1, "first row back");
+    assert_eq!(count_text(&out, "Versione 2"), 1, "second row back");
+
+    // A filter kept while the list changes applies to the new list.
+    app.versions_filter = "Versione 2".into();
+    let out = versions_settled(&mut app, &ctx, size);
+    assert_eq!(count_text(&out, "Copia"), 1, "filter matches old second row");
+    let mut m0 = sample_stream("Jellyfin", "Versione 2 Nuova");
+    m0.has_probed_media_streams = true;
+    m0.probed_audio_langs = vec!["PT".into()];
+    let mut m1 = sample_stream("Jellyfin", "Versione 3");
+    m1.has_probed_media_streams = true;
+    m1.probed_audio_langs = vec!["RU".into()];
+    app.streams = vec![m0, m1];
+    let out = versions_settled(&mut app, &ctx, size);
+    assert_eq!(count_text(&out, "Copia"), 1, "kept filter keeps one new row");
+    assert_eq!(
+        count_text(&out, "Versione 2 Nuova"),
+        1,
+        "kept filter shows matching new row"
+    );
+    assert_eq!(
+        count_text(&out, "Versione 3"),
+        0,
+        "kept filter hides non-matching new row"
+    );
+}

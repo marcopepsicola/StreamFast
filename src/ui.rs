@@ -59,7 +59,7 @@ use crate::updater::{self, UpdateInfo};
 use crate::resume_recovery::load_resume;
 #[cfg(test)]
 use crate::version_badges::{
-    detect_title_languages, prioritize_sub_langs, stream_matches_filter,
+    detect_title_languages, prioritize_sub_langs, stream_matches_filter, version_badges,
 };
 use crate::watch_positions::{
     is_finished, UseGuard, WatchStep, WatchStore, WatchTracker, SAVE_INTERVAL,
@@ -79,6 +79,7 @@ mod versions_view;
 mod catalog_view;
 mod login_view;
 mod profiles_view;
+use versions_view::VersionRows;
 #[cfg(test)]
 use versions_view::draw_version_badges;
 
@@ -584,6 +585,8 @@ pub struct StreamFastApp {
     versions_item_id: Option<String>,
     // Media type of versions_item_id, needed to load its list again.
     versions_media_type: String,
+    // Badges and filter matches of `streams`, computed once when they change.
+    versions_rows: VersionRows,
     // The versions list was just opened and has not been positioned on the remembered row yet.
     versions_scroll_pending: bool,
     streams_loading: bool,
@@ -954,6 +957,7 @@ impl StreamFastApp {
             streams: Vec::new(),
             versions_item_id: None,
             versions_media_type: String::new(),
+            versions_rows: VersionRows::default(),
             versions_scroll_pending: true,
             streams_loading: false,
             streams_error: None,
@@ -6953,6 +6957,7 @@ mod tests {
             streams: Vec::new(),
             versions_item_id: None,
             versions_media_type: String::new(),
+            versions_rows: VersionRows::default(),
             versions_scroll_pending: true,
             streams_loading: false,
             streams_error: None,
@@ -7803,7 +7808,7 @@ mod tests {
                     ui.set_max_width(width);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-                        draw_version_badges(ui, &probed, "IT");
+                        draw_version_badges(ui, &version_badges(&probed, "IT"));
                     });
                 });
             });
@@ -7828,7 +7833,7 @@ mod tests {
                 egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
                     ui.set_max_width(width);
                     ui.horizontal_wrapped(|ui| {
-                        draw_version_badges(ui, &inferred, "IT");
+                        draw_version_badges(ui, &version_badges(&inferred, "IT"));
                     });
                 });
             });

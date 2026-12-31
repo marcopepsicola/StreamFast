@@ -7,13 +7,50 @@ use eframe::egui::{
 
 use crate::theme;
 use crate::types::StreamVersion;
-use crate::version_badges::{stream_matches_filter, version_badges};
+use crate::version_badges::{stream_matches_filter, version_badges, VersionBadge};
 use crate::widgets::{
     compact_button, draw_icon, list_row, loading_line, search_field_on_window, tag_strong,
     version_badge, window_frame, Icon,
 };
 
 use super::{clean_display_text, find_last_version, truncate_text, StreamFastApp, View};
+
+/// Precomputed badges and filter matches of the versions window rows.
+#[derive(Default)]
+pub(super) struct VersionRows {
+    streams: Vec<StreamVersion>,
+    preferred_sub: String,
+    filter: String,
+    badges: Vec<Vec<VersionBadge>>,
+    shown: Vec<bool>,
+}
+
+impl VersionRows {
+    pub(super) fn update(&mut self, streams: &[StreamVersion], preferred_sub: &str, filter_q: &str) {
+        // Comparing the whole list is on purpose: `streams` is replaced in many
+        // places, so none of them has to remember to clear this cache.
+        if self.streams.as_slice() != streams || self.preferred_sub != preferred_sub {
+            self.streams = streams.to_vec();
+            self.preferred_sub = preferred_sub.to_string();
+            self.badges = streams
+                .iter()
+                .map(|s| version_badges(s, preferred_sub))
+                .collect();
+            self.filter = filter_q.to_string();
+            self.shown = shown_rows(streams, filter_q);
+        } else if self.filter != filter_q {
+            self.filter = filter_q.to_string();
+            self.shown = shown_rows(streams, filter_q);
+        }
+    }
+}
+
+fn shown_rows(streams: &[StreamVersion], filter_q: &str) -> Vec<bool> {
+    streams
+        .iter()
+        .map(|s| filter_q.is_empty() || stream_matches_filter(s, filter_q))
+        .collect()
+}
 
 impl StreamFastApp {
     pub(super) fn render_versions_modal(&mut self, ctx: &egui::Context) {
@@ -70,7 +107,12 @@ impl StreamFastApp {
         let active_stream_idx = self.active_stream_idx;
         let in_player = self.view == View::Player;
         let scroll_pending = self.versions_scroll_pending;
+        if !streams_loading {
+            self.versions_rows
+                .update(&self.streams, &default_sub_lang, &filter_q);
+        }
         let streams = &self.streams;
+        let rows = &self.versions_rows;
 
         egui::Area::new(egui::Id::new("versions_modal_box"))
             .order(egui::Order::Debug)
@@ -166,9 +208,7 @@ impl StreamFastApp {
                                 ui.set_min_height(list_area.height());
                                 ui.spacing_mut().item_spacing.y = theme::VERSION_ROW_GAP;
                                 for (idx, stream) in streams.iter().enumerate() {
-                                    if !filter_q.is_empty()
-                                        && !stream_matches_filter(stream, &filter_q)
-                                    {
+                                    if !rows.shown[idx] {
                                         continue;
                                     }
                                     let active =
@@ -256,8 +296,7 @@ impl StreamFastApp {
                                                     }
                                                     draw_version_badges(
                                                         ui,
-                                                        stream,
-                                                        &default_sub_lang,
+                                                        &rows.badges[idx],
                                                     );
                                                 });
                                                 let text_h = (text_ui.min_rect().max.y - text_top)
@@ -434,12 +473,8 @@ fn centered_loading(ui: &mut egui::Ui, area: Rect, text: &str) {
     loading_line(&mut line_ui, text);
 }
 
-pub(super) fn draw_version_badges(
-    ui: &mut egui::Ui,
-    stream: &StreamVersion,
-    preferred_sub: &str,
-) {
-    for b in version_badges(stream, preferred_sub) {
-        version_badge(ui, &b);
+pub(super) fn draw_version_badges(ui: &mut egui::Ui, badges: &[VersionBadge]) {
+    for b in badges {
+        version_badge(ui, b);
     }
 }
