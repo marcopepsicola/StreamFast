@@ -6,3 +6,4 @@ T2 | done | Controlli comuni: creare caselle, tendine, campi, righe, voci di men
 T3 | done | Impostazioni a tutta finestra: stessa barra laterale di oggi, elenchi interi che scorrono, controlli nuovi | - | tasks/T3.md | logs/T3.md | R2.5-004,R2.5-002
 T4 | done | Scheda del titolo: rifare testata, trama, stagioni, episodi e titoli simili nello stile della Home | - | tasks/T4.md | logs/T4.md | R2.5-001
 T5 | done | Finestra delle versioni: elenco pulito senza riquadri, filtro e pulsanti nuovi, badge con angoli smussati | - | tasks/T5.md | logs/T5.md | R2.5-001
+T6 | done | Film, Serie, ricerca e catalogo aperto: titoli, messaggi, menu col tasto destro e barra di scorrimento | - | tasks/T6.md | logs/T6.md | R2.5-001,R2.5-004
