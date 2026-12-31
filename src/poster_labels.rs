@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::label_facts::{LabelFacts, Step, TitleRef, MAX_OPEN_FACTS};
+use crate::label_facts::{FactsFile, LabelFacts, Step, Ticket, TitleRef, MAX_OPEN_FACTS};
 use crate::tmdb_search::{valid_imdb_id, valid_tmdb_id, FactsOutcome, FactsQuery, TitleDates};
 use crate::tmdb_titles::days_between;
 use crate::types::CatalogItem;
@@ -398,6 +398,8 @@ struct InView {
 pub struct Due {
     pub ask: Vec<FactsQuery>,
     pub next_in: Option<Duration>,
+    /// Some poster old enough has a question that was not started now.
+    pub waiting: bool,
 }
 
 /// The label text of each title, worked out once and redone when its facts, the day or the profile change.
@@ -468,7 +470,8 @@ impl PosterLabels {
         &self.facts
     }
 
-    pub fn set_facts(&mut self, facts: LabelFacts) {
+    pub fn set_facts(&mut self, mut facts: LabelFacts) {
+        facts.adopt_open(&self.facts);
         self.facts = facts;
         self.known.clear();
         for entry in &mut self.view {
@@ -476,8 +479,18 @@ impl PosterLabels {
         }
     }
 
-    pub fn start(&mut self, query: &FactsQuery) -> bool {
-        self.facts.start(query)
+    /// Says the facts in memory need no save without dropping them.
+    pub fn mark_facts_saved(&mut self) {
+        self.facts.mark_saved();
+    }
+
+    pub fn clear_failed_facts(&mut self) {
+        self.facts.clear_failed();
+    }
+
+    /// Makes the snapshot ticket for the facts file; clears the dirty flag.
+    pub fn ticket_facts(&mut self, file: &FactsFile, now_secs: u64, secrets: &[String]) -> Ticket {
+        file.ticket(&mut self.facts, now_secs, secrets)
     }
 
     pub fn finish(
@@ -599,8 +612,12 @@ impl PosterLabels {
         };
         let series = is_series(&item.media_type);
         if let Some(entry) = self.view.iter_mut().find(|entry| entry.id == item.id) {
+            let last = entry.frame;
             entry.frame = self.frame_no;
-            if entry.title.series != series
+            let away = last != self.frame_no
+                && last != self.frame_no.wrapping_sub(1);
+            if away
+                || entry.title.series != series
                 || entry.title.tmdb_id.as_deref() != item.tmdb_id.as_deref()
                 || entry.title.imdb_id.as_deref() != item.imdb_id.as_deref()
             {
@@ -629,7 +646,9 @@ impl PosterLabels {
 
     /// Called after drawing: drops posters not seen this frame and picks the
     /// queries of the posters in view long enough, within the free places.
-    pub fn due(&mut self, now_secs: u64) -> Due {
+    /// With `can_ask` false it still drops the posters left and gives `next_in`,
+    /// but starts nothing and leaves `ask` empty.
+    pub fn due(&mut self, now_secs: u64, can_ask: bool) -> Due {
         if !self.enabled || self.view.is_empty() {
             return Due::default();
         }
@@ -642,8 +661,13 @@ impl PosterLabels {
             return Due::default();
         }
         let mut ask = Vec::new();
-        let mut budget = MAX_OPEN_FACTS.saturating_sub(self.facts.open_count());
+        let mut budget = if can_ask {
+            MAX_OPEN_FACTS.saturating_sub(self.facts.open_count())
+        } else {
+            0
+        };
         let mut next_in: Option<Duration> = None;
+        let mut waiting = false;
         for index in 0..self.view.len() {
             let age = frame_at.saturating_duration_since(self.view[index].since);
             if age < IN_VIEW_FOR {
@@ -665,15 +689,21 @@ impl PosterLabels {
                     self.view[index].known_until = until;
                 }
                 Step::Ask(query) => {
-                    if budget > 0 && self.facts.start(&query) {
+                    if can_ask && budget > 0 && self.facts.start(&query) {
                         budget -= 1;
                         ask.push(query);
+                    } else {
+                        waiting = true;
                     }
                 }
                 Step::Wait | Step::Nothing => {}
             }
         }
-        Due { ask, next_in }
+        Due {
+            ask,
+            next_in,
+            waiting,
+        }
     }
 
     /// Clears the profile's watched titles and remembered labels; the TMDB
@@ -1742,7 +1772,7 @@ mod tests {
             series: true,
             tmdb_id: "105".to_string(),
         };
-        assert!(labels.start(&query));
+        assert!(labels.facts.start(&query));
         assert!(labels.finish(
             &query,
             &FactsOutcome::Answer(crate::tmdb_search::FactsAnswer::Dates(TitleDates {
@@ -1816,17 +1846,17 @@ mod tests {
         let item = item_with_tmdb("s", true, "200");
         labels.begin_frame(base);
         assert_eq!(labels.text_for(&item), None);
-        let first = labels.due(FACT_NOW);
+        let first = labels.due(FACT_NOW, true);
         assert!(first.ask.is_empty());
         assert_eq!(first.next_in, Some(Duration::from_millis(500)));
         labels.begin_frame(base + Duration::from_millis(499));
         labels.text_for(&item);
-        let second = labels.due(FACT_NOW);
+        let second = labels.due(FACT_NOW, true);
         assert!(second.ask.is_empty());
         assert_eq!(second.next_in, Some(Duration::from_millis(1)));
         labels.begin_frame(base + Duration::from_millis(500));
         labels.text_for(&item);
-        let third = labels.due(FACT_NOW);
+        let third = labels.due(FACT_NOW, true);
         assert_eq!(
             third.ask,
             vec![FactsQuery::Title {
@@ -1844,17 +1874,17 @@ mod tests {
         let item = item_with_tmdb("s", true, "201");
         labels.begin_frame(base);
         labels.text_for(&item);
-        assert!(labels.due(FACT_NOW).ask.is_empty());
+        assert!(labels.due(FACT_NOW, true).ask.is_empty());
         labels.begin_frame(base + Duration::from_millis(400));
-        assert!(labels.due(FACT_NOW).ask.is_empty());
+        assert!(labels.due(FACT_NOW, true).ask.is_empty());
         labels.begin_frame(base + Duration::from_millis(500));
         labels.text_for(&item);
-        let restarted = labels.due(FACT_NOW);
+        let restarted = labels.due(FACT_NOW, true);
         assert!(restarted.ask.is_empty());
         assert_eq!(restarted.next_in, Some(Duration::from_millis(500)));
         labels.begin_frame(base + Duration::from_millis(1000));
         labels.text_for(&item);
-        assert_eq!(labels.due(FACT_NOW).ask.len(), 1);
+        assert_eq!(labels.due(FACT_NOW, true).ask.len(), 1);
     }
 
     #[test]
@@ -1869,7 +1899,7 @@ mod tests {
         labels.begin_frame(base + Duration::from_millis(500));
         labels.text_for(&first);
         labels.text_for(&second);
-        let due = labels.due(FACT_NOW);
+        let due = labels.due(FACT_NOW, true);
         assert_eq!(due.ask.len(), 1);
         assert_eq!(labels.facts().open_count(), 1);
     }
@@ -1889,7 +1919,7 @@ mod tests {
         for item in &items {
             labels.text_for(item);
         }
-        let first = labels.due(FACT_NOW);
+        let first = labels.due(FACT_NOW, true);
         assert_eq!(first.ask.len(), MAX_OPEN_FACTS);
         assert_eq!(labels.facts().open_count(), MAX_OPEN_FACTS);
         let opened = first.ask[0].clone();
@@ -1903,7 +1933,7 @@ mod tests {
         for item in &items {
             labels.text_for(item);
         }
-        let second = labels.due(FACT_NOW);
+        let second = labels.due(FACT_NOW, true);
         assert_eq!(second.ask.len(), 1);
         assert_eq!(labels.facts().open_count(), MAX_OPEN_FACTS);
     }
@@ -1925,7 +1955,7 @@ mod tests {
         for item in &items {
             labels.text_for(item);
         }
-        let due = labels.due(FACT_NOW);
+        let due = labels.due(FACT_NOW, true);
         assert_eq!(
             due.ask,
             vec![
@@ -1952,7 +1982,7 @@ mod tests {
         labels.begin_frame(base + Duration::from_millis(100));
         labels.text_for(&first);
         labels.text_for(&second);
-        let due = labels.due(FACT_NOW);
+        let due = labels.due(FACT_NOW, true);
         assert!(due.ask.is_empty());
         assert_eq!(due.next_in, Some(Duration::from_millis(400)));
     }
@@ -1965,11 +1995,152 @@ mod tests {
         labels.set_day(false, TODAY);
         labels.begin_frame(base);
         assert_eq!(labels.text_for(&item), None);
-        let due = labels.due(FACT_NOW);
+        let due = labels.due(FACT_NOW, true);
         assert!(due.ask.is_empty());
         assert_eq!(due.next_in, None);
         labels.begin_frame(base + Duration::from_millis(600));
-        assert!(labels.due(FACT_NOW).ask.is_empty());
+        assert!(labels.due(FACT_NOW, true).ask.is_empty());
+    }
+
+    #[test]
+    fn due_without_permission_drops_left_posters_waits_and_starts_nothing() {
+        let base = Instant::now();
+        let mut labels = labels_on(TODAY);
+        let old = item_with_tmdb("a", true, "801");
+        let left = item_with_tmdb("b", true, "802");
+        let young = item_with_tmdb("c", true, "803");
+        labels.begin_frame(base);
+        labels.text_for(&old);
+        labels.text_for(&left);
+        labels.begin_frame(base + Duration::from_millis(500));
+        labels.text_for(&old);
+        labels.text_for(&young);
+        let blocked = labels.due(FACT_NOW, false);
+        assert!(blocked.ask.is_empty());
+        assert!(blocked.waiting);
+        assert_eq!(blocked.next_in, Some(Duration::from_millis(500)));
+        assert_eq!(labels.facts().open_count(), 0);
+        assert_eq!(labels.view.len(), 2, "the poster left in view was dropped");
+        assert!(labels.view.iter().all(|entry| entry.id != left.id));
+        let allowed = labels.due(FACT_NOW, true);
+        assert_eq!(allowed.ask.len(), 1);
+        assert!(!allowed.waiting);
+        assert_eq!(allowed.ask[0], FactsQuery::Title {
+            series: true,
+            tmdb_id: "801".to_string(),
+        });
+
+        // A young poster alone gives the wait, with no question waiting yet.
+        let mut labels = labels_on(TODAY);
+        labels.begin_frame(base);
+        labels.text_for(&young);
+        labels.begin_frame(base + Duration::from_millis(100));
+        labels.text_for(&young);
+        let blocked = labels.due(FACT_NOW, false);
+        assert!(blocked.ask.is_empty());
+        assert!(!blocked.waiting);
+        assert_eq!(blocked.next_in, Some(Duration::from_millis(400)));
+        assert_eq!(labels.facts().open_count(), 0);
+    }
+
+    #[test]
+    fn note_in_view_restarts_after_a_gap_or_switched_off_labels() {
+        let base = Instant::now();
+        let mut labels = labels_on(TODAY);
+        let item = item_with_tmdb("s", true, "811");
+        labels.begin_frame(base);
+        labels.text_for(&item);
+        // Two consecutive frames keep counting from the first.
+        labels.begin_frame(base + Duration::from_millis(600));
+        labels.text_for(&item);
+        assert_eq!(labels.due(FACT_NOW, true).ask.len(), 1);
+
+        // A frame the poster was not seen in restarts its stay, even with no due in between.
+        let mut labels = labels_on(TODAY);
+        labels.begin_frame(base);
+        labels.text_for(&item);
+        labels.begin_frame(base + Duration::from_millis(300));
+        labels.begin_frame(base + Duration::from_millis(600));
+        labels.text_for(&item);
+        let due = labels.due(FACT_NOW, true);
+        assert!(due.ask.is_empty());
+        assert_eq!(due.next_in, Some(Duration::from_millis(500)));
+        labels.begin_frame(base + Duration::from_millis(1100));
+        labels.text_for(&item);
+        assert_eq!(labels.due(FACT_NOW, true).ask.len(), 1);
+
+        // Labels off and on again do not ask at once.
+        let mut labels = labels_on(TODAY);
+        labels.begin_frame(base);
+        labels.text_for(&item);
+        labels.set_day(false, TODAY);
+        labels.begin_frame(base + Duration::from_millis(300));
+        assert_eq!(labels.text_for(&item), None);
+        labels.begin_frame(base + Duration::from_millis(600));
+        labels.set_day(true, TODAY);
+        labels.text_for(&item);
+        let due = labels.due(FACT_NOW, true);
+        assert!(due.ask.is_empty());
+        assert_eq!(due.next_in, Some(Duration::from_millis(500)));
+        labels.begin_frame(base + Duration::from_millis(1100));
+        labels.text_for(&item);
+        assert_eq!(labels.due(FACT_NOW, true).ask.len(), 1);
+    }
+
+    #[test]
+    fn set_facts_keeps_the_open_questions_of_the_replaced_facts() {
+        let base = Instant::now();
+        let mut labels = labels_on(TODAY);
+        let first = item_with_tmdb("a", true, "821");
+        let second = item_with_tmdb("b", true, "822");
+        let third = item_with_tmdb("c", true, "823");
+        labels.begin_frame(base);
+        labels.text_for(&first);
+        labels.text_for(&second);
+        labels.text_for(&third);
+        labels.begin_frame(base + Duration::from_millis(500));
+        labels.text_for(&first);
+        labels.text_for(&second);
+        labels.text_for(&third);
+        let opened = labels.due(FACT_NOW, true);
+        assert_eq!(opened.ask.len(), 2);
+        let q1 = opened.ask[0].clone();
+
+        // Replacing the facts keeps the two open questions, also across a logout and login.
+        labels.forget_facts();
+        let mut replacement = LabelFacts::default();
+        store_fact_dates(
+            &mut replacement,
+            true,
+            "824",
+            TitleDates {
+                last_episode_date: Some("2026-12-30".to_string()),
+                ..TitleDates::default()
+            },
+        );
+        labels.set_facts(replacement);
+        assert_eq!(labels.facts().open_count(), 2);
+        labels.begin_frame(base + Duration::from_millis(600));
+        for item in [&first, &second, &third] {
+            labels.text_for(item);
+        }
+        let blocked = labels.due(FACT_NOW, true);
+        assert!(blocked.ask.is_empty(), "a third question started over the cap");
+        assert!(blocked.waiting);
+        labels.drop_open(&q1);
+        assert_eq!(labels.facts().open_count(), 1);
+        labels.begin_frame(base + Duration::from_millis(700));
+        for item in [&first, &second, &third] {
+            labels.text_for(item);
+        }
+        let next = labels.due(FACT_NOW, true);
+        assert_eq!(next.ask.len(), 1);
+        assert_eq!(labels.facts().open_count(), 2);
+        assert!(labels.facts().dates_for(&TitleRef {
+            series: true,
+            tmdb_id: Some("824".to_string()),
+            imdb_id: None,
+        }).is_some(), "the new facts must stay in memory");
     }
 
     #[test]
@@ -1983,7 +2154,7 @@ mod tests {
         for step in 1..=3 {
             labels.begin_frame(base + Duration::from_millis(100 * step));
             assert_eq!(labels.text_for(&item), None);
-            assert!(labels.due(FACT_NOW).ask.is_empty());
+            assert!(labels.due(FACT_NOW, true).ask.is_empty());
         }
         assert_eq!(labels.worked_out, 1);
     }

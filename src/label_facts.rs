@@ -350,6 +350,17 @@ impl LabelFacts {
     pub fn clear_failed(&mut self) {
         self.failed.clear();
     }
+
+    /// Says there is nothing to save without emptying the memory.
+    pub fn mark_saved(&mut self) {
+        self.dirty = false;
+    }
+
+    /// Keeps the queries still open in `self`: their threads still run and the
+    /// cap of two is for the whole app.
+    pub fn adopt_open(&mut self, other: &LabelFacts) {
+        self.open.extend(other.open.iter().cloned());
+    }
 }
 
 #[derive(Debug, Default)]
@@ -972,6 +983,45 @@ mod tests {
         assert!(loaded.titles.is_empty());
         assert!(!file.path.exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mark_saved_says_nothing_to_save_and_keeps_the_facts() {
+        let mut facts = LabelFacts::default();
+        store_title(&mut facts, true, "12", NOW, dates("2026-01-02"));
+        assert!(facts.is_dirty());
+        facts.mark_saved();
+        assert!(!facts.is_dirty());
+        assert_eq!(
+            facts
+                .dates_for(&title_ref(true, Some("12"), None))
+                .and_then(|d| d.release_date.as_deref()),
+            Some("2026-01-02")
+        );
+        let dir = temp_dir("mark_saved");
+        let file = FactsFile::new(&dir);
+        let ticket = file.ticket(&mut facts, NOW, &[]);
+        assert!(file.write(ticket));
+        let loaded = file.load(NOW);
+        assert!(loaded.titles.contains_key("series:12"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adopt_open_keeps_the_open_queries_of_the_replaced_facts() {
+        let mut old = LabelFacts::default();
+        let q1 = title_query(true, "1");
+        let q2 = title_query(true, "2");
+        let q3 = title_query(true, "3");
+        assert!(old.start(&q1));
+        assert!(old.start(&q2));
+        let mut fresh = LabelFacts::default();
+        fresh.adopt_open(&old);
+        assert_eq!(fresh.open_count(), 2);
+        assert!(!fresh.start(&q3));
+        fresh.drop_open(&q1);
+        assert_eq!(fresh.open_count(), 1);
+        assert!(fresh.start(&q3));
     }
 
     #[test]

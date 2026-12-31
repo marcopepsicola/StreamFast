@@ -19,6 +19,7 @@ use crate::cache;
 use crate::catalog_pages::CatalogPages;
 use crate::config;
 use crate::image_cache::ImageCache;
+use crate::label_facts::FactsFile;
 use crate::load_queue::LoadQueue;
 use crate::mock_jellyfin::{MockJellyfinServer, DEMO_IMAGE_DELAY};
 use crate::mock_server::MockAioStreamsServer;
@@ -52,8 +53,8 @@ use crate::types::{
 };
 use crate::tmdb::{TmdbKeyState, MISSING_NOTICE};
 use crate::tmdb_search::{
-    valid_imdb_id, valid_tmdb_id, Answer, Outcome, Query, Resolved, Subject, TmdbClient, TmdbHosts,
-    TmdbSearches, Want,
+    valid_imdb_id, valid_tmdb_id, Answer, FactsOutcome, FactsQuery, Outcome, Query, Resolved,
+    Subject, TmdbClient, TmdbHosts, TmdbSearches, Want,
 };
 use crate::tmdb_titles::{same_title, today, SearchEnd, TitleSearch};
 use crate::updater::{self, UpdateInfo};
@@ -73,6 +74,7 @@ mod screens;
 pub use screens::run as run_screens;
 
 mod detail_view;
+mod label_facts_ask;
 mod prepare_ahead;
 mod series_open;
 mod settings_view;
@@ -361,6 +363,12 @@ enum WorkerMsg {
         query: Query,
         outcome: Outcome,
     },
+    LabelFacts {
+        read: u64,
+        gen: u64,
+        query: FactsQuery,
+        outcome: FactsOutcome,
+    },
     TmdbTitle {
         conn: u64,
         gen: u64,
@@ -555,6 +563,11 @@ pub struct StreamFastApp {
     seen_changes: Vec<(String, CatalogItem, bool)>,
     seen_asking: Vec<String>,
     people_dirty: bool,
+    // The TMDB facts file for poster labels, whether it was loaded since the last logout
+    // and when it was last saved.
+    label_file: Option<FactsFile>,
+    label_file_open: bool,
+    label_saved_at: Option<Instant>,
 
     // Series seasons & episodes state (cached in memory for instant reopening)
     seasons: Vec<Season>,
@@ -946,6 +959,9 @@ impl StreamFastApp {
             seen_changes: Vec::new(),
             seen_asking: Vec::new(),
             people_dirty: false,
+            label_file: None,
+            label_file_open: false,
+            label_saved_at: None,
             seasons: Vec::new(),
             seasons_cache: HashMap::new(),
             episodes_cache: HashMap::new(),
@@ -1197,6 +1213,7 @@ impl StreamFastApp {
         self.page_titles.clear();
         self.items_by_id.clear();
         self.poster_labels.forget();
+        self.poster_labels.clear_failed_facts();
         self.people_dirty = true;
         self.item_marks.clear();
         self.item_action_seq.clear();
@@ -1566,6 +1583,8 @@ impl StreamFastApp {
         self.page_titles.clear();
         self.items_by_id.clear();
         self.poster_labels.forget();
+        self.poster_labels.forget_facts();
+        self.label_file_open = false;
         self.seen = WatchedTitles::default();
         self.seen_owner = None;
         self.seen_changes.clear();
@@ -1631,11 +1650,18 @@ impl StreamFastApp {
         self.catalogs_dirty = false;
         self.resume_dirty = false;
         self.seen_epoch += 1;
-        if let Some(dir) = self.catalogs_dir.as_deref() {
-            saved_home::clear_in(dir);
-            title_index::clear_in(dir);
-            crate::saved_series::clear_in(dir);
+        if let Some(dir) = self.catalogs_dir.clone() {
+            saved_home::clear_in(&dir);
+            title_index::clear_in(&dir);
+            crate::saved_series::clear_in(&dir);
+            if self.label_file.is_none() {
+                self.label_file = Some(FactsFile::new(&dir));
+            }
+            if let Some(file) = self.label_file.as_ref() {
+                file.clear();
+            }
         }
+        self.poster_labels.mark_facts_saved();
         self.forget_series_disk_state();
         if self.catalogs_saver.is_some() {
             // The save still in progress would bring back the file once it ends.
@@ -3328,6 +3354,14 @@ impl StreamFastApp {
                         self.tmdb_searches
                             .finish(&query, outcome, Instant::now());
                     }
+                }
+                WorkerMsg::LabelFacts {
+                    read,
+                    gen,
+                    query,
+                    outcome,
+                } => {
+                    self.on_label_facts(read, gen, query, outcome);
                 }
                 WorkerMsg::TmdbTitle {
                     conn,
@@ -6019,9 +6053,11 @@ impl StreamFastApp {
     fn draw_frame(&mut self, ctx: &egui::Context) {
         self.poster_labels
             .set_day(self.poster_labels_enabled, &today());
+        self.poster_labels.begin_frame(Instant::now());
         self.process_messages(ctx);
         self.apply_held(ctx);
         self.open_seen();
+        self.open_label_facts();
         self.ask_watched_if_due(ctx);
         self.refresh_label_people();
         if let Some(at) = self.server_retry_at {
@@ -6034,6 +6070,7 @@ impl StreamFastApp {
             }
         }
         self.save_title_index_if_idle(ctx);
+        self.save_label_facts_if_idle(ctx);
         let status = self.poll_player(ctx);
         if self.mode == AppMode::SmokeTest {
             self.step_smoke(&status, ctx);
@@ -6168,6 +6205,7 @@ impl StreamFastApp {
         self.sync_item_menu_marks(ctx);
         self.search_missing_pictures(ctx);
         self.load_wanted_images(ctx);
+        self.ask_label_facts(ctx);
         if self.images.had_gap()
             && self.tmdb_key == TmdbKeyState::Missing
             && !self.tmdb_notice_shown
@@ -6271,6 +6309,7 @@ impl eframe::App for StreamFastApp {
                 snapshot.save_in(&dir, &owner);
             }
         }
+        self.write_label_facts_on_exit();
         if self.active_playback_item_id.is_some() {
             let status = self.player.status();
             self.close_playback_and_report(&status, false, None);
@@ -7005,6 +7044,9 @@ mod tests {
             seen_changes: Vec::new(),
             seen_asking: Vec::new(),
             people_dirty: false,
+            label_file: None,
+            label_file_open: false,
+            label_saved_at: None,
             seasons: Vec::new(),
             seasons_cache: HashMap::new(),
             episodes_cache: HashMap::new(),
@@ -19175,4 +19217,5 @@ mod tests {
     mod start_timing_log;
     mod still_mouse;
     mod watched_labels;
+    mod label_facts;
 }

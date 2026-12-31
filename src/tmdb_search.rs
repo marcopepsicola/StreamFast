@@ -761,6 +761,11 @@ impl TmdbSearches {
         self.paused_until = None;
     }
 
+    /// True when no TMDB picture search is open.
+    pub fn is_idle(&self) -> bool {
+        self.open.is_empty()
+    }
+
     fn episode_ids(
         &self,
         series_id: &str,
