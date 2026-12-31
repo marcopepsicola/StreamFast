@@ -211,13 +211,14 @@ fn install_series(
     ns
 }
 
-fn card_rect_for_name(out: &egui::FullOutput, name: &str) -> Option<Rect> {
+fn card_rect_for_name(out: &egui::FullOutput, name: &str, size: Vec2) -> Option<Rect> {
+    let poster = theme::poster_size(size);
     let (rects, texts) = collect_output(out);
     let posters: Vec<Rect> = rects
         .iter()
         .filter(|r| {
-            (r.rect.width() - theme::POSTER_W).abs() < 0.5
-                && (r.rect.height() - theme::POSTER_H).abs() < 0.5
+            (r.rect.width() - poster.x).abs() < 0.5
+                && (r.rect.height() - poster.y).abs() < 0.5
         })
         .map(|r| r.rect)
         .collect();
@@ -612,7 +613,8 @@ fn test_wanted_order_banner_and_sheet_before_page_visible_before_near() {
     );
 
     let central_clip = Rect::from_min_max(Pos2::new(0.0, 60.0), Pos2::new(1000.0, 760.0));
-    let card_size = Vec2::new(theme::POSTER_W, theme::POSTER_H);
+    let poster = theme::poster_size(size);
+    let card_size = poster;
     let pad = theme::page_padding(size.x);
     let origin = {
         let (rects, _) = collect_output(&out);
@@ -620,8 +622,8 @@ fn test_wanted_order_banner_and_sheet_before_page_visible_before_near() {
             .iter()
             .filter(|r| {
                 r.fill == theme::SURFACE
-                    && (r.rect.width() - theme::POSTER_W).abs() < 0.5
-                    && (r.rect.height() - theme::POSTER_H).abs() < 0.5
+                    && (r.rect.width() - poster.x).abs() < 0.5
+                    && (r.rect.height() - poster.y).abs() < 0.5
                     && (r.rect.left() - pad).abs() < 0.5
             })
             .map(|r| r.rect)
@@ -633,9 +635,9 @@ fn test_wanted_order_banner_and_sheet_before_page_visible_before_near() {
         let idx: usize = id[1..].parse().unwrap();
         let row = if prefix == 'p' { 0.0 } else { 1.0 };
         let top = origin.top()
-            + row * (crate::home_view::CATALOG_ROW_H + theme::SECTION_GAP);
+            + row * (crate::home_view::catalog_row_h(size) + theme::SECTION_GAP);
         let left = origin.left()
-            + idx as f32 * (theme::POSTER_W + theme::POSTER_GAP_DESKTOP);
+            + idx as f32 * (poster.x + theme::POSTER_GAP_DESKTOP);
         Rect::from_min_size(Pos2::new(left, top), card_size)
     };
     let mut visible = Vec::new();
@@ -696,7 +698,7 @@ fn test_wanted_cards_left_before_starting_are_not_downloaded() {
         let Some(name) = home.names.get(&job.key.id) else {
             continue;
         };
-        let Some(rect) = card_rect_for_name(&out, name) else {
+        let Some(rect) = card_rect_for_name(&out, name, size) else {
             continue;
         };
         if rect.intersects(central_clip) && !started_keys.contains(&job.key) {

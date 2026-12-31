@@ -255,7 +255,7 @@ fn home_catalogs(app: &StreamFastApp) -> HomeCatalogs {
 
 fn home_row_anchor(out: &egui::FullOutput, catalogs: &HomeCatalogs) -> Option<f32> {
     let texts = text_shapes(out);
-    let pitch = CATALOG_ROW_H + theme::SECTION_GAP;
+    let pitch = crate::home_view::catalog_row_h(window_size()) + theme::SECTION_GAP;
     let mut anchor = None;
     for (text, rect) in &texts {
         if let Some(k) = catalogs.names.iter().position(|n| n == text) {
@@ -326,8 +326,8 @@ impl HomeStats {
         let Some(anchor) = anchor else {
             return;
         };
-        let pitch = CATALOG_ROW_H + theme::SECTION_GAP;
-        let row_h = CATALOG_ROW_H;
+        let row_h = crate::home_view::catalog_row_h(window_size());
+        let pitch = row_h + theme::SECTION_GAP;
         let mut any_placeholder = false;
         for k in 0..catalogs.ids.len() {
             let top = anchor + k as f32 * pitch;
@@ -541,7 +541,8 @@ fn grid_cols_for_window() -> usize {
     let gap = theme::POSTER_GAP_DESKTOP;
     let pad = theme::page_padding(WINDOW_W);
     let avail = (WINDOW_W - pad * 2.0).max(240.0);
-    ((avail + gap) / (theme::POSTER_W + gap)).round().max(2.0) as usize
+    let poster = theme::poster_size(window_size());
+    ((avail + gap) / (poster.x + gap)).floor().max(2.0) as usize
 }
 
 struct FilmGrid {
@@ -791,11 +792,12 @@ fn speed_long_page() {
     let gap = theme::POSTER_GAP_DESKTOP;
     let pad = theme::page_padding(WINDOW_W);
     let avail = (WINDOW_W - pad * 2.0).max(240.0);
-    let cols = ((avail + gap) / (theme::POSTER_W + gap)).round().max(2.0) as usize;
+    let poster = theme::poster_size(size);
+    let cols = ((avail + gap) / (poster.x + gap)).floor().max(2.0) as usize;
     let card_w = ((avail - gap * (cols.saturating_sub(1) as f32)) / cols as f32)
         .floor()
-        .clamp(140.0, 260.0);
-    let poster_h = (card_w * theme::POSTER_H / theme::POSTER_W).round();
+        .max(140.0);
+    let poster_h = (card_w * poster.y / poster.x).round();
     let lines = (LONG_PAGE_TITLES + cols - 1) / cols;
     let half = (lines as f32 * (poster_h + gap) * 0.5).round();
     let _ = run_frame(&ctx, size, vec![egui::Event::PointerMoved(POINTER_POS)], |ctx| {

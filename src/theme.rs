@@ -1,6 +1,6 @@
 //! Design tokens for the app's dark theme.
 
-use eframe::egui::{self, Color32, Rounding, Stroke};
+use eframe::egui::{self, Color32, Rounding, Stroke, Vec2};
 
 // Colors
 pub const BG: Color32 = Color32::from_rgb(12, 12, 14); // was Color32::from_rgb(0x0e, 0x10, 0x16)
@@ -97,8 +97,16 @@ pub const SECTION_GAP: f32 = 32.0; // was 28.0
 pub const ROW_TITLE_GAP: f32 = 8.0; // was 14.0
 pub const CW_GAP: f32 = 16.0;
 pub const POSTER_GAP_DESKTOP: f32 = 14.0;
-pub const POSTER_W: f32 = 188.0;
-pub const POSTER_H: f32 = 282.0;
+/// Smallest poster width: posters grow with the window, see [`poster_size`].
+pub const POSTER_W: f32 = 212.0; // was 188.0
+/// Smallest poster height: posters grow with the window, see [`poster_size`].
+pub const POSTER_H: f32 = 318.0; // was 282.0
+/// Share of the window width a poster takes on wide windows.
+pub const POSTER_SCREEN_W: f32 = 0.125;
+/// Share of the window height a poster takes on tall windows.
+pub const POSTER_SCREEN_H: f32 = 0.24;
+/// Largest poster width on very large windows.
+pub const POSTER_MAX_W: f32 = 480.0;
 pub const LANDSCAPE_W: f32 = 304.0;
 pub const PROGRESS_HEIGHT: f32 = 4.0;
 pub const MIN_HIT: f32 = 36.0;
@@ -269,6 +277,8 @@ pub const ROW_CHEVRON_GAP: f32 = 6.0;
 pub const CARD_NAME_PAD: f32 = 12.0;
 /// Maximum rows of a nameless card's name.
 pub const CARD_NAME_LINES: usize = 4;
+/// Poster height the Top 10 rank sizes were drawn for; rank sizes scale with the poster height.
+pub const RANK_POSTER_H: f32 = 282.0;
 /// Font size of a Top 10 rank number.
 pub const RANK_FONT: f32 = 112.0;
 /// Width of a one-digit rank number.
@@ -395,14 +405,18 @@ pub const PAGE_MESSAGE_H: f32 = 20.0;
 pub const CATALOG_MARGIN_X: f32 = 64.0;
 /// Minimum width of the open catalog window.
 pub const CATALOG_MIN_W: f32 = 360.0;
-/// Maximum width of the open catalog window.
+/// Maximum width of the open catalog window: a limit on small screens.
 pub const CATALOG_MAX_W: f32 = 1180.0;
+/// Share of the window width the open catalog window takes on large screens.
+pub const CATALOG_SCREEN_W: f32 = 0.82;
 /// Vertical margin of the open catalog window from the screen.
 pub const CATALOG_MARGIN_Y: f32 = 56.0;
 /// Minimum height of the open catalog window.
 pub const CATALOG_MIN_H: f32 = 320.0;
-/// Maximum height of the open catalog window.
+/// Maximum height of the open catalog window: a limit on small screens.
 pub const CATALOG_MAX_H: f32 = 860.0;
+/// Share of the window height the open catalog window takes on large screens.
+pub const CATALOG_SCREEN_H: f32 = 0.9;
 /// Minimum gap kept between the open catalog window and the screen edge.
 pub const CATALOG_SCREEN_MARGIN: f32 = 24.0;
 /// Smallest side the open catalog window may shrink to.
@@ -492,6 +506,17 @@ pub fn page_padding(width: f32) -> f32 {
 /// Hero banner height for a viewport of `view_h` pixels.
 pub fn hero_height(view_h: f32) -> f32 {
     (view_h * 0.53).clamp(320.0, 580.0).round()
+}
+
+/// Poster size for a window of `screen` points: at least the smallest poster (`POSTER_W` by
+/// `POSTER_H`), growing with the window and capped at `POSTER_MAX_W` wide.
+pub fn poster_size(screen: Vec2) -> Vec2 {
+    let w = (screen.x * POSTER_SCREEN_W)
+        .min(screen.y * POSTER_SCREEN_H)
+        .clamp(POSTER_W, POSTER_MAX_W)
+        .floor();
+    let h = (w * POSTER_H / POSTER_W).round();
+    Vec2::new(w, h)
 }
 
 /// Loads the app's Inter font families into `ctx`.
@@ -636,8 +661,8 @@ mod tests {
         assert_eq!(POSTER_GAP_DESKTOP, 14.0);
         assert_eq!(ICON_PLAIN, 24.0);
         assert_eq!(CARD_TEXT_GAP, 9.0);
-        assert_eq!(POSTER_W, 188.0);
-        assert_eq!(POSTER_H, 282.0);
+        assert_eq!(POSTER_W, 212.0);
+        assert_eq!(POSTER_H, 318.0);
         assert_eq!(LANDSCAPE_W, 304.0);
         assert_eq!(FONT_HERO_TITLE, 44.0);
         assert_eq!(FONT_HERO_TITLE_LONG, 34.0);
@@ -651,6 +676,40 @@ mod tests {
         assert!(!is_compact(BREAKPOINT_COMPACT + 1.0));
         assert_eq!(page_padding(1400.0), PAGE_PAD_DESKTOP);
         assert_eq!(page_padding(900.0), PAGE_PAD_COMPACT);
+    }
+
+    #[test]
+    fn poster_size_grows_with_window_and_stays_bounded() {
+        for (screen, want) in [
+            (Vec2::new(900.0, 560.0), Vec2::new(212.0, 318.0)),
+            (Vec2::new(1240.0, 760.0), Vec2::new(212.0, 318.0)),
+            (Vec2::new(1920.0, 1080.0), Vec2::new(240.0, 360.0)),
+            (Vec2::new(2560.0, 1440.0), Vec2::new(320.0, 480.0)),
+            (Vec2::new(3440.0, 1440.0), Vec2::new(345.0, 518.0)),
+        ] {
+            assert_eq!(poster_size(screen), want, "poster size at {screen:?}");
+        }
+        for screen in [
+            Vec2::new(320.0, 240.0),
+            Vec2::new(640.0, 480.0),
+            Vec2::new(900.0, 560.0),
+            Vec2::new(1920.0, 1080.0),
+            Vec2::new(3840.0, 2160.0),
+            Vec2::new(7680.0, 4320.0),
+        ] {
+            let size = poster_size(screen);
+            assert!(
+                size.x >= POSTER_W && size.x <= POSTER_MAX_W,
+                "poster width {} out of bounds at {screen:?}",
+                size.x
+            );
+            assert!(
+                size.y >= POSTER_H
+                    && size.y <= (POSTER_MAX_W * POSTER_H / POSTER_W).round(),
+                "poster height {} out of bounds at {screen:?}",
+                size.y
+            );
+        }
     }
 
     #[test]

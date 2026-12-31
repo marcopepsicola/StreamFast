@@ -277,7 +277,7 @@ fn check_bar_clear_of_posters(out: &egui::FullOutput, size: Vec2, label: &str) {
 fn test_open_catalog_scroll_bar_overlaps_no_poster() {
     for size in sizes() {
         let ctx = home_ctx();
-        let mut app = catalog_app("cat", 60);
+        let mut app = catalog_app("cat", 40);
         let out = settle_modal(&mut app, &ctx, size, 6);
         let panel = modal_panel(&out, size);
         // Take the bar's place from the painted shapes: its dormant track is the tallest
@@ -324,10 +324,16 @@ fn test_open_catalog_scroll_bar_overlaps_no_poster() {
 
 fn expected_panel(size: Vec2) -> Rect {
     let modal_w = (size.x - theme::CATALOG_MARGIN_X)
-        .clamp(theme::CATALOG_MIN_W, theme::CATALOG_MAX_W)
+        .clamp(
+            theme::CATALOG_MIN_W,
+            theme::CATALOG_MAX_W.max(size.x * theme::CATALOG_SCREEN_W),
+        )
         .min((size.x - theme::CATALOG_SCREEN_MARGIN).max(theme::CATALOG_SCREEN_MIN));
     let modal_h = (size.y - theme::CATALOG_MARGIN_Y)
-        .clamp(theme::CATALOG_MIN_H, theme::CATALOG_MAX_H)
+        .clamp(
+            theme::CATALOG_MIN_H,
+            theme::CATALOG_MAX_H.max(size.y * theme::CATALOG_SCREEN_H),
+        )
         .min((size.y - theme::CATALOG_SCREEN_MARGIN).max(theme::CATALOG_SCREEN_MIN));
     Rect::from_center_size(
         Rect::from_min_size(Pos2::ZERO, size).center(),

@@ -857,7 +857,7 @@ fn draw_home(
     ui.add_space(theme::SECTION_GAP);
     let mut content_w = 2.0 * pad;
     for rank in 1..=10usize {
-        content_w += rank_width(rank) + theme::POSTER_W;
+        content_w += rank_width(rank, theme::POSTER_H) + theme::POSTER_W;
         if rank > 1 {
             content_w += theme::POSTER_GAP_DESKTOP;
         }

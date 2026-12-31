@@ -1902,13 +1902,13 @@ fn test_row_cards_and_rank_measures() {
         );
     }
 
-    assert_eq!(rank_width(1), RANK_WIDTH);
-    assert_eq!(rank_width(9), RANK_WIDTH);
-    assert_eq!(rank_width(10), RANK_WIDTH_WIDE);
+    assert_eq!(rank_width(1, RANK_POSTER_H), RANK_WIDTH);
+    assert_eq!(rank_width(9, RANK_POSTER_H), RANK_WIDTH);
+    assert_eq!(rank_width(10, RANK_POSTER_H), RANK_WIDTH_WIDE);
     for (rank, expected_w) in [(1, RANK_WIDTH), (10, RANK_WIDTH_WIDE)] {
         let ctx = egui::Context::default();
         let (r, _) = run_ui(&ctx, vec![], |ui| rank_number(ui, rank, 312.0));
-        assert!((r.rect.width() - expected_w).abs() < 1e-3);
+        assert!((r.rect.width() - expected_w * 312.0 / RANK_POSTER_H).abs() < 1e-3);
         assert!((r.rect.height() - 312.0).abs() < 1e-3);
     }
 }
@@ -2486,15 +2486,16 @@ fn test_rank_numbers_right_align_ten_px_left_of_rect_edge() {
     let _ = run_ui(&ctx, vec![], |_ui| {});
     for rank in 1..=10usize {
         let (rect, out) = run_ui(&ctx, vec![], |ui| rank_number(ui, rank, 312.0).rect);
+        let gap = 10.0 * 312.0 / RANK_POSTER_H;
         let shapes = clipped_shapes_of(&out);
         let t = text_shape(&shapes, &rank.to_string())
             .unwrap_or_else(|| panic!("missing rank {rank} text"));
         let glyphs = t.galley.mesh_bounds.translate(t.pos.to_vec2());
         assert!(
-            (glyphs.max.x - (rect.right() - 10.0)).abs() <= 1.0,
-            "rank {rank}: glyph right {} != rect right - 10 = {}",
+            (glyphs.max.x - (rect.right() - gap)).abs() <= 1.0,
+            "rank {rank}: glyph right {} != rect right - {gap} = {}",
             glyphs.max.x,
-            rect.right() - 10.0
+            rect.right() - gap
         );
         assert!(
             glyphs.min.x >= rect.left() - 1e-3,
@@ -2544,7 +2545,7 @@ fn test_new_widgets_out_of_view_paint_nothing_and_keep_height() {
     assert!((rects[1].1.height() - 312.0).abs() < 1e-3);
     assert!((rects[2].1.height() - 312.0).abs() < 1e-3);
     assert!((rects[3].1.height() - 312.0).abs() < 1e-3);
-    assert!((rects[3].1.width() - RANK_WIDTH).abs() < 1e-3);
+    assert!((rects[3].1.width() - RANK_WIDTH * 312.0 / RANK_POSTER_H).abs() < 1e-3);
     assert!(text_shape(&clipped_shapes_of(&out), long_title).is_none());
     for (_, shape) in clipped_shapes_of(&out) {
         let vb = shape.visual_bounding_rect();

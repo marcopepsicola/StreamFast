@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use eframe::egui::scroll_area::ScrollBarVisibility;
 use eframe::egui::{self, Color32, ColorImage, Pos2, Rect, Rounding, TextureOptions, Vec2};
 
-use crate::home_view::{draw_catalog_row, draw_poster_grid, CATALOG_ROW_H, NEAR_CARDS_W};
+use crate::home_view::{catalog_row_h, draw_catalog_row, draw_poster_grid, NEAR_CARDS_W};
 use crate::posters::{ImageKey, ImageKind, ImageShelf};
 use crate::theme;
 use crate::types::CatalogItem;
@@ -212,14 +212,15 @@ fn draw_row_output(
     .0
 }
 
-fn surface_card_rects(out: &egui::FullOutput) -> Vec<Rect> {
+fn surface_card_rects(out: &egui::FullOutput, size: Vec2) -> Vec<Rect> {
+    let poster = theme::poster_size(size);
     let (rects, _) = collect_output(out);
     let mut found: Vec<Rect> = rects
         .iter()
         .filter(|r| {
             r.fill == theme::SURFACE
-                && (r.rect.width() - theme::POSTER_W).abs() < 0.5
-                && (r.rect.height() - theme::POSTER_H).abs() < 0.5
+                && (r.rect.width() - poster.x).abs() < 0.5
+                && (r.rect.height() - poster.y).abs() < 0.5
         })
         .map(|r| r.rect)
         .collect();
@@ -263,22 +264,21 @@ fn test_row_heights_placeholders_and_saved_offset() {
                     &mut shelf,
                     &mut offsets,
                 );
+                let row_h = catalog_row_h(size);
                 assert!(
-                    (height - CATALOG_ROW_H).abs() <= 0.5,
-                    "{label} top10={top10} at {size:?}: height {height} != {CATALOG_ROW_H}"
+                    (height - row_h).abs() <= 0.5,
+                    "{label} top10={top10} at {size:?}: height {height} != {row_h}"
                 );
             }
 
-            let arrived = surface_card_rects(&draw_row_output(
-                &ctx,
+            let arrived = surface_card_rects(
+                &draw_row_output(&ctx, size, clip, Some(&items), top10),
                 size,
-                clip,
-                Some(&items),
-                top10,
-            ));
-            let placeholder = surface_card_rects(&draw_row_output(
-                &ctx, size, clip, None, top10,
-            ));
+            );
+            let placeholder = surface_card_rects(
+                &draw_row_output(&ctx, size, clip, None, top10),
+                size,
+            );
             assert!(!placeholder.is_empty(), "no placeholder cards at {size:?}");
             let arrived_x: Vec<f32> = arrived.iter().map(|r| r.left()).collect();
             let placeholder_x: Vec<f32> =
@@ -405,12 +405,13 @@ fn test_row_heights_placeholders_and_saved_offset() {
             (offsets.get("scrollrow").copied().unwrap_or(0.0) - saved).abs() <= 0.5,
             "saved scroll offset lost after placeholder at {size:?}"
         );
-        let cards = surface_card_rects(&out);
+        let cards = surface_card_rects(&out, size);
         let gap = theme::POSTER_GAP_DESKTOP;
-        let pitch = theme::POSTER_W + gap;
+        let poster = theme::poster_size(size);
+        let pitch = poster.x + gap;
         let expected_left = (0..items.len() as i32)
             .map(|i| pad + i as f32 * pitch - saved)
-            .find(|left| *left + theme::POSTER_W > 0.0 && *left < clip.right())
+            .find(|left| *left + poster.x > 0.0 && *left < clip.right())
             .expect("a card is visible");
         assert!(
             cards
@@ -450,14 +451,15 @@ fn row_cards_for_wanted(
 ) -> Vec<(String, Rect)> {
     let pad = theme::page_padding(size.x);
     let top = theme::MIN_HIT + theme::ROW_TITLE_GAP;
-    let pitch = theme::POSTER_W + theme::POSTER_GAP_DESKTOP;
+    let poster = theme::poster_size(size);
+    let pitch = poster.x + theme::POSTER_GAP_DESKTOP;
     (0..count)
         .map(|i| {
             (
                 format!("r{i:02}"),
                 Rect::from_min_size(
                     Pos2::new(pad + i as f32 * pitch - offset, top),
-                    Vec2::new(theme::POSTER_W, theme::POSTER_H),
+                    poster,
                 ),
             )
         })
@@ -471,14 +473,15 @@ fn grid_cards_for_wanted(
     scroll: f32,
 ) -> Vec<(String, Rect)> {
     let gap = theme::POSTER_GAP_DESKTOP;
+    let poster = theme::poster_size(size);
     let avail = (size.x - pad * 2.0).max(240.0);
-    let cols = ((avail + gap) / (theme::POSTER_W + gap))
-        .round()
+    let cols = ((avail + gap) / (poster.x + gap))
+        .floor()
         .max(2.0) as usize;
     let card_w = ((avail - gap * (cols.saturating_sub(1) as f32)) / cols as f32)
         .floor()
-        .clamp(140.0, 260.0);
-    let poster_h = (card_w * theme::POSTER_H / theme::POSTER_W).round();
+        .max(140.0);
+    let poster_h = (card_w * poster.y / poster.x).round();
     (0..count)
         .map(|i| {
             let row = i / cols;
@@ -607,7 +610,7 @@ fn test_page_poster_requests_match_near_rect_and_visible_first() {
             "far row asked posters at {size:?}: {:?}",
             poster_wanted(&shelf)
         );
-        assert!((height - CATALOG_ROW_H).abs() <= 0.5);
+        assert!((height - catalog_row_h(size)).abs() <= 0.5);
 
         // After an arrow click, every card that comes into view was asked before the click.
         let mut shelf = ImageShelf::new();
@@ -624,8 +627,9 @@ fn test_page_poster_requests_match_near_rect_and_visible_first() {
             &mut offsets,
         );
         let asked_before: HashSet<String> = poster_wanted(&shelf).into_iter().collect();
+        let poster = theme::poster_size(size);
         let content_w = 2.0 * pad
-            + 30.0 * theme::POSTER_W
+            + 30.0 * poster.x
             + 29.0 * theme::POSTER_GAP_DESKTOP;
         let target = (0.8 * size.x).min((content_w - size.x).max(0.0));
         let arrow = Pos2::new(
@@ -1103,9 +1107,12 @@ fn test_top10_numbers_click_and_only_ten_cards() {
         };
         let mut app = make_top_app();
         let pad = theme::page_padding(size.x);
-        let ranks_w: f32 = (1..=10usize).map(crate::widgets::rank_width).sum();
+        let poster = theme::poster_size(size);
+        let ranks_w: f32 = (1..=10usize)
+            .map(|rank| crate::widgets::rank_width(rank, poster.y))
+            .sum();
         let content_w = 2.0 * pad
-            + 10.0 * theme::POSTER_W
+            + 10.0 * poster.x
             + 9.0 * theme::POSTER_GAP_DESKTOP
             + ranks_w;
         let max_offset = (content_w - size.x).max(0.0);
@@ -1258,10 +1265,11 @@ fn test_gaps_row_padding_row_error_and_film() {
             .unwrap_or_else(|| panic!("row 2 header not painted at {size:?}"));
         let h1_top = h1.rect.center().y - theme::MIN_HIT * 0.5;
         let h2_top = h2.rect.center().y - theme::MIN_HIT * 0.5;
+        let row_h = catalog_row_h(size);
         assert!(
-            (h2_top - (h1_top + CATALOG_ROW_H + theme::SECTION_GAP)).abs() <= 0.8,
+            (h2_top - (h1_top + row_h + theme::SECTION_GAP)).abs() <= 0.8,
             "gap between rows at {size:?}: {} != SECTION_GAP ({} vs {})",
-            h2_top - (h1_top + CATALOG_ROW_H),
+            h2_top - (h1_top + row_h),
             h1_top,
             h2_top
         );
@@ -1272,7 +1280,7 @@ fn test_gaps_row_padding_row_error_and_film() {
                 h.rect.left()
             );
         }
-        let cards = surface_card_rects(&out);
+        let cards = surface_card_rects(&out, size);
         assert!(!cards.is_empty(), "no cards painted at {size:?}");
         let min_top = cards
             .iter()
@@ -1440,14 +1448,15 @@ fn test_large_grid_card_rects_and_total_height_match_formula() {
         let clip = Rect::from_min_size(Pos2::ZERO, size);
         let pad = theme::page_padding(size.x);
         let gap = theme::POSTER_GAP_DESKTOP;
+        let poster = theme::poster_size(size);
         let avail = (size.x - pad * 2.0).max(240.0);
-        let cols = ((avail + gap) / (theme::POSTER_W + gap))
-            .round()
+        let cols = ((avail + gap) / (poster.x + gap))
+            .floor()
             .max(2.0) as usize;
         let card_w = ((avail - gap * (cols.saturating_sub(1) as f32)) / cols as f32)
             .floor()
-            .clamp(140.0, 260.0);
-        let poster_h = (card_w * theme::POSTER_H / theme::POSTER_W).round();
+            .max(140.0);
+        let poster_h = (card_w * poster.y / poster.x).round();
         let pitch = poster_h + gap;
         let lines = items.len().div_ceil(cols);
         let total_height = lines as f32 * pitch;
@@ -1535,14 +1544,15 @@ fn test_right_click_menu_stays_open_after_small_scroll_across_near_boundary() {
     let size = Vec2::new(1000.0, 700.0);
     let pad = theme::page_padding(size.x);
     let gap = theme::POSTER_GAP_DESKTOP;
+    let poster = theme::poster_size(size);
     let avail = (size.x - pad * 2.0).max(240.0);
-    let cols = ((avail + gap) / (theme::POSTER_W + gap))
-        .round()
+    let cols = ((avail + gap) / (poster.x + gap))
+        .floor()
         .max(2.0) as usize;
     let card_w = ((avail - gap * (cols.saturating_sub(1) as f32)) / cols as f32)
         .floor()
-        .clamp(140.0, 260.0);
-    let poster_h = (card_w * theme::POSTER_H / theme::POSTER_W).round();
+        .max(140.0);
+    let poster_h = (card_w * poster.y / poster.x).round();
     let pitch = poster_h + gap;
     let items: Vec<CatalogItem> = (0..100)
         .map(|i| {
@@ -1635,4 +1645,215 @@ fn test_right_click_menu_stays_open_after_small_scroll_across_near_boundary() {
             .any(|t| t.text == "Aggiungi ai preferiti"),
         "context menu closed after a small scroll"
     );
+}
+
+fn poster_card_rects(out: &egui::FullOutput) -> Vec<Rect> {
+    let (rects, _) = collect_output(out);
+    let mut found: Vec<Rect> = rects
+        .iter()
+        .filter(|r| {
+            r.fill == theme::SURFACE
+                && r.rect.width() >= 100.0
+                && r.rect.height() >= 150.0
+                && (r.rect.width() / r.rect.height() - 2.0 / 3.0).abs() < 0.02
+        })
+        .map(|r| r.rect)
+        .collect();
+    found.sort_by(|a, b| {
+        a.top()
+            .partial_cmp(&b.top())
+            .unwrap()
+            .then(a.left().partial_cmp(&b.left()).unwrap())
+    });
+    found
+}
+
+// j. posters are at least 212 wide and grow with the window on rows, placeholders and grids.
+#[test]
+fn test_poster_sizes_grow_with_window_on_rows_placeholders_and_grid() {
+    let ctx = home_ctx();
+    let items: Vec<CatalogItem> = (0..30)
+        .map(|i| {
+            poster_test_item(
+                &format!("size{i:02}"),
+                "movie",
+                &format!("Card {i:02}"),
+                &format!("/p/size{i:02}.png"),
+            )
+        })
+        .collect();
+    for size in [
+        Vec2::new(900.0, 560.0),
+        Vec2::new(1920.0, 1080.0),
+        Vec2::new(2560.0, 1440.0),
+    ] {
+        let poster = theme::poster_size(size);
+        assert!(
+            poster.x >= theme::POSTER_W && poster.x >= 212.0,
+            "poster base at {size:?}: {poster:?}"
+        );
+        let clip = Rect::from_min_size(Pos2::ZERO, size);
+        for (label, items_opt) in [("row", Some(items.as_slice())), ("placeholder", None)] {
+            let mut shelf = ImageShelf::new();
+            let mut offsets = HashMap::new();
+            let (out, _, height) = draw_row_frame(
+                &ctx,
+                size,
+                clip,
+                vec![],
+                items_opt,
+                false,
+                "sizerow",
+                &mut shelf,
+                &mut offsets,
+            );
+            let want_h = catalog_row_h(size);
+            assert!(
+                (height - want_h).abs() <= 0.5,
+                "{label} row height at {size:?}: {height} != {want_h}"
+            );
+            let cards = poster_card_rects(&out);
+            assert!(!cards.is_empty(), "{label} row painted no cards at {size:?}");
+            for card in &cards {
+                assert!(
+                    card.width() >= poster.x - 0.5 && card.width() >= 212.0,
+                    "{label} card width {} < {} at {size:?}",
+                    card.width(),
+                    poster.x
+                );
+            }
+        }
+        let pad = theme::page_padding(size.x);
+        let mut shelf = ImageShelf::new();
+        let (out, _) = draw_grid_frame(&ctx, size, clip, pad, None, &items, &mut shelf);
+        let cards = poster_card_rects(&out);
+        assert!(!cards.is_empty(), "grid painted no cards at {size:?}");
+        for card in &cards {
+            assert!(
+                card.width() >= poster.x - 0.5 && card.width() >= 212.0,
+                "grid card width {} < {} at {size:?}",
+                card.width(),
+                poster.x
+            );
+        }
+    }
+}
+
+// k. a row at 2560x1440 shows fewer whole cards than the old 188-wide pitch allowed.
+#[test]
+fn test_row_shows_fewer_whole_cards_at_large_window() {
+    let ctx = home_ctx();
+    let size = Vec2::new(2560.0, 1440.0);
+    let clip = Rect::from_min_size(Pos2::ZERO, size);
+    let items: Vec<CatalogItem> = (0..30)
+        .map(|i| {
+            poster_test_item(
+                &format!("wide{i:02}"),
+                "movie",
+                &format!("Card {i:02}"),
+                &format!("/p/wide{i:02}.png"),
+            )
+        })
+        .collect();
+    let mut shelf = ImageShelf::new();
+    let mut offsets = HashMap::new();
+    let (out, _, height) = draw_row_frame(
+        &ctx,
+        size,
+        clip,
+        vec![],
+        Some(&items),
+        false,
+        "widerow",
+        &mut shelf,
+        &mut offsets,
+    );
+    assert!(
+        (height - catalog_row_h(size)).abs() <= 0.5,
+        "row height {height} != {}",
+        catalog_row_h(size)
+    );
+    let cards = surface_card_rects(&out, size);
+    let whole = cards
+        .iter()
+        .filter(|r| {
+            r.left() >= -0.5
+                && r.right() <= size.x + 0.5
+                && r.top() >= -0.5
+                && r.bottom() <= size.y + 0.5
+        })
+        .count();
+    let old_limit = (2560.0 - 64.0 + 14.0) / (188.0 + 14.0);
+    assert!(
+        whole > 0 && (whole as f32) < old_limit,
+        "whole cards at 2560x1440: {whole}, expected fewer than {old_limit}"
+    );
+}
+
+// l. the open catalog window grows with a large window and its cards grow too.
+#[test]
+fn test_open_catalog_grows_with_large_window() {
+    let ctx = home_ctx();
+    let size = Vec2::new(2560.0, 1440.0);
+    let items: Vec<CatalogItem> = (0..60)
+        .map(|i| {
+            poster_test_item(
+                &format!("bigcat{i:02}"),
+                "movie",
+                &format!("Titolo {i:02}"),
+                &format!("/p/bigcat{i:02}.png"),
+            )
+        })
+        .collect();
+    let mut app = make_home_app(vec![("cat", "Catalogo")], vec![("cat", items)]);
+    app.catalog_modal = Some(("cat".into(), "Catalogo".into()));
+    let mut out = run_frame(&ctx, size, vec![], |ctx| app.render_catalog_modal(ctx));
+    for _ in 0..5 {
+        out = run_frame(&ctx, size, vec![], |ctx| app.render_catalog_modal(ctx));
+    }
+    let (rects, _) = collect_output(&out);
+    let panel = rects
+        .iter()
+        .filter(|r| {
+            r.fill.a() == 255
+                && r.rect.width() > 200.0
+                && r.rect.height() > 150.0
+                && !(r.rect.width() >= size.x - 0.5 && r.rect.height() >= size.y - 0.5)
+        })
+        .map(|r| r.rect)
+        .max_by(|a, b| a.area().partial_cmp(&b.area()).unwrap())
+        .expect("catalog panel not painted");
+    assert!(
+        (panel.width() - 2099.0).abs() <= 1.0,
+        "catalog panel width {} != 2099 at {size:?}",
+        panel.width()
+    );
+    assert!(
+        (panel.height() - 1296.0).abs() <= 1.0,
+        "catalog panel height {} != 1296 at {size:?}",
+        panel.height()
+    );
+    let cards: Vec<Rect> = rects
+        .iter()
+        .filter(|r| {
+            let w = r.rect.width();
+            let h = r.rect.height();
+            w >= 150.0
+                && h >= 200.0
+                && (w / h - 2.0 / 3.0).abs() < 0.03
+                && r.rect.right() <= panel.right() + 0.5
+                && r.rect.left() >= panel.left() - 0.5
+                && r.rect.bottom() > panel.top()
+                && r.rect.top() < panel.bottom()
+        })
+        .map(|r| r.rect)
+        .collect();
+    assert!(!cards.is_empty(), "open catalog painted no cards at {size:?}");
+    for card in &cards {
+        assert!(
+            card.width() >= 320.0 - 0.5,
+            "open catalog card width {} < 320 at {size:?}",
+            card.width()
+        );
+    }
 }

@@ -278,29 +278,34 @@ pub fn missing_image_card_on_window(
     missing_image_impl(ui, size, name, progress, CONTROL, CONTROL_HOVER)
 }
 
-/// Width of a rank number: narrow for one digit, wide for two or more.
-pub fn rank_width(rank: usize) -> f32 {
+/// Width of a rank number: narrow for one digit, wide for two or more, scaled to the poster
+/// height `height` from the height the rank sizes were drawn for.
+pub fn rank_width(rank: usize, height: f32) -> f32 {
+    let scale = height / RANK_POSTER_H;
     if rank < 10 {
-        RANK_WIDTH
+        RANK_WIDTH * scale
     } else {
-        RANK_WIDTH_WIDE
+        RANK_WIDTH_WIDE * scale
     }
 }
 
-/// Large Top 10 rank number filling the bottom of its rect, right-aligned 10 px from the
-/// rect's right edge; clickable but not focusable.
+/// Large Top 10 rank number filling the bottom of its rect, right-aligned 10 px at the base
+/// poster height (scaled with the poster height) from the rect's right edge; clickable but
+/// not focusable.
 pub fn rank_number(ui: &mut egui::Ui, rank: usize, height: f32) -> Response {
     let sense = Sense {
         click: true,
         drag: false,
         focusable: false,
     };
+    let poster_scale = height / RANK_POSTER_H;
+    let right_gap = 10.0 * poster_scale;
     let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(rank_width(rank), height), sense);
+        ui.allocate_exact_size(Vec2::new(rank_width(rank, height), height), sense);
     if ui.is_rect_visible(rect) {
         let text = rank.to_string();
         let base_spacing = if text.len() > 1 {
-            RANK_LETTER_SPACING
+            RANK_LETTER_SPACING * poster_scale
         } else {
             0.0
         };
@@ -319,9 +324,9 @@ pub fn rank_number(ui: &mut egui::Ui, rank: usize, height: f32) -> Response {
             );
             ui.fonts(|f| f.layout_job(job))
         };
-        let mut galley = layout(RANK_FONT, base_spacing);
+        let mut galley = layout(RANK_FONT * poster_scale, base_spacing);
         let bounds = galley.mesh_bounds;
-        let limit_w = rect.width() - 10.0;
+        let limit_w = rect.width() - right_gap;
         if bounds.width() > limit_w || bounds.height() > rect.height() {
             let sx = if bounds.width() > 0.0 {
                 limit_w / bounds.width()
@@ -334,11 +339,11 @@ pub fn rank_number(ui: &mut egui::Ui, rank: usize, height: f32) -> Response {
                 1.0
             };
             let scale = sx.min(sy).min(1.0);
-            galley = layout(RANK_FONT * scale, base_spacing * scale);
+            galley = layout(RANK_FONT * poster_scale * scale, base_spacing * scale);
         }
         let mb = galley.mesh_bounds;
         let pos = Pos2::new(
-            rect.right() - 10.0 - mb.max.x,
+            rect.right() - right_gap - mb.max.x,
             rect.bottom() - mb.max.y,
         );
         ui.painter().galley(pos, galley, RANK_COLOR);

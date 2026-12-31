@@ -41,10 +41,16 @@ impl StreamFastApp {
             });
 
         let modal_w = (screen.width() - theme::CATALOG_MARGIN_X)
-            .clamp(theme::CATALOG_MIN_W, theme::CATALOG_MAX_W)
+            .clamp(
+                theme::CATALOG_MIN_W,
+                theme::CATALOG_MAX_W.max(screen.width() * theme::CATALOG_SCREEN_W),
+            )
             .min((screen.width() - theme::CATALOG_SCREEN_MARGIN).max(theme::CATALOG_SCREEN_MIN));
         let modal_h = (screen.height() - theme::CATALOG_MARGIN_Y)
-            .clamp(theme::CATALOG_MIN_H, theme::CATALOG_MAX_H)
+            .clamp(
+                theme::CATALOG_MIN_H,
+                theme::CATALOG_MAX_H.max(screen.height() * theme::CATALOG_SCREEN_H),
+            )
             .min((screen.height() - theme::CATALOG_SCREEN_MARGIN).max(theme::CATALOG_SCREEN_MIN));
 
         let has_rows = self.catalog_rows.contains_key(&cat_id);

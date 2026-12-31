@@ -32,7 +32,7 @@ use crate::start_screen::StartScreen;
 use crate::stream_prep::StreamPrep;
 use crate::home_view::{
     draw_banner, draw_catalog_row, draw_continue_row, draw_poster_grid, page_message, page_title,
-    BannerClick, PageMessage, CATALOG_ROW_H, NEAR_CARDS_W,
+    BannerClick, PageMessage, catalog_row_h, NEAR_CARDS_W,
 };
 use crate::theme;
 use crate::widgets::{
@@ -2360,7 +2360,7 @@ impl StreamFastApp {
                         let hover = self.home_hover_now(ctx);
                         let wait = was_from_disk
                             && !same_list
-                            && self.manifest_change_waits(&manifest, hover.as_ref());
+                            && self.manifest_change_waits(&manifest, hover.as_ref(), ctx.screen_rect().size());
                         if was_from_disk {
                             self.home_from_disk = false;
                             self.images.retry_failed();
@@ -3692,7 +3692,7 @@ impl StreamFastApp {
                                     if is_saved {
                                         let row_rect = Rect::from_min_size(
                                             Pos2::new(0.0, top),
-                                            Vec2::new(1.0, CATALOG_ROW_H),
+                                            Vec2::new(1.0, catalog_row_h(ctx.screen_rect().size())),
                                         );
                                         if row_rect.intersects(near_clip) {
                                             let failed =
@@ -3740,7 +3740,7 @@ impl StreamFastApp {
                                     if !self.catalog_errors.contains_key(&cat.id) {
                                         let row_rect = Rect::from_min_size(
                                             Pos2::new(0.0, top),
-                                            Vec2::new(1.0, CATALOG_ROW_H),
+                                            Vec2::new(1.0, catalog_row_h(ctx.screen_rect().size())),
                                         );
                                         if row_rect.intersects(near_clip) {
                                             near.push(cat.id.clone());
@@ -5064,18 +5064,23 @@ impl StreamFastApp {
         false
     }
 
-    fn predicted_row_height(&self, id: &str) -> f32 {
+    fn predicted_row_height(&self, id: &str, screen: Vec2) -> f32 {
         if let Some(height) = self.block_height(&HomeBlock::Row(id.to_string())) {
             return height;
         }
         match self.catalog_rows.get(id) {
             Some(items) if items.is_empty() => 0.0,
-            Some(_) => CATALOG_ROW_H + theme::SECTION_GAP,
-            None => CATALOG_ROW_H + theme::SECTION_GAP,
+            Some(_) => catalog_row_h(screen) + theme::SECTION_GAP,
+            None => catalog_row_h(screen) + theme::SECTION_GAP,
         }
     }
 
-    fn predicted_top_in_manifest(&self, manifest: &Manifest, hover: &HomeBlock) -> Option<f32> {
+    fn predicted_top_in_manifest(
+        &self,
+        manifest: &Manifest,
+        hover: &HomeBlock,
+        screen: Vec2,
+    ) -> Option<f32> {
         let HomeBlock::Row(id) = hover else {
             return self.home_hover_top;
         };
@@ -5090,12 +5095,17 @@ impl StreamFastApp {
             if &cat.id == id {
                 return Some(top);
             }
-            top += self.predicted_row_height(&cat.id);
+            top += self.predicted_row_height(&cat.id, screen);
         }
         None
     }
 
-    fn manifest_change_waits(&self, manifest: &Manifest, hover: Option<&HomeBlock>) -> bool {
+    fn manifest_change_waits(
+        &self,
+        manifest: &Manifest,
+        hover: Option<&HomeBlock>,
+        screen: Vec2,
+    ) -> bool {
         let Some(hover) = hover else {
             return false;
         };
@@ -5111,9 +5121,10 @@ impl StreamFastApp {
             return true;
         }
         if matches!(hover, HomeBlock::Row(_)) {
-            if let (Some(old_top), Some(new_top)) =
-                (self.home_hover_top, self.predicted_top_in_manifest(manifest, hover))
-            {
+            if let (Some(old_top), Some(new_top)) = (
+                self.home_hover_top,
+                self.predicted_top_in_manifest(manifest, hover, screen),
+            ) {
                 if old_top - new_top > self.home_scroll + 0.5 {
                     return true;
                 }
@@ -5225,7 +5236,7 @@ impl StreamFastApp {
     fn apply_held(&mut self, ctx: &egui::Context) {
         let hover = self.home_hover_now(ctx);
         if let Some(manifest) = self.held_manifest.take() {
-            if self.manifest_change_waits(&manifest, hover.as_ref()) {
+            if self.manifest_change_waits(&manifest, hover.as_ref(), ctx.screen_rect().size()) {
                 self.held_manifest = Some(manifest);
             } else {
                 self.apply_manifest(manifest, true, false);
@@ -5295,7 +5306,7 @@ impl StreamFastApp {
     fn held_ready_exists(&self, ctx: &egui::Context) -> bool {
         let hover = self.home_hover_now(ctx);
         if let Some(manifest) = self.held_manifest.as_ref() {
-            if !self.manifest_change_waits(manifest, hover.as_ref()) {
+            if !self.manifest_change_waits(manifest, hover.as_ref(), ctx.screen_rect().size()) {
                 return true;
             }
         }
@@ -15362,7 +15373,8 @@ mod tests {
                 Some((r, t))
             })
             .expect("no row header painted");
-        let pitch = crate::home_view::CATALOG_ROW_H + theme::SECTION_GAP;
+        let pitch = catalog_row_h(size) + theme::SECTION_GAP;
+        let poster = theme::poster_size(size);
         let header_top = header.rect.center().y - theme::MIN_HIT * 0.5;
         let scroll_y = base_header_top0 + row as f32 * pitch - header_top;
         let margin = 8.0_f32;
@@ -15382,10 +15394,10 @@ mod tests {
             let top = cards_top0 + r as f32 * pitch - scroll_y;
             for c in 0..60 {
                 let left =
-                    base_left + c as f32 * (theme::POSTER_W + theme::POSTER_GAP_DESKTOP);
+                    base_left + c as f32 * (poster.x + theme::POSTER_GAP_DESKTOP);
                 let rect = Rect::from_min_size(
                     Pos2::new(left, top),
-                    Vec2::new(theme::POSTER_W, theme::POSTER_H),
+                    poster,
                 );
                 if rect.intersects(near) {
                     expected.insert(format!("id{r:02}_{c:02}"));

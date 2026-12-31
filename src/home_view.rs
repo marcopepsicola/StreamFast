@@ -22,9 +22,10 @@ use crate::widgets::{
 /// Least sideways reach of a row's near rectangle, at least one arrow step.
 pub(crate) const NEAR_CARDS_W: f32 = 680.0;
 
-/// Height of one catalog row: header, title gap and poster.
-pub(crate) const CATALOG_ROW_H: f32 =
-    theme::MIN_HIT + theme::ROW_TITLE_GAP + theme::POSTER_H;
+/// Height of one catalog row: header, title gap and poster for a window of `screen` points.
+pub(crate) fn catalog_row_h(screen: Vec2) -> f32 {
+    theme::MIN_HIT + theme::ROW_TITLE_GAP + theme::poster_size(screen).y
+}
 
 /// One arrow step of a row: 0.8 of the view width.
 fn row_step(view_width: f32) -> f32 {
@@ -486,6 +487,7 @@ fn draw_placeholder_row(
     };
     let _ = draw_row_header(ui, row_id, title, false, edges, view_width, pad);
     ui.add_space(theme::ROW_TITLE_GAP);
+    let poster = theme::poster_size(ui.ctx().screen_rect().size());
     let parent_clip = ui.clip_rect();
     let near = near_rect_for(
         parent_clip,
@@ -493,12 +495,12 @@ fn draw_placeholder_row(
         NEAR_AHEAD_VIEW,
     );
     let strip_rect =
-        Rect::from_min_size(ui.cursor().min, Vec2::new(view_width, theme::POSTER_H));
+        Rect::from_min_size(ui.cursor().min, Vec2::new(view_width, poster.y));
     if !strip_rect.intersects(near) {
-        let _ = ui.allocate_space(Vec2::new(view_width, theme::POSTER_H));
+        let _ = ui.allocate_space(Vec2::new(view_width, poster.y));
         return None;
     }
-    let (_, strip) = ui.allocate_space(Vec2::new(view_width, theme::POSTER_H));
+    let (_, strip) = ui.allocate_space(Vec2::new(view_width, poster.y));
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .id_salt(("catalog_row_placeholder", row_id))
@@ -508,11 +510,11 @@ fn draw_placeholder_row(
     child.set_clip_rect(strip.intersect(parent_clip));
     child.spacing_mut().item_spacing = Vec2::ZERO;
     child.add_space(pad);
-    let card_size = Vec2::new(theme::POSTER_W, theme::POSTER_H);
+    let card_size = poster;
     let mut index = 0usize;
     loop {
         if show_top10 {
-            child.add_space(rank_width(index + 1));
+            child.add_space(rank_width(index + 1, poster.y));
         }
         if child.cursor().min.x >= strip.right() {
             break;
@@ -541,6 +543,7 @@ pub(crate) fn draw_catalog_row(
     let Some(items) = items else {
         return draw_placeholder_row(ui, row_id, title, show_top10, view_width, pad);
     };
+    let poster = theme::poster_size(ui.ctx().screen_rect().size());
     let shown = if show_top10 {
         &items[..items.len().min(10)]
     } else {
@@ -549,29 +552,29 @@ pub(crate) fn draw_catalog_row(
     let count = shown.len();
     let gaps = count.saturating_sub(1) as f32;
     let ranks_w: f32 = if show_top10 {
-        (1..=count).map(rank_width).sum()
+        (1..=count).map(|rank| rank_width(rank, poster.y)).sum()
     } else {
         0.0
     };
     let content_w =
-        2.0 * pad + count as f32 * theme::POSTER_W + gaps * theme::POSTER_GAP_DESKTOP + ranks_w;
+        2.0 * pad + count as f32 * poster.x + gaps * theme::POSTER_GAP_DESKTOP + ranks_w;
     let mut clicked = None;
     let title_clicked = home_row(ui, row_id, title, true, content_w, offsets, |ui, near| {
         let cards_w = (content_w - 2.0 * pad).max(0.0);
         let strip =
-            Rect::from_min_size(ui.cursor().min, Vec2::new(cards_w, theme::POSTER_H));
+            Rect::from_min_size(ui.cursor().min, Vec2::new(cards_w, poster.y));
         if !strip.intersects(near) {
-            let _ = ui.allocate_space(Vec2::new(cards_w, theme::POSTER_H));
+            let _ = ui.allocate_space(Vec2::new(cards_w, poster.y));
             return;
         }
-        let card_size = Vec2::new(theme::POSTER_W, theme::POSTER_H);
+        let card_size = poster;
         let mut first = true;
         for (index, item) in shown.iter().enumerate() {
             if !first {
                 ui.add_space(theme::POSTER_GAP_DESKTOP);
             }
             first = false;
-            if show_top10 && rank_number(ui, index + 1, theme::POSTER_H).clicked() {
+            if show_top10 && rank_number(ui, index + 1, poster.y).clicked() {
                 clicked = Some(item.id.clone());
             }
             if draw_poster_card(ui, item, images, Priority::Visible, near, card_size, false) {
@@ -596,12 +599,13 @@ pub(crate) fn draw_poster_grid(
 ) -> Option<String> {
     let mut clicked = None;
     let gap = theme::POSTER_GAP_DESKTOP;
+    let base = theme::poster_size(ui.ctx().screen_rect().size());
     let avail = (ui.available_width() - pad * 2.0).max(240.0);
-    let cols = ((avail + gap) / (theme::POSTER_W + gap)).round().max(2.0) as usize;
+    let cols = ((avail + gap) / (base.x + gap)).floor().max(2.0) as usize;
     let card_w = ((avail - gap * (cols.saturating_sub(1) as f32)) / cols as f32)
         .floor()
-        .clamp(140.0, 260.0);
-    let poster_h = (card_w * theme::POSTER_H / theme::POSTER_W).round();
+        .max(140.0);
+    let poster_h = (card_w * base.y / base.x).round();
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         let total = items.len().div_ceil(cols);
