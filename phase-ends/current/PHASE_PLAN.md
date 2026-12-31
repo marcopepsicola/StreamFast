@@ -156,7 +156,7 @@ Da R2.5-001, R2.5-002, R2.5-003, R2.5-004, con i punti principali riletti nel co
 - T11 | done | title: Correzioni e prova completa: applicare le sue osservazioni, misurare e preparare l'exe | coder: opencode-go/deepseek | deps: T10 | files: src/, README.md, HOW_WE_WORK.md | verify: "$HOME/.cargo/bin/cargo.exe" test | reads: T10, phase-ends/phase-2.4/tasks/T8.md | done-when: ogni osservazione di T10 è applicata, o c'è scritto perché no, con l'immagine rifatta; `cargo test` è verde e `--smoke-test` passa sull'exe `target/trial-2.5/release/streamfast.exe`; `speed_home_frame` e `speed_film_scroll` non sono peggiori di prima della fase; il riassunto ha l'elenco breve delle prove per lo sviluppatore
   Le misure si confrontano con il codice di `f44056f`, alternando le due versioni.
   Prove per lui, in italiano semplice, con l'exe a percorso intero: giro di tutte le schermate, impostazioni con l'elenco dei cataloghi fino in fondo, scheda di un film e di una serie, versioni, un video con ogni comando, cambio profilo. "Disconnetti" solo se vuole rifare l'accesso. Questo exe prende il posto di quello della 2.4.
-- T12 | next | title: Phase cleanup: move what the repo still needs out of .run/2.5/ | coder: none | deps: T11 | done-when: ciò che serve ancora da `.run/2.5/` è al suo posto nel repo; nessuna immagine delle schermate è seguita da git; le tecniche nuove sono nel cookbook; `assets/libmpv-2.dll` non c'è; le cartelle `target/trial*` sono intatte
+- T12 | done | title: Phase cleanup: move what the repo still needs out of .run/2.5/ | coder: none | deps: T11 | done-when: ciò che serve ancora da `.run/2.5/` è al suo posto nel repo; nessuna immagine delle schermate è seguita da git; le tecniche nuove sono nel cookbook; `assets/libmpv-2.dll` non c'è; le cartelle `target/trial*` sono intatte
 
 ## Risks
 
@@ -190,3 +190,4 @@ Da R2.5-001, R2.5-002, R2.5-003, R2.5-004, con i punti principali riletti nel co
 - 2026-12-31 router: T14 next -> done
 - 2026-12-31 router: T10 next -> done
 - 2026-12-31 router: T11 next -> done
+- 2026-12-31 router: T12 next -> done
