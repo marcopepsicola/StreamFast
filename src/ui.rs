@@ -3033,7 +3033,7 @@ impl StreamFastApp {
             .id_salt(("browse_scroll", self.nav, search_active))
             .auto_shrink([false, false])
             .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden);
-        if reset_scroll {
+        if reset_scroll && search_active {
             scroll_area = scroll_area.vertical_scroll_offset(0.0);
         }
         let out = scroll_area
