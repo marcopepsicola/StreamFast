@@ -7,6 +7,7 @@ pub mod fixtures;
 pub mod aiostreams;
 pub mod web_address;
 pub mod stream_prep;
+pub mod start_timing;
 pub mod mock_server;
 pub mod mock_jellyfin;
 pub mod player;

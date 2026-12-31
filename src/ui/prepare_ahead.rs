@@ -8,6 +8,7 @@ use std::time::Instant;
 use eframe::egui;
 
 use crate::aiostreams;
+use crate::start_timing as timing_log;
 use crate::stream_prep::{Gate, Wanted};
 use crate::types::{PlaybackState, PlayerStatus, StreamVersion};
 
@@ -34,10 +35,11 @@ impl StreamFastApp {
             return;
         };
         let item_id = target.item_id.clone();
+        self.start_timing.target_became(&item_id, now);
         // Runs every frame while the video plays: only the chosen address is copied.
         if let Some(list) = self.streams_cache.get(&item_id) {
-            if let Some(url) = self.version_to_prepare(&item_id, list) {
-                self.prepare_url(url, now, ctx);
+            if let Some((idx, url)) = self.version_to_prepare(&item_id, list, now) {
+                self.prepare_url(&item_id, idx as u32 + 1, url, now, ctx);
             }
             return;
         }
@@ -49,6 +51,8 @@ impl StreamFastApp {
         match self.prep.list_gate(&item_id, now) {
             Gate::Now => {
                 self.prep.list_started(&item_id, now);
+                self.start_timing
+                    .list_asked(&item_id, timing_log::ListSource::Ahead, now);
                 self.prep_list_asked = Some(item_id.clone());
                 let Some(client) = self.client.as_ref().map(Arc::clone) else {
                     return;
@@ -67,7 +71,14 @@ impl StreamFastApp {
                     ctx.request_repaint();
                 });
             }
-            Gate::At(t) => ctx.request_repaint_after(t.saturating_duration_since(now)),
+            Gate::At(t) => {
+                self.start_timing.not_prepared(
+                    &item_id,
+                    timing_log::NotPreparedReason::WaitingLimits,
+                    now,
+                );
+                ctx.request_repaint_after(t.saturating_duration_since(now));
+            }
             Gate::No => {}
         }
     }
@@ -110,22 +121,77 @@ impl StreamFastApp {
 
     /// The remembered version, or the first when none is remembered, only if it is ready:
     /// opening one that is not ready would start a real download.
-    fn version_to_prepare(&self, item_id: &str, list: &[StreamVersion]) -> Option<String> {
+    fn version_to_prepare(
+        &self,
+        item_id: &str,
+        list: &[StreamVersion],
+        now: Instant,
+    ) -> Option<(usize, String)> {
         let idx = match self.last_version_for(item_id) {
-            Some(last) => find_last_version(list, last)?,
+            Some(last) => match find_last_version(list, last) {
+                Some(idx) => idx,
+                None => {
+                    self.start_timing.not_prepared(
+                        item_id,
+                        timing_log::NotPreparedReason::RememberedMissing,
+                        now,
+                    );
+                    return None;
+                }
+            },
             None => 0,
         };
-        let version = list.get(idx)?;
-        aiostreams::ready_on_server(version).then(|| version.url.clone())
+        let Some(version) = list.get(idx) else {
+            self.start_timing.not_prepared(
+                item_id,
+                timing_log::NotPreparedReason::NoVersion,
+                now,
+            );
+            return None;
+        };
+        if !aiostreams::ready_on_server(version) {
+            self.start_timing.not_prepared(
+                item_id,
+                timing_log::NotPreparedReason::NotReady,
+                now,
+            );
+            return None;
+        }
+        if !self.start_timing.is_off() {
+            let ready = match version.server_cached {
+                Some(true) => timing_log::ServerReady::Yes,
+                Some(false) => timing_log::ServerReady::No,
+                None => timing_log::ServerReady::Unknown,
+            };
+            let address = super::timing_address_class(&self.base_url, &version.url);
+            self.start_timing.prepare_choice(
+                item_id,
+                idx as u32 + 1,
+                ready,
+                version.is_cached,
+                address,
+                now,
+            );
+        }
+        Some((idx, version.url.clone()))
     }
 
-    fn prepare_url(&mut self, url: String, now: Instant, ctx: &egui::Context) {
+    fn prepare_url(
+        &mut self,
+        item_id: &str,
+        version_no: u32,
+        url: String,
+        now: Instant,
+        ctx: &egui::Context,
+    ) {
         match self.prep.open_gate(&url, now) {
             Gate::Now => {
                 let Some(client) = self.client.as_ref().map(Arc::clone) else {
                     return;
                 };
                 let (id, cancel) = self.prep.open_started(&url, now);
+                self.start_timing
+                    .preparation_started(item_id, version_no, id, now);
                 let tx = self.tx.clone();
                 let ctx = ctx.clone();
                 thread::spawn(move || {
@@ -134,8 +200,21 @@ impl StreamFastApp {
                     ctx.request_repaint();
                 });
             }
-            Gate::At(t) => ctx.request_repaint_after(t.saturating_duration_since(now)),
-            Gate::No => {}
+            Gate::At(t) => {
+                self.start_timing.not_prepared(
+                    item_id,
+                    timing_log::NotPreparedReason::WaitingLimits,
+                    now,
+                );
+                ctx.request_repaint_after(t.saturating_duration_since(now));
+            }
+            Gate::No => {
+                self.start_timing.not_prepared(
+                    item_id,
+                    timing_log::NotPreparedReason::AlreadyPrepared,
+                    now,
+                );
+            }
         }
     }
 

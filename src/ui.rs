@@ -30,6 +30,7 @@ use crate::saved_home;
 use crate::saved_series::{Reached, Target};
 use crate::server_reports::{Report, ReportSchedule};
 use crate::start_screen::StartScreen;
+use crate::start_timing as timing_log;
 use crate::stream_prep::StreamPrep;
 use crate::home_view::{
     draw_banner, draw_catalog_row, draw_continue_row, draw_poster_grid, page_message, page_title,
@@ -162,6 +163,31 @@ enum View {
     Profiles,
     Browse,
     Player,
+}
+
+fn timing_log_path() -> Option<PathBuf> {
+    cache::cache_dir()
+        .and_then(|dir| dir.parent().map(|parent| parent.to_path_buf()))
+        .map(|dir| dir.join("tempi-avvio.log"))
+}
+
+fn build_start_timing(mode: AppMode, prepare_ahead: bool) -> timing_log::StartTiming {
+    if cfg!(feature = "timing-log") && mode == AppMode::Normal {
+        if let Some(path) = timing_log_path() {
+            return timing_log::StartTiming::to_file(path, prepare_ahead);
+        }
+    }
+    timing_log::StartTiming::off()
+}
+
+fn timing_address_class(base_url: &str, url: &str) -> timing_log::AddressClass {
+    match aiostreams::address_kind(base_url, url) {
+        Some(aiostreams::AddressKind::Playback) => timing_log::AddressClass::Playback,
+        Some(aiostreams::AddressKind::Proxy) => timing_log::AddressClass::Proxy,
+        Some(aiostreams::AddressKind::Server) => timing_log::AddressClass::Server,
+        Some(aiostreams::AddressKind::Other) => timing_log::AddressClass::External,
+        None => timing_log::AddressClass::Other,
+    }
 }
 
 /// One block of the Home whose position under the mouse must stay put while answers arrive.
@@ -524,6 +550,8 @@ pub struct StreamFastApp {
     pending_auto_play_item_id: Option<String>,
     // Asking versions ahead and preparing one stream; never changes what is shown.
     prep: StreamPrep,
+    // Timing log from the title sheet to the first picture; off unless enabled.
+    start_timing: timing_log::StartTiming,
     prep_list_asked: Option<String>,
     prep_next: Option<(String, String)>,
     prep_next_loaded_for: Option<String>,
@@ -653,6 +681,7 @@ impl StreamFastApp {
             (String::new(), String::new(), String::new(), None)
         };
 
+        let start_timing = build_start_timing(mode, prepare_ahead);
         let catalogs_dir = if mode == AppMode::Normal {
             cache::cache_dir()
         } else {
@@ -880,6 +909,7 @@ impl StreamFastApp {
             streams_fetching_id: None,
             pending_auto_play_item_id: None,
             prep: StreamPrep::new(),
+            start_timing,
             prep_list_asked: None,
             prep_next: None,
             prep_next_loaded_for: None,
@@ -1762,10 +1792,21 @@ impl StreamFastApp {
         self.clear_series_state();
         self.series_last_pointer = ctx.input(|i| i.pointer.hover_pos());
 
+        let timing_now = Instant::now();
         if let Some(item) = self.items_by_id.get(&item_id).cloned() {
             if is_series(&item.media_type) {
+                self.start_timing.series_sheet_opened();
                 self.open_series(&item.id, ctx);
+                if !self.start_timing.is_off() {
+                    if let Some(episode) = self.reached_episode_id.clone() {
+                        self.start_timing.target_became(&episode, Instant::now());
+                    }
+                }
+            } else {
+                self.start_timing.sheet_opened(&item_id, timing_now);
             }
+        } else {
+            self.start_timing.sheet_opened(&item_id, timing_now);
         }
         ctx.request_repaint();
     }
@@ -2048,6 +2089,19 @@ impl StreamFastApp {
         from_resume: bool,
         ctx: &egui::Context,
     ) {
+        if !self.start_timing.is_off() {
+            let state = if self.streams_cache.contains_key(item_id) {
+                timing_log::RiproduciState::AlreadyArrived
+            } else if self.streams_fetching_id.as_deref() == Some(item_id)
+                || self.prep.list_in_flight(item_id)
+            {
+                timing_log::RiproduciState::InArrival
+            } else {
+                timing_log::RiproduciState::ToAsk
+            };
+            self.start_timing
+                .riproduci_pressed(item_id, state, Instant::now());
+        }
         self.streams_error = None;
         self.start_screen = None;
         self.versions_modal_title = label.to_string();
@@ -2117,6 +2171,8 @@ impl StreamFastApp {
         }
         self.streams_fetching_id = Some(item_id.to_string());
         self.prep.note_user_list(Instant::now());
+        self.start_timing
+            .list_asked(item_id, timing_log::ListSource::FromPlay, Instant::now());
 
         let gen = self.generation;
         let client = Arc::clone(client);
@@ -2211,6 +2267,29 @@ impl StreamFastApp {
         self.watch_use = new_use;
         if !switching_version || self.play_reports.is_none() {
             self.play_reports = Some(ReportSchedule::new());
+        }
+        if !self.start_timing.is_off() {
+            if let Some(item_id) = self.versions_item_id.as_deref() {
+                let version_no = idx
+                    .map(|i| i as u32 + 1)
+                    .or_else(|| {
+                        self.streams
+                            .iter()
+                            .position(|s| s.url == stream.url)
+                            .map(|i| i as u32 + 1)
+                    })
+                    .unwrap_or(0);
+                let address = timing_address_class(&self.base_url, &stream.url);
+                let resumed = self.pending_start_secs.is_some();
+                self.start_timing.video_started(
+                    item_id,
+                    version_no,
+                    address,
+                    self.prepare_ahead,
+                    resumed,
+                    Instant::now(),
+                );
+            }
         }
 
         if let Err(e) = self.player.open(&stream.url) {
@@ -2721,10 +2800,23 @@ impl StreamFastApp {
                     self.series_next_up_loaded(&series_id, res, ctx);
                 }
                 WorkerMsg::StreamPrepared { id, outcome } => {
-                    self.prep.open_finished(id, outcome, Instant::now());
+                    let now = Instant::now();
+                    self.prep.open_finished(id, outcome, now);
+                    let result = match outcome {
+                        aiostreams::PrepareOutcome::Ready => timing_log::PrepareResult::Ready,
+                        aiostreams::PrepareOutcome::Failed => timing_log::PrepareResult::Failed,
+                        aiostreams::PrepareOutcome::Cancelled => {
+                            timing_log::PrepareResult::Cancelled
+                        }
+                        aiostreams::PrepareOutcome::NotOurs => {
+                            timing_log::PrepareResult::NotSuitable
+                        }
+                    };
+                    self.start_timing.preparation_finished(id, result, now);
                 }
                 WorkerMsg::StreamsLoaded { gen, item_id, res } if gen == self.generation => {
-                    self.prep.list_finished(&item_id, res.is_ok(), Instant::now());
+                    let now = Instant::now();
+                    self.prep.list_finished(&item_id, res.is_ok(), now);
                     if self.streams_fetching_id.as_deref() == Some(&item_id) {
                         self.streams_fetching_id = None;
                     }
@@ -2747,6 +2839,7 @@ impl StreamFastApp {
                     }
                     match res {
                         Ok(streams) => {
+                            self.start_timing.list_arrived(&item_id, streams.len(), now);
                             if is_selected || is_auto_play {
                                 self.streams_error = None;
                             }
@@ -2810,6 +2903,7 @@ impl StreamFastApp {
                             }
                         }
                         Err(e) => {
+                            self.start_timing.list_failed(&item_id, now);
                             if is_resume_start {
                                 self.start_screen = None;
                                 self.show_versions_modal = true;
@@ -2946,6 +3040,18 @@ impl StreamFastApp {
         }
         self.save_watch_point(&status);
         self.send_server_report(&status, Instant::now(), ctx);
+        if !self.start_timing.is_off() {
+            let first_picture =
+                self.video_frames_received > 0 || self.player.frame_shown();
+            let played = matches!(
+                status.state,
+                PlaybackState::Playing | PlaybackState::Paused
+            );
+            let errored = self.player_error.is_some()
+                || matches!(status.state, PlaybackState::Error(_));
+            self.start_timing
+                .player_progress(played, first_picture, errored, Instant::now());
+        }
         if matches!(status.state, PlaybackState::Loading | PlaybackState::Playing) {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
@@ -4769,6 +4875,7 @@ impl StreamFastApp {
             self.is_fullscreen = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         }
+        self.start_timing.player_left(Instant::now());
         self.player.stop();
         self.video_texture = None;
         self.seek_drag_secs = None;
@@ -6748,6 +6855,7 @@ mod tests {
             streams_fetching_id: None,
             pending_auto_play_item_id: None,
             prep: StreamPrep::new(),
+            start_timing: timing_log::StartTiming::off(),
             prep_list_asked: None,
             prep_next: None,
             prep_next_loaded_for: None,
@@ -18831,5 +18939,6 @@ mod tests {
     mod saved_start;
     mod series_open;
     mod prepare_ahead;
+    mod start_timing_log;
     mod still_mouse;
 }

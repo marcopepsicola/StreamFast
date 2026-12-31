@@ -27,8 +27,8 @@ fn temp_prep_dir(tag: &str) -> PathBuf {
 }
 
 /// Local server: Stremio streams, a 307 playback path, and series meta.
-struct PrepServer {
-    base_url: String,
+pub(super) struct PrepServer {
+    pub(super) base_url: String,
     requests: Arc<Mutex<Vec<String>>>,
     release_streams: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
@@ -43,11 +43,11 @@ const META_VIDEOS: &str = r#"{"meta":{"videos":[
 ]}}"#;
 
 impl PrepServer {
-    fn start(ready: bool, redirect_base: &str) -> Self {
+    pub(super) fn start(ready: bool, redirect_base: &str) -> Self {
         Self::start_with(ready, redirect_base, false)
     }
 
-    fn start_external(ready: bool, redirect_base: &str) -> Self {
+    pub(super) fn start_external(ready: bool, redirect_base: &str) -> Self {
         Self::start_with(ready, redirect_base, true)
     }
 
@@ -175,18 +175,18 @@ impl PrepServer {
         self.release_streams.store(true, Ordering::Relaxed);
     }
 
-    fn paths(&self) -> Vec<String> {
+    pub(super) fn paths(&self) -> Vec<String> {
         self.requests.lock().unwrap().clone()
     }
 
-    fn stream_paths(&self) -> Vec<String> {
+    pub(super) fn stream_paths(&self) -> Vec<String> {
         self.paths()
             .into_iter()
             .filter(|p| p.contains("/stream/"))
             .collect()
     }
 
-    fn playback_paths(&self) -> Vec<String> {
+    pub(super) fn playback_paths(&self) -> Vec<String> {
         self.paths()
             .into_iter()
             .filter(|p| p.contains("/api/v1/debrid/playback/"))
@@ -289,7 +289,7 @@ fn near_end() -> PlayerStatus {
     status
 }
 
-fn pump_until(
+pub(super) fn pump_until(
     app: &mut StreamFastApp,
     ctx: &egui::Context,
     status: &PlayerStatus,
@@ -310,7 +310,7 @@ fn pump_until(
     }
 }
 
-fn pump_for(app: &mut StreamFastApp, ctx: &egui::Context, status: &PlayerStatus, span: Duration) {
+pub(super) fn pump_for(app: &mut StreamFastApp, ctx: &egui::Context, status: &PlayerStatus, span: Duration) {
     let deadline = Instant::now() + span;
     loop {
         app.step_prepare(status, ctx);
