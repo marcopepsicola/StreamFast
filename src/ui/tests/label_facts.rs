@@ -1793,7 +1793,7 @@ fn disconnect_login_and_cache_clear_keep_the_facts_cap_and_file_clean() {
         click_painted_text(&mut app, &ctx, "Svuota cache");
         assert!(!path.exists(), "Svuota cache did not delete tmdb-labels.json");
         let started = Instant::now();
-        while started.elapsed() < Duration::from_millis(900) {
+        while started.elapsed() < Duration::from_millis(5300) {
             let _ = frame(&mut app, &ctx, Vec::new());
             thread::sleep(Duration::from_millis(15));
         }

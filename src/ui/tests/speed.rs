@@ -7,6 +7,10 @@ use eframe::egui;
 
 use crate::mock_jellyfin::MockJellyfinServer;
 use crate::theme;
+use crate::tmdb::TmdbKeyState;
+
+use super::label_facts::is_facts_path;
+use super::tmdb_fallback::{api_requests, fake_hosts, request_path, wait_key_state};
 
 use super::*;
 
@@ -364,14 +368,29 @@ struct HomeReport {
     pairs_missing: u64,
     pairs_total: u64,
     ms_after_stop: f64,
+    facts_requests: usize,
 }
 
-fn run_home_scroll(speed: f32) -> HomeReport {
+fn facts_request_count(server: &MockJellyfinServer) -> usize {
+    api_requests(server)
+        .into_iter()
+        .filter(|r| is_facts_path(request_path(&r.target)))
+        .count()
+}
+
+fn run_home_scroll(speed: f32, labels_on: bool, with_tmdb: bool) -> HomeReport {
     let server = MockJellyfinServer::start().expect("start mock jellyfin");
     configure_speed_server(&server);
     let ctx = egui::Context::default();
     let mut app = speed_test_app(&server);
+    app.poster_labels_enabled = labels_on;
+    if with_tmdb {
+        app.tmdb_hosts = Some(fake_hosts(&server));
+    }
     app.connect(&ctx);
+    if with_tmdb {
+        wait_key_state(&mut app, &ctx, |s| matches!(s, TmdbKeyState::Present(_)));
+    }
     let size = window_size();
     let screen = Rect::from_min_size(Pos2::ZERO, size);
     wait_at_rest(&ctx, &mut app, &server, NavFilter::Home);
@@ -483,6 +502,20 @@ fn run_home_scroll(speed: f32) -> HomeReport {
         stats.pictures.pairs_total > 0 && stats.pictures.any_picture,
         "no poster picture arrived in view"
     );
+    if with_tmdb {
+        // After the stop keep drawing for 2 s so the posters left in view can ask.
+        let draw_until = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < draw_until {
+            let now = Instant::now();
+            if now < next_frame {
+                thread::sleep(next_frame - now);
+            }
+            let frame_start = Instant::now();
+            let _ = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
+            next_frame = frame_start + FRAME_INTERVAL;
+        }
+    }
+    let facts_requests = facts_request_count(&server);
     HomeReport {
         placeholder_rows: stats.seen_placeholder_rows.len(),
         ms_with_any_placeholder: stats.ms_with_any_placeholder,
@@ -491,12 +524,13 @@ fn run_home_scroll(speed: f32) -> HomeReport {
         pairs_missing: stats.pictures.pairs_missing,
         pairs_total: stats.pictures.pairs_total,
         ms_after_stop,
+        facts_requests,
     }
 }
 
 fn print_home_line(label: &str, r: &HomeReport) {
     println!(
-        "SPEED home_scroll {label}: righe segnaposto in vista {}, ms con una riga segnaposto in vista {:.1}, attesa massima di una riga {:.1} ms, schede senza immagine {:.1}% ({}/{}), ms dopo lo stop per tutte le immagini in vista {:.1}",
+        "SPEED home_scroll {label}: righe segnaposto in vista {}, ms con una riga segnaposto in vista {:.1}, attesa massima di una riga {:.1} ms, schede senza immagine {:.1}% ({}/{}), ms dopo lo stop per tutte le immagini in vista {:.1}, richieste facts {}",
         r.placeholder_rows,
         r.ms_with_any_placeholder,
         r.longest_row_ms,
@@ -504,6 +538,7 @@ fn print_home_line(label: &str, r: &HomeReport) {
         r.pairs_missing,
         r.pairs_total,
         r.ms_after_stop,
+        r.facts_requests,
     );
 }
 
@@ -516,24 +551,65 @@ fn speed_home_scroll() {
     ] {
         let mut runs = Vec::new();
         for run in 1..=3 {
-            let report = run_home_scroll(speed);
+            let report = run_home_scroll(speed, true, false);
             print_home_line(&format!("{label} corsa {run}"), &report);
             runs.push(report);
         }
-        let median = HomeReport {
-            placeholder_rows: median_usize(runs.iter().map(|r| r.placeholder_rows).collect()),
-            ms_with_any_placeholder: median_f64(
-                runs.iter().map(|r| r.ms_with_any_placeholder).collect(),
-            ),
-            longest_row_ms: median_f64(runs.iter().map(|r| r.longest_row_ms).collect()),
-            share_without_picture: median_f64(
-                runs.iter().map(|r| r.share_without_picture).collect(),
-            ),
-            pairs_missing: median_u64(runs.iter().map(|r| r.pairs_missing).collect()),
-            pairs_total: median_u64(runs.iter().map(|r| r.pairs_total).collect()),
-            ms_after_stop: median_f64(runs.iter().map(|r| r.ms_after_stop).collect()),
-        };
+        let median = median_home_report(&runs);
         print_home_line(&format!("{label} mediana"), &median);
+    }
+}
+
+fn median_home_report(runs: &[HomeReport]) -> HomeReport {
+    HomeReport {
+        placeholder_rows: median_usize(runs.iter().map(|r| r.placeholder_rows).collect()),
+        ms_with_any_placeholder: median_f64(
+            runs.iter().map(|r| r.ms_with_any_placeholder).collect(),
+        ),
+        longest_row_ms: median_f64(runs.iter().map(|r| r.longest_row_ms).collect()),
+        share_without_picture: median_f64(runs.iter().map(|r| r.share_without_picture).collect()),
+        pairs_missing: median_u64(runs.iter().map(|r| r.pairs_missing).collect()),
+        pairs_total: median_u64(runs.iter().map(|r| r.pairs_total).collect()),
+        ms_after_stop: median_f64(runs.iter().map(|r| r.ms_after_stop).collect()),
+        facts_requests: median_usize(runs.iter().map(|r| r.facts_requests).collect()),
+    }
+}
+
+#[test]
+#[ignore = "timing: run by hand, see HOW_WE_WORK.md"]
+fn speed_home_scroll_tmdb() {
+    let label = "2500 px/s";
+    let mut off_runs = Vec::new();
+    let mut on_runs = Vec::new();
+    for run in 1..=3 {
+        for (labels_on, tag) in [(false, "etichette spente"), (true, "etichette accese")] {
+            let report =
+                run_home_scroll(SCROLL_SPEED_FAST_PX_PER_S, labels_on, true);
+            if labels_on {
+                assert!(
+                    report.facts_requests > 0,
+                    "labels on asked no facts (run {run})"
+                );
+            } else {
+                assert_eq!(
+                    report.facts_requests, 0,
+                    "labels off asked facts (run {run})"
+                );
+            }
+            print_home_line(&format!("{label} {tag} corsa {run}"), &report);
+            if labels_on {
+                on_runs.push(report);
+            } else {
+                off_runs.push(report);
+            }
+        }
+    }
+    for (tag, runs) in [
+        ("etichette spente", &off_runs),
+        ("etichette accese", &on_runs),
+    ] {
+        let median = median_home_report(runs);
+        print_home_line(&format!("{label} {tag} mediana"), &median);
     }
 }
 
