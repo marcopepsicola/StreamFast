@@ -6552,13 +6552,25 @@ fn stream_matches_filter(stream: &StreamVersion, filter_q: &str) -> bool {
         hay.push(' ');
         hay.push_str(sz);
     }
+    let push_lang_terms = |hay: &mut String, lang: &str, prefix: &str| {
+        hay.push_str(prefix);
+        hay.push_str(lang);
+        let badge = crate::languages::badge_text(lang);
+        if badge != lang {
+            hay.push_str(prefix);
+            hay.push_str(badge);
+        }
+        let norm = crate::aiostreams::normalize_lang_code(lang);
+        if norm != lang {
+            hay.push_str(prefix);
+            hay.push_str(&norm);
+        }
+    };
     for l in &stream.probed_audio_langs {
-        hay.push(' ');
-        hay.push_str(l);
+        push_lang_terms(&mut hay, l, " ");
     }
     for l in &stream.probed_sub_langs {
-        hay.push_str(" sub ");
-        hay.push_str(l);
+        push_lang_terms(&mut hay, l, " sub ");
     }
     hay.to_ascii_lowercase().contains(&q)
 }
@@ -6604,6 +6616,13 @@ fn prioritize_sub_langs(langs: &[String], preferred_sub: &str) -> (Vec<String>, 
         }
         for l in langs {
             if l.eq_ignore_ascii_case(wanted) && !ordered.iter().any(|x: &String| x == l) {
+                ordered.push(l.clone());
+            }
+        }
+        for l in langs {
+            if crate::aiostreams::normalize_lang_code(l).eq_ignore_ascii_case(wanted)
+                && !ordered.iter().any(|x: &String| x == l)
+            {
                 ordered.push(l.clone());
             }
         }
@@ -6699,14 +6718,14 @@ fn find_sub_section(raw: &str) -> Option<&str> {
     find_sub_section_pos(raw).map(|pos| &raw[pos..])
 }
 
-fn find_word_pos(haystack_upper: &str, token: &str) -> Option<usize> {
-    let bytes = haystack_upper.as_bytes();
+fn find_word_pos(haystack: &str, token: &str) -> Option<usize> {
+    let bytes = haystack.as_bytes();
     let t_bytes = token.as_bytes();
     if t_bytes.is_empty() || bytes.len() < t_bytes.len() {
         return None;
     }
     let mut start = 0;
-    while let Some(pos) = haystack_upper[start..].find(token) {
+    while let Some(pos) = haystack[start..].find(token) {
         let idx = start + pos;
         let left_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
         let right_idx = idx + t_bytes.len();
@@ -6770,8 +6789,8 @@ fn clean_display_text(s: &str) -> String {
         .join("  |  ")
 }
 
-fn contains_word(haystack_upper: &str, token: &str) -> bool {
-    find_word_pos(haystack_upper, token).is_some()
+fn contains_word(haystack: &str, token: &str) -> bool {
+    find_word_pos(haystack, token).is_some()
 }
 
 /// Matches a 2-letter ISO 639-1 tag only when explicitly tagged (bracketed,
@@ -6819,30 +6838,60 @@ fn contains_explicit_lang_tag(text: &str, code2: &str) -> bool {
 }
 
 pub(crate) fn detect_languages(text: &str) -> Vec<String> {
-    let upper = text.to_ascii_uppercase();
+    detect_title_languages(text, false)
+}
+
+/// Every whole-word match of `needle` in `lower` is blanked in place in both
+/// strings (same byte length), so a region row (PT-BR, ES-419) consumes its
+/// own phrase before the base row (PT, ES) is tested.
+fn blank_word_matches(lower: &mut String, original: &mut String, needle: &str) {
+    let mut from = 0;
+    while from <= lower.len() {
+        let Some(rel) = find_word_pos(&lower[from..], needle) else {
+            break;
+        };
+        let idx = from + rel;
+        let end = idx + needle.len();
+        let spaces = " ".repeat(needle.len());
+        lower.replace_range(idx..end, &spaces);
+        original.replace_range(idx..end, &spaces);
+        from = end;
+    }
+}
+
+/// Language codes detected in a stream title, in `LANGUAGES` table order.
+/// With `subs`, only spoken rows are considered and "sub<tag>" compounds match.
+pub(crate) fn detect_title_languages(text: &str, subs: bool) -> Vec<String> {
+    let mut original = text.to_string();
+    let mut lower_bytes = text.to_ascii_lowercase().into_bytes();
+    for b in &mut lower_bytes {
+        if matches!(*b, b'.' | b'_' | b'-') {
+            *b = b' ';
+        }
+    }
+    let mut lower = String::from_utf8(lower_bytes).expect("ASCII replacements keep UTF-8 valid");
     let mut out = Vec::new();
-    for (code, code2, flags, tokens) in [
-        ("IT", "IT", &["🇮🇹"][..], &["ITA", "ITALIAN", "ITALIANO"][..]),
-        ("EN", "EN", &["🇬🇧", "🇺🇸"][..], &["ENG", "ENGLISH", "INGLESE"][..]),
-        (
-            "ES",
-            "ES",
-            &["🇪🇸", "🇲🇽"][..],
-            &["SPA", "ESP", "SPANISH", "SPAGNOLO", "LATINO"][..],
-        ),
-        ("FR", "FR", &["🇫🇷"][..], &["FRA", "FRE", "FRENCH", "FRANCESE"][..]),
-        ("DE", "DE", &["🇩🇪"][..], &["DEU", "GER", "GERMAN", "DEUTSCH", "TEDESCO"][..]),
-        ("JA", "JA", &["🇯🇵"][..], &["JPN", "JAP", "JAPANESE", "GIAPPONESE"][..]),
-        ("PT", "PT", &["🇵🇹", "🇧🇷"][..], &["POR", "PORTUGUESE", "PORTOGHESE"][..]),
-        ("RU", "RU", &["🇷🇺"][..], &["RUS", "RUSSIAN", "RUSSO"][..]),
-        ("KO", "KO", &["🇰🇷"][..], &["KOR", "KOREAN", "COREANO"][..]),
-        ("ZH", "ZH", &["🇨🇳"][..], &["CHI", "ZHO", "CHINESE", "MANDARIN"][..]),
-    ] {
-        let matched = flags.iter().any(|f| text.contains(f))
-            || tokens.iter().any(|k| contains_word(&upper, k))
-            || contains_explicit_lang_tag(text, code2);
+    for row in crate::languages::LANGUAGES.iter() {
+        if !row.in_title || (subs && !row.spoken) {
+            continue;
+        }
+        let matched = (!subs && row.flags.iter().any(|f| original.contains(f)))
+            || row.names.iter().any(|n| contains_word(&lower, n))
+            || row.title_tags.iter().any(|t| contains_word(&lower, t))
+            || (subs
+                && row
+                    .title_tags
+                    .iter()
+                    .any(|t| contains_word(&lower, &format!("sub{t}"))))
+            || (!row.title_tags.is_empty()
+                && contains_explicit_lang_tag(&original, row.code));
         if matched {
-            out.push(code.to_string());
+            out.push(row.code.to_string());
+        }
+        if row.code.contains('-') {
+            for name in row.names {
+                blank_word_matches(&mut lower, &mut original, name);
+            }
         }
     }
     out
@@ -8154,7 +8203,7 @@ mod tests {
 
         let s_anime = sample_stream("AIO", "Anime.JAP.SUB.ITA.1080p");
         let t_anime = render_texts(&s_anime, "Anime.JAP.SUB.ITA.1080p");
-        assert!(t_anime.iter().any(|t| t == "JA"), "missing audio JA: {t_anime:?}");
+        assert!(t_anime.iter().any(|t| t == "JP"), "missing audio JP: {t_anime:?}");
         assert!(!t_anime.iter().any(|t| t == "IT"), "SUB.ITA must not emit audio IT: {t_anime:?}");
         assert!(t_anime.iter().any(|t| t == "SUB IT"), "missing SUB IT: {t_anime:?}");
 
@@ -8178,6 +8227,115 @@ mod tests {
             sc.probed_audio_channels = Some(ch);
             assert!(render_texts(&sc, "Movie").iter().any(|t| t == lbl));
         }
+    }
+
+    #[test]
+    fn test_title_language_table_names_match_only_their_code() {
+        for row in crate::languages::LANGUAGES.iter().filter(|r| r.in_title) {
+            for name in row.names {
+                let title = format!("Movie.2024.{}.1080p", name.replace(' ', "."));
+                let got = detect_title_languages(&title, false);
+                assert_eq!(
+                    got,
+                    vec![row.code.to_string()],
+                    "title {title} for {name} ({})",
+                    row.code
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_title_language_tags_and_false_positives() {
+        for title in [
+            "Per.Ben.Mar.Est.Ind.Lit.May.Pan.2024.1080p",
+            "[PL] [HI] [ET] [ID]",
+            "Movie.MULTI.SUBS.1080p",
+            "Original.Sin.2001.1080p",
+            "Unknown.2011.1080p",
+        ] {
+            let got = detect_title_languages(title, false);
+            assert!(got.is_empty(), "{title} should match no language: {got:?}");
+        }
+        let cases: [(&str, &[&str]); 9] = [
+            ("Movie.PT-BR.1080p", &["PT-BR"]),
+            ("[PT-BR]", &["PT-BR"]),
+            ("🇧🇷", &["PT-BR"]),
+            ("Movie.Spanish.Latino", &["ES-419"]),
+            ("Movie.LATINO", &["ES-419"]),
+            ("🇲🇽", &["ES-419"]),
+            ("Movie.LATINO.SPA", &["ES-419", "ES"]),
+            ("Hindi.Dubbed", &["HI", "DUB"]),
+            ("Dual-Audio", &["DUAL"]),
+        ];
+        for (title, expected) in cases {
+            let got = detect_title_languages(title, false);
+            let expected: Vec<String> = expected.iter().map(|s| s.to_string()).collect();
+            assert_eq!(got, expected, "title {title}");
+        }
+    }
+
+    #[test]
+    fn test_version_badges_language_table_badges() {
+        let render_texts = |s: &StreamVersion, raw: &str| -> Vec<String> {
+            let ctx = egui::Context::default();
+            let out = run_frame(&ctx, Vec2::new(800.0, 200.0), vec![], |ctx| {
+                egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
+                    ui.horizontal_wrapped(|ui| draw_aiostreams_badges(ui, s, raw));
+                });
+            });
+            collect_output(&out).1.into_iter().map(|t| t.text).collect()
+        };
+
+        let mut probed = sample_stream("AIO", "Movie.2024.1080p");
+        probed.probed_audio_langs =
+            vec!["PT-BR".into(), "ES-419".into(), "JA".into(), "MULTI".into()];
+        probed.probed_sub_langs = vec!["ES-419".into()];
+        let t_probed = render_texts(&probed, "Movie.2024.1080p");
+        for expected in ["PT-BR", "LAT", "JP", "MULTI", "SUB LAT"] {
+            assert!(
+                t_probed.iter().any(|t| t == expected),
+                "missing {expected}: {t_probed:?}"
+            );
+        }
+
+        let s_title = sample_stream("AIO", "Movie.ENG.SUB.Polish.Latino.1080p");
+        let t_title = render_texts(&s_title, "Movie.ENG.SUB.Polish.Latino.1080p");
+        for expected in ["EN", "SUB PL", "SUB LAT"] {
+            assert!(
+                t_title.iter().any(|t| t == expected),
+                "missing {expected}: {t_title:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_find_matching_track_id_region_codes() {
+        let tracks = vec![
+            TrackOption { id: 1, label: "POR · Portuguese · aac".into(), selected: false },
+            TrackOption { id: 2, label: "SPA · Spanish · aac".into(), selected: false },
+        ];
+        assert_eq!(find_matching_track_id(&tracks, "PT-BR"), Some(1));
+        assert_eq!(find_matching_track_id(&tracks, "ES-419"), Some(2));
+    }
+
+    #[test]
+    fn test_stream_filter_language_badge_and_normalized_terms() {
+        let mut s = sample_stream("AIO", "Movie");
+        s.probed_audio_langs = vec!["ES-419".into(), "JA".into(), "PT-BR".into()];
+        for q in ["lat", "es", "jp", "ja", "pt"] {
+            assert!(stream_matches_filter(&s, q), "filter {q} should match");
+        }
+    }
+
+    #[test]
+    fn test_prioritize_sub_langs_normalizes_region_codes() {
+        let langs: Vec<String> = ["FR", "DE", "PT-BR", "PT"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let (ordered, _) = prioritize_sub_langs(&langs, "PT");
+        assert_eq!(&ordered[..2], &["PT".to_string(), "PT-BR".to_string()]);
     }
 
     #[test]

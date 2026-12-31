@@ -41,11 +41,13 @@ pub const LANGUAGES: [Language; 53] = [
         badge: "LAT",
         tags: &["es-419"],
         names: &[
-            "latino",
+            // Longer phrases first: the title search blanks each match, so
+            // "spanish latino" must be consumed before "latino".
             "spanish latino",
             "spagnolo latino",
             "spanish (latin america)",
             "es 419",
+            "latino",
         ],
         title_tags: &[],
         flags: &["🇲🇽"],

@@ -13,10 +13,10 @@ use crate::widgets::{
 };
 
 use super::{
-    audio_channel_label, clean_display_text, contains_explicit_lang_tag, contains_word,
-    detect_audio_channels_from_title, detect_languages, find_last_version, find_sub_section,
-    find_sub_section_pos, prioritize_sub_langs, stream_matches_filter, truncate_text,
-    video_codec_label, StreamFastApp, View,
+    audio_channel_label, clean_display_text, detect_audio_channels_from_title, detect_languages,
+    detect_title_languages, find_last_version, find_sub_section, find_sub_section_pos,
+    prioritize_sub_langs, stream_matches_filter, truncate_text, video_codec_label, StreamFastApp,
+    View,
 };
 
 impl StreamFastApp {
@@ -451,7 +451,7 @@ fn draw_aiostreams_badges_with_pref(
     //   YELLOW = parsed heuristically from the stream title
     if !stream.probed_audio_langs.is_empty() {
         for lang in &stream.probed_audio_langs {
-            badge(ui, lang, theme::BADGE_PROBED);
+            badge(ui, crate::languages::badge_text(lang), theme::BADGE_PROBED);
         }
     } else if !stream.has_probed_media_streams {
         let audio_slice = match find_sub_section_pos(raw) {
@@ -459,14 +459,18 @@ fn draw_aiostreams_badges_with_pref(
             _ => raw,
         };
         for lang in detect_languages(audio_slice) {
-            badge(ui, &lang, theme::BADGE_GUESSED);
+            badge(ui, crate::languages::badge_text(&lang), theme::BADGE_GUESSED);
         }
     }
 
     if !stream.probed_sub_langs.is_empty() {
         let (shown, extra) = prioritize_sub_langs(&stream.probed_sub_langs, preferred_sub);
         for lang in shown {
-            badge(ui, &format!("SUB {lang}"), theme::BADGE_PROBED);
+            badge(
+                ui,
+                &format!("SUB {}", crate::languages::badge_text(&lang)),
+                theme::BADGE_PROBED,
+            );
         }
         if extra > 0 {
             badge(ui, &format!("+{extra}"), theme::BADGE_PROBED);
@@ -474,25 +478,17 @@ fn draw_aiostreams_badges_with_pref(
     } else if !stream.has_probed_media_streams {
         let sub_slice = find_sub_section(raw);
         if let Some(sub_text) = sub_slice {
-            let sub_up = sub_text.to_ascii_uppercase();
-            let mut found_sub = false;
-            for (badge_lbl, code2, keys) in [
-                ("SUB IT", "IT", &["SUBITA", "ITA", "ITALIAN", "ITALIANO"][..]),
-                ("SUB EN", "EN", &["SUBENG", "ENG", "ENGLISH", "INGLESE"][..]),
-                ("SUB ES", "ES", &["SUBSPA", "SUBESP", "SPA", "ESP", "SPANISH"][..]),
-                ("SUB FR", "FR", &["SUBFRA", "SUBFRE", "FRA", "FRE", "FRENCH"][..]),
-                ("SUB DE", "DE", &["SUBDEU", "SUBGER", "DEU", "GER", "GERMAN"][..]),
-                ("SUB JA", "JA", &["SUBJPN", "SUBJAP", "JPN", "JAP", "JAPANESE"][..]),
-            ] {
-                if keys.iter().any(|k| contains_word(&sub_up, k))
-                    || contains_explicit_lang_tag(sub_text, code2)
-                {
-                    badge(ui, badge_lbl, theme::BADGE_GUESSED);
-                    found_sub = true;
-                }
-            }
-            if !found_sub {
+            let detected = detect_title_languages(sub_text, true);
+            if detected.is_empty() {
                 badge(ui, "SUB", theme::BADGE_GUESSED);
+            } else {
+                for code in detected {
+                    badge(
+                        ui,
+                        &format!("SUB {}", crate::languages::badge_text(&code)),
+                        theme::BADGE_GUESSED,
+                    );
+                }
             }
         }
     }
