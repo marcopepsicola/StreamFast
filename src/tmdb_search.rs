@@ -1753,6 +1753,62 @@ mod tests {
     }
 
     #[test]
+    fn facts_find_answers_by_kind_and_handles_missing_ids() {
+        let server = MockJellyfinServer::start().expect("mock jellyfin");
+        let client = mock_client(&server, key(None, Some(MOCK_TMDB_ACCESS_TOKEN)));
+
+        // A film in the dataset is found as a film, not as a series.
+        assert_eq!(
+            client.ask_facts(&FactsQuery::Find {
+                series: false,
+                imdb_id: "tt70000000".to_string(),
+            }),
+            FactsOutcome::Answer(FactsAnswer::TmdbId(Some("500000".to_string())))
+        );
+        assert_eq!(
+            client.ask_facts(&FactsQuery::Find {
+                series: true,
+                imdb_id: "tt70000000".to_string(),
+            }),
+            FactsOutcome::Answer(FactsAnswer::TmdbId(None))
+        );
+
+        server.set_tmdb_found(true, "tt12345678", Some("888001"));
+        assert_eq!(
+            client.ask_facts(&FactsQuery::Find {
+                series: true,
+                imdb_id: "tt12345678".to_string(),
+            }),
+            FactsOutcome::Answer(FactsAnswer::TmdbId(Some("888001".to_string())))
+        );
+        assert_eq!(
+            client.ask_facts(&FactsQuery::Find {
+                series: false,
+                imdb_id: "tt12345678".to_string(),
+            }),
+            FactsOutcome::Answer(FactsAnswer::TmdbId(None))
+        );
+
+        server.set_tmdb_found(false, "tt12345679", None);
+        assert_eq!(
+            client.ask_facts(&FactsQuery::Find {
+                series: false,
+                imdb_id: "tt12345679".to_string(),
+            }),
+            FactsOutcome::Answer(FactsAnswer::TmdbId(None))
+        );
+
+        // Unknown to dataset and overrides: 404, read as "nothing".
+        assert_eq!(
+            client.ask_facts(&FactsQuery::Find {
+                series: false,
+                imdb_id: "tt99999999".to_string(),
+            }),
+            FactsOutcome::Answer(FactsAnswer::TmdbId(None))
+        );
+    }
+
+    #[test]
     fn searches_walk_title_episode_and_still_fallback() {
         let t0 = Instant::now();
 
