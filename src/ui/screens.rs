@@ -667,7 +667,11 @@ fn first_poster_rect(scan: &Scan) -> Option<Rect> {
         }
         let w = r.rect.width();
         let h = r.rect.height();
-        if !(80.0..=300.0).contains(&w) || !(110.0..=480.0).contains(&h) {
+        if w < theme::POSTER_W - 1.0 || w > theme::POSTER_MAX_W * 2.0 {
+            continue;
+        }
+        let ratio = theme::POSTER_W / theme::POSTER_H;
+        if (w / h - ratio).abs() > 0.02 {
             continue;
         }
         best = match best {
