@@ -11,3 +11,4 @@ T7 | done | Accesso, profili e tendina del profilo: portarli allo stile nuovo co
 T8 | done | Comandi del player: cambiare solo l'aspetto di icone, barra, tendine, errore e schermata di avvio | - | tasks/T8.md | logs/T8.md | R2.5-003
 T9 | done | Controllo finale dello stile: nessun colore, angolo o pulsante fuori dai componenti comuni | - | tasks/T9.md | logs/T9.md | R2.5-002
 T17 | done | Ricerca istantanea sui cataloghi: risultati a ogni lettera, senza schermata di attesa | - | tasks/T17.md | logs/T17.md | -
+T16 | done | Avvio istantaneo: profili e Home subito da ciò che è salvato sul PC, poi aggiornati | - | tasks/T16.md | logs/T16.md | -

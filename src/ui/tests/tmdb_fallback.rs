@@ -1214,6 +1214,18 @@ fn test_7_rejected_key_shows_state_text_and_stops_requests() {
     assert!(!painted_texts(&out).iter().any(|t| t == MISSING_NOTICE));
 }
 
+/// Waits for pictures and saves in progress: each writes a temporary file that disappears while
+/// the folder is read.
+fn wait_saves_end(app: &mut StreamFastApp, ctx: &egui::Context) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while app.images.in_flight() > 0 || app.catalogs_saver.is_some() || app.titles_saver.is_some()
+    {
+        app.process_messages(ctx);
+        assert!(Instant::now() < deadline, "a save never ended");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn files_under(dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
@@ -1334,6 +1346,7 @@ fn test_8_api_key_never_leaks_and_tmdb_pictures_are_cached() {
         .expect("TMDB backdrop not in cache folder");
     assert!(cached_logo.starts_with(&png), "cached logo is not a PNG");
     assert!(cached_backdrop.starts_with(&png), "cached backdrop is not a PNG");
+    wait_saves_end(&mut app, &ctx);
     let cfg_path = dir.join("config.json");
     crate::config::save_config_at(&cfg_path, &app.current_config()).expect("save temp config");
     assert!(files_under(&dir).iter().any(|p| p.file_name().and_then(|n| n.to_str()) == Some("config.json")));
@@ -1359,6 +1372,7 @@ fn test_8_api_key_never_leaks_and_tmdb_pictures_are_cached() {
         thread::sleep(Duration::from_millis(10));
     }
     let out_401 = run_draw_frame(&mut app, &ctx, size);
+    wait_saves_end(&mut app, &ctx);
     assert_no_secret_everywhere("401", &dir, &app, &out_401);
 
     // 429 in turn after a new connect reads the key again.
@@ -1386,6 +1400,7 @@ fn test_8_api_key_never_leaks_and_tmdb_pictures_are_cached() {
         thread::sleep(Duration::from_millis(10));
     }
     let out_429 = run_draw_frame(&mut app, &ctx, size);
+    wait_saves_end(&mut app, &ctx);
     assert_no_secret_everywhere("429", &dir, &app, &out_429);
     assert!(cache.load(&logo_cache_url).is_some());
     assert!(cache.load(&backdrop_cache_url).is_some());

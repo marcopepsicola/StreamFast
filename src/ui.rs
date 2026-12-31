@@ -395,6 +395,9 @@ pub struct StreamFastApp {
     home_from_disk: bool,
     // The shown manifest came from disk and was not replaced by a server answer yet.
     manifest_from_disk: bool,
+    // This connection started with a banner from disk: only then the scroll follows the mouse.
+    // A cold load starts from empty rows, and following them would push the banner out of view.
+    home_opened_from_disk: bool,
     // Catalogs whose row came from disk and was not refreshed yet.
     saved_rows: HashSet<String>,
     // "Continua a guardare" shown comes from disk and was not replaced by a server answer yet.
@@ -724,6 +727,7 @@ impl StreamFastApp {
             catalogs_discard: false,
             home_from_disk: false,
             manifest_from_disk: false,
+            home_opened_from_disk: false,
             saved_rows: HashSet::new(),
             resume_from_disk: false,
             home_hover: None,
@@ -949,6 +953,7 @@ impl StreamFastApp {
         self.items_by_id.clear();
         self.home_from_disk = false;
         self.manifest_from_disk = false;
+        self.home_opened_from_disk = false;
         self.resume_from_disk = false;
         self.held_rows.clear();
         self.held_resume = None;
@@ -1021,6 +1026,7 @@ impl StreamFastApp {
                     self.saved_rows = self.catalog_rows.keys().cloned().collect();
                     self.home_from_disk = true;
                     self.manifest_from_disk = true;
+                    self.home_opened_from_disk = self.hero_item().is_some();
                     self.manifest_loading = false;
                 }
                 self.load_saved_resume();
@@ -4008,7 +4014,7 @@ impl StreamFastApp {
             let old_offset = out.state.offset.y;
             let window_size = ctx.screen_rect().size();
             let hovered_drawn = prev_home_hover.as_ref().and_then(|prev| {
-                if prev_home_size != Some(window_size) {
+                if !self.home_opened_from_disk || prev_home_size != Some(window_size) {
                     return None;
                 }
                 prev_home_top.and_then(|prev_top| {
@@ -6531,6 +6537,7 @@ mod tests {
             catalogs_discard: false,
             home_from_disk: false,
             manifest_from_disk: false,
+            home_opened_from_disk: false,
             saved_rows: HashSet::new(),
             resume_from_disk: false,
             home_hover: None,

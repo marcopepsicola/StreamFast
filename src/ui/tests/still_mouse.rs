@@ -1165,3 +1165,45 @@ fn a_window_above_the_home_holds_nothing() {
     assert!(texts.iter().any(|(t, _)| t == "Continua a guardare"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cold_load_with_the_mouse_on_an_empty_row_keeps_the_banner_in_view() {
+    let server = MockJellyfinServer::start().expect("mock jellyfin");
+    let dir = temp_dir("still_cold");
+    let (ctx, mut app) = home_app(&server, &dir);
+    // More rows than the window holds: otherwise the page could not scroll at all.
+    let rows = [
+        (ROW1, ROW1_TITLE),
+        (ROW2, ROW2_TITLE),
+        (ROW3, ROW3_TITLE),
+        (ROW4, ROW4_TITLE),
+        ("c5", "Riga Cinque"),
+        ("c6", "Riga Sei"),
+        ("c7", "Riga Sette"),
+        ("c8", "Riga Otto"),
+    ];
+    app.tx
+        .send(WorkerMsg::ManifestLoaded {
+            gen: app.generation,
+            res: Ok(manifest(&rows)),
+        })
+        .unwrap();
+    let texts = painted(&mut app, &ctx);
+    let row = rects_of(&texts, &[ROW2_TITLE])[0].1;
+    move_pointer(&mut app, &ctx, row.center());
+    let _ = painted(&mut app, &ctx);
+    assert_eq!(app.home_hover, Some(HomeBlock::Row(ROW2.into())));
+    app.tx
+        .send(WorkerMsg::CatalogLoaded {
+            gen: app.generation,
+            catalog_id: ROW1.into(),
+            res: Ok(four("a", ["Primo", "Secondo", "Terzo", "Quarto"])),
+        })
+        .unwrap();
+    let _ = painted(&mut app, &ctx);
+    let _ = painted(&mut app, &ctx);
+    assert!(app.hero_item().is_some());
+    assert_eq!(app.home_scroll, 0.0, "la pagina deve restare in cima");
+    server.set_hold_answers(false);
+    let _ = std::fs::remove_dir_all(&dir);
+}
