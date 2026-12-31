@@ -585,12 +585,14 @@ fn broken_saved_files_load_like_an_empty_folder() {
     assert_eq!(names, vec![MARCO.to_string(), GIULIA.to_string()]);
     click_painted_text(&mut app, &ctx, MARCO);
     assert_eq!(app.view, View::Browse);
+    // Catalog rows and the resume list arrive in separate server messages.
     let loaded = frames_until(&mut app, &ctx, Duration::from_secs(20), |a| {
         a.catalog_rows
             .get(FIRST_CATALOG)
             .is_some_and(|r| !r.is_empty())
+            && a.resume_items.iter().any(|it| it.id == MOVIE_WITH_THUMB)
     });
-    assert!(loaded, "righe dal server non caricate");
+    assert!(loaded, "righe o lista resume dal server non caricate");
     assert!(app.resume_items.iter().any(|it| it.id == MOVIE_WITH_THUMB));
 
     // The same server on an empty folder gives the same result.
@@ -607,6 +609,7 @@ fn broken_saved_files_load_like_an_empty_folder() {
         a.catalog_rows
             .get(FIRST_CATALOG)
             .is_some_and(|r| !r.is_empty())
+            && a.resume_items.iter().any(|it| it.id == MOVIE_WITH_THUMB)
     });
     assert!(loaded2);
     let ids = |a: &StreamFastApp| -> Vec<String> {
