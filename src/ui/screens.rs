@@ -786,21 +786,21 @@ fn version(
 }
 
 fn scene_versions() -> Vec<StreamVersion> {
-    vec![
+    let mut versions = vec![
         version(
             "4K HDR DV Atmos Remux",
             "4K HDR Dolby Vision\nAtmos · Remux · 61.2 GB",
             "https://stream.invalido/valdoro/4k-hdr-dv-atmos-remux",
-            "4K",
+            "2160p",
             VideoCodec::Hevc,
             AudioCodec::TrueHd,
             DynamicRange::DolbyVision,
             true,
             "61.2 GB",
             true,
-            &["Italiano", "Inglese"],
-            &["Italiano", "Inglese"],
-            Some(6),
+            &["IT", "EN"],
+            &["IT", "EN", "FR", "ES", "DE", "PT", "NL", "PL"],
+            Some(8),
             true,
             "v-4k",
             "r-4k",
@@ -811,14 +811,14 @@ fn scene_versions() -> Vec<StreamVersion> {
             "https://stream.invalido/valdoro/1080p-web-dl",
             "1080p",
             VideoCodec::H264,
-            AudioCodec::Aac,
+            AudioCodec::Eac3,
             DynamicRange::Sdr,
             false,
             "8.4 GB",
             false,
-            &["Italiano", "Inglese"],
-            &["Italiano"],
-            Some(2),
+            &["IT", "EN"],
+            &["IT"],
+            Some(6),
             true,
             "v-1080",
             "r-1080",
@@ -834,9 +834,9 @@ fn scene_versions() -> Vec<StreamVersion> {
             false,
             "14.1 GB",
             true,
-            &[],
-            &[],
-            None,
+            &["IT", "EN"],
+            &["IT"],
+            Some(6),
             false,
             "v-ricordata",
             "r-ricordata",
@@ -852,8 +852,8 @@ fn scene_versions() -> Vec<StreamVersion> {
             false,
             "2.1 GB",
             true,
-            &["Italiano"],
-            &["Italiano"],
+            &["IT"],
+            &[],
             Some(2),
             true,
             "v-720",
@@ -863,34 +863,34 @@ fn scene_versions() -> Vec<StreamVersion> {
             "4K SDR WEB-DL",
             "4K SDR WEB-DL\nHEVC · EAC3 · 18.7 GB",
             "https://stream.invalido/valdoro/4k-sdr-web-dl",
-            "4K",
+            "2160p",
             VideoCodec::Hevc,
             AudioCodec::Eac3,
             DynamicRange::Sdr,
             false,
             "18.7 GB",
             false,
-            &["Italiano", "Inglese"],
-            &["Italiano"],
+            &["IT", "EN"],
+            &["IT"],
             Some(6),
             true,
             "v-attiva",
             "r-attiva",
         ),
         version(
-            "720p WEB-Rip",
-            "720p WEB-Rip\nH.264 · AAC · 1.6 GB",
+            "1080p CAM",
+            "1080p CAM\nH.264 · AAC · 1.6 GB",
             "https://stream.invalido/valdoro/720p-web-rip",
-            "720p",
+            "1080p",
             VideoCodec::H264,
             AudioCodec::Aac,
             DynamicRange::Sdr,
             false,
             "1.6 GB",
             true,
+            &["IT"],
             &[],
-            &[],
-            None,
+            Some(2),
             false,
             "v-720-rip",
             "r-720-rip",
@@ -901,14 +901,14 @@ fn scene_versions() -> Vec<StreamVersion> {
             "https://stream.invalido/valdoro/1080p-hdr10-web-dl",
             "1080p",
             VideoCodec::H264,
-            AudioCodec::Aac,
+            AudioCodec::Dts,
             DynamicRange::Hdr10,
             false,
             "9.9 GB",
             false,
-            &["Italiano", "Inglese", "Francese"],
-            &["Italiano", "Inglese"],
-            Some(2),
+            &["IT", "EN", "FR"],
+            &["IT", "EN"],
+            Some(6),
             true,
             "v-hdr-1080",
             "r-hdr-1080",
@@ -931,7 +931,43 @@ fn scene_versions() -> Vec<StreamVersion> {
             "v-720-hdr",
             "r-720-hdr",
         ),
-    ]
+    ];
+    // Badge fields the version(..) helper leaves empty.
+    versions[0].quality = Some("BluRay REMUX".to_string());
+    versions[0].service = Some("torbox".to_string());
+    versions[0].visual_tags = vec!["DV".to_string(), "HDR10".to_string()];
+    versions[0].audio_tags = vec!["Atmos".to_string(), "TrueHD".to_string()];
+    versions[0].media_info_quality = Some("probe".to_string());
+
+    versions[1].quality = Some("WEB-DL".to_string());
+    versions[1].service = Some("torbox".to_string());
+    versions[1].media_info_quality = Some("probe".to_string());
+
+    versions[2].quality = Some("BluRay REMUX".to_string());
+    versions[2].media_info_quality = Some("indexer".to_string());
+
+    versions[3].quality = Some("HDTV".to_string());
+    versions[3].media_info_quality = Some("probe".to_string());
+
+    versions[4].quality = Some("WEB-DL".to_string());
+    versions[4].media_info_quality = Some("probe".to_string());
+
+    // CAM: media_info_quality stays None, so its media info is deduced.
+    versions[5].quality = Some("CAM".to_string());
+
+    versions[6].quality = Some("BluRay".to_string());
+    versions[6].editions = vec!["Extended".to_string()];
+    versions[6].visual_tags = vec!["HDR10".to_string()];
+    versions[6].media_info_quality = Some("probe".to_string());
+
+    versions[7].quality = Some("WEBRip".to_string());
+    versions[7].visual_tags = vec!["HDR".to_string()];
+    versions[7].media_info_quality = Some("indexer".to_string());
+
+    for v in &mut versions {
+        v.from_aiostreams = true;
+    }
+    versions
 }
 
 fn apply_versions_modal(app: &mut StreamFastApp, scene: &str) {
