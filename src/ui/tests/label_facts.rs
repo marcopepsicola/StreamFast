@@ -881,6 +881,16 @@ fn no_facts_without_key_rejected_labels_off_or_during_pause() {
             assert!(Instant::now() < deadline, "the 429 pause was not set");
             thread::sleep(Duration::from_millis(15));
         }
+        // Both allowed questions left together; the pause can set before the second answer lands.
+        let settled = Instant::now() + Duration::from_secs(20);
+        loop {
+            let _ = run_draw_frame(&mut app, &ctx, SIZE);
+            if app.poster_labels.facts().open_count() == 0 {
+                break;
+            }
+            assert!(Instant::now() < settled, "both answers did not land before the pause");
+            thread::sleep(Duration::from_millis(15));
+        }
         let during_pause = facts_requests(&server).len();
         assert!(
             (1..=2).contains(&during_pause),
