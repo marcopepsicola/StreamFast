@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -867,6 +867,14 @@ fn assets() -> &'static Assets {
     ASSETS.get_or_init(build_assets)
 }
 
+/// Favourite and vote of one title for one user.
+#[derive(Clone, Copy, Default)]
+struct MockItemMarks {
+    favorite: bool,
+    likes: Option<bool>,
+    rating: Option<f64>,
+}
+
 struct ServerState {
     assets: &'static Assets,
     images_origin: String,
@@ -880,7 +888,7 @@ struct ServerState {
     tmdb_rejects: AtomicBool,
     rotate_tokens: AtomicBool,
     login_seq: AtomicU64,
-    issued_tokens: Mutex<HashSet<String>>,
+    issued_tokens: Mutex<HashMap<String, String>>,
     catalog_size: AtomicUsize,
     catalog_delay_nanos: AtomicU64,
     ignores_start_index: AtomicBool,
@@ -910,6 +918,8 @@ struct ServerState {
     next_up_delay_nanos: AtomicU64,
     next_up_unstarted: AtomicBool,
     fail_next_up_requests: AtomicUsize,
+    /// Favourite and vote per (user id, item id); empty user id when the token is unknown.
+    item_marks: Mutex<HashMap<(String, String), MockItemMarks>>,
 }
 
 impl ServerState {
@@ -1036,7 +1046,7 @@ impl MockJellyfinServer {
             tmdb_rejects: AtomicBool::new(false),
             rotate_tokens: AtomicBool::new(false),
             login_seq: AtomicU64::new(0),
-            issued_tokens: Mutex::new(HashSet::new()),
+            issued_tokens: Mutex::new(HashMap::new()),
             catalog_size: AtomicUsize::new(0),
             catalog_delay_nanos: AtomicU64::new(0),
             ignores_start_index: AtomicBool::new(false),
@@ -1058,6 +1068,7 @@ impl MockJellyfinServer {
             next_up_delay_nanos: AtomicU64::new(0),
             next_up_unstarted: AtomicBool::new(false),
             fail_next_up_requests: AtomicUsize::new(0),
+            item_marks: Mutex::new(HashMap::new()),
         });
         let instance_stop = Arc::clone(&stop);
         let instance_state = Arc::clone(&state);
@@ -1244,6 +1255,25 @@ impl MockJellyfinServer {
             .insert(user_id.to_string(), ids.iter().map(|s| s.to_string()).collect());
     }
 
+    /// Favourite and vote answered by `GET UserItems/{id}/UserData` for one user id.
+    pub fn set_item_marks(
+        &self,
+        user_id: &str,
+        item_id: &str,
+        favorite: bool,
+        likes: Option<bool>,
+        rating: Option<f64>,
+    ) {
+        self.state.item_marks.lock().unwrap().insert(
+            (user_id.to_string(), item_id.to_string()),
+            MockItemMarks {
+                favorite,
+                likes,
+                rating,
+            },
+        );
+    }
+
     /// Episode `GET /Shows/NextUp` answers for `series_id`; `None` removes the choice.
     pub fn set_series_next_up(&self, series_id: &str, episode_id: Option<&str>) {
         let mut map = self.state.series_next_up.lock().unwrap();
@@ -1399,7 +1429,27 @@ fn user_exists(id: &str) -> bool {
 
 fn is_valid_emby_token(state: &ServerState, tok: &str) -> bool {
     USERS.iter().any(|u| tok == u.auth_token || tok == u.profile_token)
-        || state.issued_tokens.lock().unwrap().contains(tok)
+        || state.issued_tokens.lock().unwrap().contains_key(tok)
+}
+
+fn token_user_id(state: &ServerState, tok: &str) -> Option<String> {
+    if let Some(user) = USERS
+        .iter()
+        .find(|u| tok == u.auth_token || tok == u.profile_token)
+    {
+        return Some(user.id.to_string());
+    }
+    state.issued_tokens.lock().unwrap().get(tok).cloned()
+}
+
+/// The user a request belongs to; empty when the token cannot be tied to a user.
+fn request_owner(state: &ServerState, target: &str, headers: &[(String, String)]) -> String {
+    let token = header_value(headers, "X-Emby-Token")
+        .map(str::to_string)
+        .or_else(|| query_param(target, "api_key"));
+    token
+        .and_then(|tok| token_user_id(state, &tok))
+        .unwrap_or_default()
 }
 
 fn is_authorized(state: &ServerState, target: &str, headers: &[(String, String)]) -> bool {
@@ -2177,7 +2227,11 @@ fn dispatch_instance(
             let token = if state.rotate_tokens.load(Ordering::Acquire) {
                 let n = state.login_seq.fetch_add(1, Ordering::Relaxed) + 1;
                 let token = format!("{}-{n}", user.auth_token);
-                state.issued_tokens.lock().unwrap().insert(token.clone());
+                state
+                    .issued_tokens
+                    .lock()
+                    .unwrap()
+                    .insert(token.clone(), user.id.to_string());
                 token
             } else {
                 user.auth_token.to_string()
@@ -2257,6 +2311,38 @@ fn dispatch_instance(
     }
 
     if is_get {
+        if segs.len() == 3 && segs[0] == "UserItems" && segs[2] == "UserData" {
+            if !is_authorized(state, target, headers) {
+                return Action::Response(unauthorized());
+            }
+            let dataset = &state.assets.dataset;
+            let item_id = &segs[1];
+            if dataset.resolve_item(item_id).is_none()
+                && !dataset.episodes.contains_key(item_id)
+            {
+                return Action::Response(HttpResponse::empty("404 Not Found", "text/plain"));
+            }
+            let owner = request_owner(state, target, headers);
+            let marks = state
+                .item_marks
+                .lock()
+                .unwrap()
+                .get(&(owner, item_id.clone()))
+                .copied()
+                .unwrap_or_default();
+            let mut payload = serde_json::Map::new();
+            payload.insert("IsFavorite".to_string(), json!(marks.favorite));
+            if let Some(likes) = marks.likes {
+                payload.insert("Likes".to_string(), json!(likes));
+            }
+            if let Some(rating) = marks.rating {
+                payload.insert("Rating".to_string(), json!(rating));
+            }
+            return Action::Response(HttpResponse::json(
+                "200 OK",
+                Value::Object(payload),
+            ));
+        }
         if segs.len() == 1 && segs[0] == "Users" {
             if !is_authorized(state, target, headers) {
                 return Action::Response(unauthorized());
@@ -2451,6 +2537,43 @@ fn dispatch_instance(
     }
 
     if method == "POST" || method == "DELETE" {
+        if segs.len() == 2 && segs[0] == "UserFavoriteItems" {
+            if !is_authorized(state, target, headers) {
+                return Action::Response(unauthorized());
+            }
+            let owner = request_owner(state, target, headers);
+            let mut marks = state.item_marks.lock().unwrap();
+            marks
+                .entry((owner, segs[1].clone()))
+                .or_default()
+                .favorite = method == "POST";
+            return Action::Response(HttpResponse::empty("204 No Content", "text/plain"));
+        }
+        if segs.len() == 3 && segs[0] == "UserItems" && segs[2] == "Rating" {
+            if !is_authorized(state, target, headers) {
+                return Action::Response(unauthorized());
+            }
+            let owner = request_owner(state, target, headers);
+            let mut marks = state.item_marks.lock().unwrap();
+            let entry = marks.entry((owner, segs[1].clone())).or_default();
+            if method == "POST" {
+                match query_param(target, "Likes").as_deref() {
+                    Some("true") => {
+                        entry.likes = Some(true);
+                        entry.rating = None;
+                    }
+                    Some("false") => {
+                        entry.likes = Some(false);
+                        entry.rating = None;
+                    }
+                    _ => {}
+                }
+            } else {
+                entry.likes = None;
+                entry.rating = None;
+            }
+            return Action::Response(HttpResponse::empty("204 No Content", "text/plain"));
+        }
         let matches_action = (segs.len() == 2
             && (segs[0] == "UserFavoriteItems" || segs[0] == "UserPlayedItems"))
             || (segs.len() == 3
@@ -2752,7 +2875,8 @@ fn dispatch_tmdb(state: &ServerState, target: &str, path: &str) -> Action {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::aiostreams::AioStreamsClient;
+    use std::collections::HashSet;
+    use crate::aiostreams::{AioStreamsClient, ItemMarks};
     use crate::types::ImageRgba;
     use std::io::Write;
     use std::sync::Barrier;
@@ -4437,5 +4561,303 @@ mod tests {
         assert!(client.fetch_next_up(SERIES_WITH_LOGO, None).is_ok());
         assert!(started.elapsed() >= std::time::Duration::from_millis(50));
         server.set_next_up_delay(std::time::Duration::from_millis(0));
+    }
+
+    fn fetch_marks_from_local(
+        body: &'static str,
+        status: &'static str,
+        profile_id: Option<&str>,
+        item_id: &str,
+    ) -> (Result<ItemMarks, String>, Vec<(String, String)>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind item data server");
+        let addr = listener.local_addr().unwrap();
+        let handle = thread::spawn(move || {
+            let mut seen = Vec::new();
+            loop {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 1024];
+                let head_end = loop {
+                    let n = stream.read(&mut chunk).unwrap_or(0);
+                    if n == 0 {
+                        break None;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break Some(pos + 4);
+                    }
+                };
+                let Some(head_end) = head_end else {
+                    continue;
+                };
+                let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+                let content_length = head
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        if k.eq_ignore_ascii_case("content-length") {
+                            v.trim().parse::<usize>().ok()
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(0);
+                while buf.len() < head_end + content_length {
+                    let n = stream.read(&mut chunk).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                let request_line = head.lines().next().unwrap_or("").to_string();
+                let token = head
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        if k.eq_ignore_ascii_case("x-emby-token") {
+                            Some(v.trim().to_string())
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or_default();
+                seen.push((request_line.clone(), token));
+                let (status_line, resp_body) = if request_line.contains("AuthenticateByName") {
+                    (
+                        "HTTP/1.1 200 OK".to_string(),
+                        r#"{"AccessToken":"tok-u1","User":{"Id":"u1","Name":"Uno"}}"#
+                            .to_string(),
+                    )
+                } else if request_line.contains("AIOStreams/Token") {
+                    (
+                        "HTTP/1.1 200 OK".to_string(),
+                        r#"{"AccessToken":"tok-profile","User":{"Id":"p2","Name":"Due"}}"#
+                            .to_string(),
+                    )
+                } else {
+                    (format!("HTTP/1.1 {status}"), body.to_string())
+                };
+                let response = format!(
+                    "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_body.len(),
+                    resp_body
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+                if request_line.starts_with("GET ") {
+                    break;
+                }
+            }
+            seen
+        });
+        let config = AioConfig {
+            base_url: format!("http://{addr}/jellyfin"),
+            uuid: "u1".into(),
+            password: "p1".into(),
+            active_profile_id: profile_id.map(str::to_string),
+            default_audio_lang: None,
+            default_sub_lang: None,
+            auto_play_first_stream: false,
+            top10_mode: None,
+            top10_catalog_ids: Vec::new(),
+            default_volume: None,
+            poster_labels_enabled: None,
+            prepare_ahead: None,
+        };
+        let client = AioStreamsClient::new(config);
+        let res = client.fetch_item_marks(profile_id, item_id);
+        (res, handle.join().expect("join item data server"))
+    }
+
+    #[test]
+    fn fetch_item_marks_requests_path_with_profile_token_and_reads_favourite() {
+        let (res, seen) = fetch_marks_from_local(
+            r#"{"IsFavorite":true}"#,
+            "200 OK",
+            Some("p2"),
+            "a b/c",
+        );
+        assert_eq!(
+            res,
+            Ok(ItemMarks {
+                favorite: true,
+                voted: false
+            })
+        );
+        let (line, token) = seen
+            .iter()
+            .rev()
+            .find(|(line, _)| line.starts_with("GET "))
+            .expect("item data request");
+        assert!(
+            line.starts_with("GET /jellyfin/UserItems/a%20b%2Fc/UserData HTTP/1.1"),
+            "request line was {line:?}"
+        );
+        assert_eq!(token, "tok-profile");
+    }
+
+    #[test]
+    fn fetch_item_marks_reads_likes_true_and_false_as_voted() {
+        for body in [
+            r#"{"IsFavorite":false,"Likes":true}"#,
+            r#"{"Likes":false}"#,
+        ] {
+            let (res, _) = fetch_marks_from_local(body, "200 OK", None, "m1");
+            assert_eq!(
+                res,
+                Ok(ItemMarks {
+                    favorite: false,
+                    voted: true
+                }),
+                "body={body}"
+            );
+        }
+    }
+
+    #[test]
+    fn fetch_item_marks_reads_only_rating_as_voted() {
+        let (res, _) =
+            fetch_marks_from_local(r#"{"Rating":7.5}"#, "200 OK", None, "m1");
+        assert_eq!(
+            res,
+            Ok(ItemMarks {
+                favorite: false,
+                voted: true
+            })
+        );
+    }
+
+    #[test]
+    fn fetch_item_marks_treats_nulls_and_empty_body_as_default() {
+        for body in [
+            r#"{"IsFavorite":null,"Likes":null,"Rating":null}"#,
+            "{}",
+        ] {
+            let (res, _) = fetch_marks_from_local(body, "200 OK", None, "m1");
+            assert_eq!(res, Ok(ItemMarks::default()), "body={body}");
+        }
+    }
+
+    #[test]
+    fn fetch_item_marks_unknown_item_is_error() {
+        let (res, _) = fetch_marks_from_local("{}", "404 Not Found", None, "missing");
+        assert!(res.is_err(), "404 must be an error: {res:?}");
+    }
+
+    #[test]
+    fn fetch_item_marks_not_jellyfin_is_default_without_request() {
+        let client = AioStreamsClient::new(AioConfig {
+            base_url: "http://127.0.0.1:9".into(),
+            uuid: String::new(),
+            password: String::new(),
+            active_profile_id: None,
+            default_audio_lang: None,
+            default_sub_lang: None,
+            auto_play_first_stream: false,
+            top10_mode: None,
+            top10_catalog_ids: Vec::new(),
+            default_volume: None,
+            poster_labels_enabled: None,
+            prepare_ahead: None,
+        });
+        assert_eq!(
+            client.fetch_item_marks(None, "m1"),
+            Ok(ItemMarks::default())
+        );
+    }
+
+    #[test]
+    fn mock_jellyfin_keeps_favourite_and_vote_per_user() {
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        let client = AioStreamsClient::new(server.default_config());
+        server.set_item_marks(USERS[1].id, MOVIE_LOGO_WIDE, true, Some(false), Some(7.0));
+        assert_eq!(
+            client
+                .fetch_item_marks(Some(USERS[0].id), MOVIE_LOGO_WIDE)
+                .expect("user1 marks"),
+            ItemMarks::default()
+        );
+        assert_eq!(
+            client
+                .fetch_item_marks(Some(USERS[1].id), MOVIE_LOGO_WIDE)
+                .expect("user2 marks"),
+            ItemMarks {
+                favorite: true,
+                voted: true
+            }
+        );
+
+        let pid = Some(USERS[0].id);
+        client
+            .set_favorite(pid, MOVIE_LOGO_WIDE, true)
+            .expect("favorite");
+        assert_eq!(
+            client
+                .fetch_item_marks(pid, MOVIE_LOGO_WIDE)
+                .expect("marks"),
+            ItemMarks {
+                favorite: true,
+                voted: false
+            }
+        );
+        client
+            .set_rating_likes(pid, MOVIE_LOGO_WIDE, Some(true))
+            .expect("like");
+        assert_eq!(
+            client
+                .fetch_item_marks(pid, MOVIE_LOGO_WIDE)
+                .expect("marks"),
+            ItemMarks {
+                favorite: true,
+                voted: true
+            }
+        );
+        client
+            .set_rating_likes(pid, MOVIE_LOGO_WIDE, Some(false))
+            .expect("dislike");
+        assert_eq!(
+            client
+                .fetch_item_marks(pid, MOVIE_LOGO_WIDE)
+                .expect("marks"),
+            ItemMarks {
+                favorite: true,
+                voted: true
+            }
+        );
+        client
+            .set_rating_likes(pid, MOVIE_LOGO_WIDE, None)
+            .expect("remove vote");
+        assert_eq!(
+            client
+                .fetch_item_marks(pid, MOVIE_LOGO_WIDE)
+                .expect("marks"),
+            ItemMarks {
+                favorite: true,
+                voted: false
+            }
+        );
+        client
+            .set_favorite(pid, MOVIE_LOGO_WIDE, false)
+            .expect("unfavorite");
+        assert_eq!(
+            client
+                .fetch_item_marks(pid, MOVIE_LOGO_WIDE)
+                .expect("marks"),
+            ItemMarks::default()
+        );
+        assert_eq!(
+            client
+                .fetch_item_marks(Some(USERS[1].id), MOVIE_LOGO_WIDE)
+                .expect("user2 untouched"),
+            ItemMarks {
+                favorite: true,
+                voted: true
+            }
+        );
+        assert!(client
+            .fetch_item_marks(None, "no-such-item")
+            .is_err());
     }
 }

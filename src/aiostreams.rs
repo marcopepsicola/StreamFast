@@ -56,6 +56,12 @@ pub struct ResumeList {
     pub positions: HashMap<String, f64>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ItemMarks {
+    pub favorite: bool,
+    pub voted: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct AioStreamsClient {
     pub config: AioConfig,
@@ -276,6 +282,16 @@ struct JfUserData {
     played_percentage: Option<f32>,
     #[serde(default, rename = "PlaybackPositionTicks", deserialize_with = "lenient")]
     playback_position_ticks: Option<f64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct JfUserItemData {
+    #[serde(default, rename = "IsFavorite", deserialize_with = "lenient")]
+    is_favorite: bool,
+    #[serde(default, rename = "Likes", deserialize_with = "lenient")]
+    likes: Option<bool>,
+    #[serde(default, rename = "Rating", deserialize_with = "lenient")]
+    rating: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -790,6 +806,30 @@ impl AioStreamsClient {
                 self.jf_empty_action(&url, &sess.access_token, false)
             }
         }
+    }
+
+    pub fn fetch_item_marks(
+        &self,
+        profile_id: Option<&str>,
+        item_id: &str,
+    ) -> Result<ItemMarks, String> {
+        if !self.is_jellyfin {
+            return Ok(ItemMarks::default());
+        }
+        let sess = self.jf_session_for_profile_strict(profile_id)?;
+        let url = format!(
+            "{}/UserItems/{}/UserData",
+            self.config.base_url,
+            percent_encode(item_id),
+        );
+        let body = self
+            .jf_get_bytes(&url, Some(&sess.access_token))
+            .map_err(HttpError::into_string)?;
+        let data: JfUserItemData = parse_json(&body)?;
+        Ok(ItemMarks {
+            favorite: data.is_favorite,
+            voted: data.likes.is_some() || data.rating.is_some(),
+        })
     }
 
     pub fn remove_from_continue_watching(

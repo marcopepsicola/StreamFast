@@ -14,6 +14,7 @@ use eframe::egui::{
 
 use crate::aiostreams;
 use crate::aiostreams::AioStreamsClient;
+use crate::aiostreams::ItemMarks;
 use crate::cache;
 use crate::catalog_pages::CatalogPages;
 use crate::config;
@@ -228,6 +229,13 @@ enum WorkerMsg {
         action: ItemAction,
         res: Result<(), String>,
     },
+    ItemMarksLoaded {
+        gen: u64,
+        profile_id: Option<String>,
+        item_id: String,
+        asked_actions: u64,
+        res: Result<ItemMarks, String>,
+    },
     SearchLoaded {
         conn: u64,
         gen: u64,
@@ -399,6 +407,10 @@ pub struct StreamFastApp {
     resume_error: Option<String>, // why "Continua a guardare" could not be loaded
     resume_positions: HashMap<String, f64>, // item id -> resume position in seconds
     resume_removing: HashSet<(Option<String>, String)>, // (profile id, item id) of cards hidden while removal is asked
+    item_marks: HashMap<(Option<String>, String), ItemMarks>, // known favourite/vote per (profile id, item id)
+    item_action_seq: HashMap<(Option<String>, String), u64>, // finished actions per (profile id, item id)
+    item_menu_open: Option<String>, // title whose menu was open in the previous frame
+    item_menu_published: Option<ItemMenuState>, // state last published to the open menu
     notice: Option<(String, Instant)>, // failed-action message and when it goes away
     info_notice: Option<(String, Instant)>, // neutral information message and when it goes away
     catalog_rows: HashMap<String, Vec<CatalogItem>>,
@@ -771,6 +783,10 @@ impl StreamFastApp {
             resume_error: None,
             resume_positions: HashMap::new(),
             resume_removing: HashSet::new(),
+            item_marks: HashMap::new(),
+            item_action_seq: HashMap::new(),
+            item_menu_open: None,
+            item_menu_published: None,
             notice: None,
             info_notice: None,
             catalog_rows: HashMap::new(),
@@ -1057,6 +1073,8 @@ impl StreamFastApp {
         self.catalog_rows.clear();
         self.page_titles.clear();
         self.items_by_id.clear();
+        self.item_marks.clear();
+        self.item_action_seq.clear();
         self.home_from_disk = false;
         self.manifest_from_disk = false;
         self.home_opened_from_disk = false;
@@ -1415,6 +1433,8 @@ impl StreamFastApp {
         self.catalog_rows.clear();
         self.page_titles.clear();
         self.items_by_id.clear();
+        self.item_marks.clear();
+        self.item_action_seq.clear();
         self.resume_items.clear();
         self.resume_positions.clear();
         self.resume_error = None;
@@ -2816,6 +2836,24 @@ impl StreamFastApp {
                     res,
                 } => {
                     self.finish_item_action(profile_id, item_id, action, res);
+                }
+                WorkerMsg::ItemMarksLoaded {
+                    gen,
+                    profile_id,
+                    item_id,
+                    asked_actions,
+                    res,
+                } => {
+                    if gen == self.generation {
+                        if let Ok(marks) = res {
+                            let key = (profile_id, item_id);
+                            let now =
+                                self.item_action_seq.get(&key).copied().unwrap_or(0);
+                            if now == asked_actions {
+                                self.item_marks.insert(key, marks);
+                            }
+                        }
+                    }
                 }
                 WorkerMsg::TmdbKeyRead { read, state } => {
                     if read == self.tmdb_read {
@@ -4911,6 +4949,64 @@ impl StreamFastApp {
         }
     }
 
+    fn sync_item_menu_marks(&mut self, ctx: &egui::Context) {
+        let open = ctx.data_mut(|d| {
+            let id = egui::Id::new("item_menu_open");
+            let val = d.get_temp::<String>(id);
+            if val.is_some() {
+                d.remove::<String>(id);
+            }
+            val
+        });
+        let Some(item_id) = open else {
+            self.item_menu_open = None;
+            self.item_menu_published = None;
+            ctx.data_mut(|d| {
+                d.remove::<ItemMenuState>(egui::Id::new("item_menu_state"));
+            });
+            return;
+        };
+        let key = (self.active_profile_id.clone(), item_id.clone());
+        if self.item_menu_open.as_deref() != Some(item_id.as_str()) {
+            self.item_menu_open = Some(item_id.clone());
+            if let Some(ref client) = self.client {
+                let c = Arc::clone(client);
+                let tx = self.tx.clone();
+                let ctx_c = ctx.clone();
+                let gen = self.generation;
+                let pid = self.active_profile_id.clone();
+                let asked_id = item_id.clone();
+                let asked_actions =
+                    self.item_action_seq.get(&key).copied().unwrap_or(0);
+                thread::spawn(move || {
+                    let res = c.fetch_item_marks(pid.as_deref(), &asked_id);
+                    let _ = tx.send(WorkerMsg::ItemMarksLoaded {
+                        gen,
+                        profile_id: pid,
+                        item_id: asked_id,
+                        asked_actions,
+                        res,
+                    });
+                    ctx_c.request_repaint();
+                });
+            }
+        }
+        let marks = self.item_marks.get(&key).copied().unwrap_or_default();
+        let state = ItemMenuState {
+            item_id: item_id.clone(),
+            favorite: marks.favorite,
+            voted: marks.voted,
+            in_continue: self.resume_items.iter().any(|it| it.id == item_id),
+        };
+        if self.item_menu_published.as_ref() != Some(&state) {
+            ctx.data_mut(|d| {
+                d.insert_temp(egui::Id::new("item_menu_state"), state.clone());
+            });
+            self.item_menu_published = Some(state);
+            ctx.request_repaint();
+        }
+    }
+
     fn finish_item_action(
         &mut self,
         profile_id: Option<String>,
@@ -4924,6 +5020,21 @@ impl StreamFastApp {
         }
         match res {
             Ok(()) => {
+                let key = (profile_id.clone(), item_id.clone());
+                match &action {
+                    ItemAction::Favorite(v) => {
+                        if let Some(marks) = self.item_marks.get_mut(&key) {
+                            marks.favorite = *v;
+                        }
+                    }
+                    ItemAction::Like(v) => {
+                        if let Some(marks) = self.item_marks.get_mut(&key) {
+                            marks.voted = v.is_some();
+                        }
+                    }
+                    _ => {}
+                }
+                *self.item_action_seq.entry(key).or_insert(0) += 1;
                 if matches!(action, ItemAction::RemoveResume)
                     || matches!(action, ItemAction::Played(_))
                 {
@@ -5476,6 +5587,7 @@ impl StreamFastApp {
         self.step_prepare(&status, ctx);
         self.render_notice(ctx);
         self.run_pending_item_action(ctx);
+        self.sync_item_menu_marks(ctx);
         self.search_missing_pictures(ctx);
         self.load_wanted_images(ctx);
         if self.images.had_gap()
@@ -5713,17 +5825,33 @@ fn want_wide_picture(images: &mut ImageShelf, item: &CatalogItem) -> Option<Text
     None
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ItemMenuState {
+    item_id: String,
+    favorite: bool,
+    voted: bool,
+    in_continue: bool,
+}
+
 pub(crate) fn show_item_menu(resp: &egui::Response, item: &CatalogItem, in_continue_row: bool) {
     let item_id_ctx = item.id.clone();
-    let has_progress = in_continue_row || item.progress_percent.is_some();
     resp.context_menu(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::new("item_menu_open"), item.id.clone()));
+        let state = ui
+            .ctx()
+            .data(|d| d.get_temp::<ItemMenuState>(egui::Id::new("item_menu_state")))
+            .filter(|s| s.item_id == item.id)
+            .unwrap_or(ItemMenuState {
+                item_id: item.id.clone(),
+                favorite: false,
+                voted: false,
+                in_continue: false,
+            });
         let mut chosen: Option<ItemAction> = None;
         if menu_item(ui, "Aggiungi ai preferiti").clicked() {
             chosen = Some(ItemAction::Favorite(true));
-        }
-        if menu_item(ui, "Rimuovi dai preferiti").clicked() {
-            chosen = Some(ItemAction::Favorite(false));
         }
         menu_separator(ui);
         if menu_item(ui, "Mi piace").clicked() {
@@ -5732,9 +5860,6 @@ pub(crate) fn show_item_menu(resp: &egui::Response, item: &CatalogItem, in_conti
         if menu_item(ui, "Non mi piace").clicked() {
             chosen = Some(ItemAction::Like(Some(false)));
         }
-        if menu_item(ui, "Rimuovi voto").clicked() {
-            chosen = Some(ItemAction::Like(None));
-        }
         menu_separator(ui);
         if menu_item(ui, "Segna come visto").clicked() {
             chosen = Some(ItemAction::Played(true));
@@ -5742,10 +5867,19 @@ pub(crate) fn show_item_menu(resp: &egui::Response, item: &CatalogItem, in_conti
         if menu_item(ui, "Segna come non visto").clicked() {
             chosen = Some(ItemAction::Played(false));
         }
-        if has_progress {
+        let show_continue = in_continue_row || state.in_continue;
+        let show_favorite = state.favorite;
+        let show_vote = state.voted;
+        if show_continue || show_favorite || show_vote {
             menu_separator(ui);
-            if menu_item(ui, "Rimuovi da Continua a guardare").clicked() {
+            if show_continue && menu_item(ui, "Rimuovi da Continua a guardare").clicked() {
                 chosen = Some(ItemAction::RemoveResume);
+            }
+            if show_favorite && menu_item(ui, "Rimuovi dai preferiti").clicked() {
+                chosen = Some(ItemAction::Favorite(false));
+            }
+            if show_vote && menu_item(ui, "Rimuovi voto").clicked() {
+                chosen = Some(ItemAction::Like(None));
             }
         }
         if let Some(action) = chosen {
@@ -6521,6 +6655,10 @@ mod tests {
             resume_error: None,
             resume_positions: HashMap::new(),
             resume_removing: HashSet::new(),
+            item_marks: HashMap::new(),
+            item_action_seq: HashMap::new(),
+            item_menu_open: None,
+            item_menu_published: None,
             notice: None,
             info_notice: None,
             catalog_rows: HashMap::new(),
@@ -12746,6 +12884,16 @@ mod tests {
                         "{\"AccessToken\":\"t\",\"User\":{\"Id\":\"p1\",\"Name\":\"Uno\"}}"
                             .to_string(),
                     )
+                } else if status == 200
+                    && request_line.starts_with("GET ")
+                    && request_line.contains("/UserItems/")
+                    && request_line.contains("/UserData")
+                {
+                    let _ = tx.send(request_line);
+                    (
+                        "HTTP/1.1 200 OK".to_string(),
+                        "{\"IsFavorite\":true,\"Likes\":true}".to_string(),
+                    )
                 } else {
                     let _ = tx.send(request_line);
                     (format!("HTTP/1.1 {status} Error"), "{}".to_string())
@@ -12790,16 +12938,28 @@ mod tests {
     }
 
     fn wait_action(app: &mut StreamFastApp, ctx: &egui::Context) {
-        let msg = app
-            .rx
-            .recv_timeout(Duration::from_secs(10))
-            .expect("action answer did not arrive");
-        assert!(
-            matches!(msg, WorkerMsg::ItemActionDone { .. }),
-            "expected ItemActionDone"
-        );
-        app.tx.send(msg).unwrap();
-        app.process_messages(ctx);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut held = Vec::new();
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let msg = app
+                .rx
+                .recv_timeout(left)
+                .expect("action answer did not arrive");
+            let done = matches!(msg, WorkerMsg::ItemActionDone { .. });
+            held.push(msg);
+            if done {
+                for msg in held {
+                    app.tx.send(msg).unwrap();
+                }
+                app.process_messages(ctx);
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "action answer did not arrive"
+            );
+        }
     }
 
     fn action_frame(app: &mut StreamFastApp, ctx: &egui::Context) -> egui::FullOutput {
@@ -18653,6 +18813,7 @@ mod tests {
     mod tmdb_key;
     mod tmdb_fallback;
     mod continue_row;
+    mod item_menu_marks;
     mod catalog_rows;
     mod close_icons;
     mod catalog_pages;

@@ -1210,23 +1210,34 @@ fn same_action(a: &ItemAction, b: &ItemAction) -> bool {
     }
 }
 
-fn menu_expected(progress: bool) -> Vec<(&'static str, ItemAction)> {
-    let mut entries = vec![
+fn menu_expected() -> Vec<(&'static str, ItemAction)> {
+    vec![
         ("Aggiungi ai preferiti", ItemAction::Favorite(true)),
-        ("Rimuovi dai preferiti", ItemAction::Favorite(false)),
         ("Mi piace", ItemAction::Like(Some(true))),
         ("Non mi piace", ItemAction::Like(Some(false))),
-        ("Rimuovi voto", ItemAction::Like(None)),
         ("Segna come visto", ItemAction::Played(true)),
         ("Segna come non visto", ItemAction::Played(false)),
-    ];
-    if progress {
-        entries.push((
+        (
             "Rimuovi da Continua a guardare",
             ItemAction::RemoveResume,
-        ));
-    }
-    entries
+        ),
+        ("Rimuovi dai preferiti", ItemAction::Favorite(false)),
+        ("Rimuovi voto", ItemAction::Like(None)),
+    ]
+}
+
+fn publish_item_menu_state(ctx: &egui::Context, item_id: &str) {
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            egui::Id::new("item_menu_state"),
+            ItemMenuState {
+                item_id: item_id.to_string(),
+                favorite: true,
+                voted: true,
+                in_continue: true,
+            },
+        );
+    });
 }
 
 fn grid_frame(
@@ -1304,7 +1315,7 @@ fn open_card_menu(
 fn test_item_menu_entries_width_hover_and_clicks() {
     for size in sizes() {
         for progress in [false, true] {
-            let expected = menu_expected(progress);
+            let expected = menu_expected();
             let mut item = poster_test_item("menu0", "movie", "Titolo Menu", "/p/menu0.png");
             if progress {
                 item.progress_percent = Some(40.0);
@@ -1313,6 +1324,7 @@ fn test_item_menu_entries_width_hover_and_clicks() {
 
             // Entries in order, and all the same width and height when hovered.
             let ctx = home_ctx();
+            publish_item_menu_state(&ctx, "menu0");
             let mut shelf = ImageShelf::new();
             let (_, texts) = open_card_menu(&ctx, size, &items, &mut shelf);
             // Only the expected menu labels are painted, in top-to-bottom order.
@@ -1380,9 +1392,10 @@ fn test_item_menu_entries_width_hover_and_clicks() {
 
     // One click stores the right action and closes the menu, for every entry.
     for progress in [false, true] {
-        for (label, action) in menu_expected(progress) {
+        for (label, action) in menu_expected() {
             let size = Vec2::new(1240.0, 760.0);
             let ctx = home_ctx();
+            publish_item_menu_state(&ctx, "menu0");
             let mut item = poster_test_item("menu0", "movie", "Titolo Menu", "/p/menu0.png");
             if progress {
                 item.progress_percent = Some(40.0);

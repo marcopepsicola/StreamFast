@@ -764,13 +764,13 @@ fn test_continue_row_arrows_none_move_add_and_reach_end() {
 
 const MENU_ENTRIES: [&str; 8] = [
     "Aggiungi ai preferiti",
-    "Rimuovi dai preferiti",
     "Mi piace",
     "Non mi piace",
-    "Rimuovi voto",
     "Segna come visto",
     "Segna come non visto",
     "Rimuovi da Continua a guardare",
+    "Rimuovi dai preferiti",
+    "Rimuovi voto",
 ];
 
 fn open_context_menu(
@@ -787,13 +787,13 @@ fn open_context_menu(
     );
     press_release_at(app, ctx, size, pos, egui::PointerButton::Secondary);
     let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
+    let mut out = loop {
         let out = run_frame(ctx, size, vec![], |ctx| app.draw_frame(ctx));
         if text_shapes(&out)
             .iter()
-            .any(|t| t.text == "Rimuovi da Continua a guardare")
+            .any(|t| t.text == "Aggiungi ai preferiti")
         {
-            return out;
+            break out;
         }
         assert!(
             Instant::now() < deadline,
@@ -801,7 +801,11 @@ fn open_context_menu(
             text_shapes(&out).iter().map(|t| t.text.clone()).collect::<Vec<_>>()
         );
         thread::sleep(Duration::from_millis(10));
+    };
+    for _ in 0..2 {
+        out = run_frame(ctx, size, vec![], |ctx| app.draw_frame(ctx));
     }
+    out
 }
 
 fn inset_stroke_on(out: &egui::FullOutput, card: Rect) -> bool {
@@ -836,6 +840,13 @@ fn test_card_highlight_stays_while_context_menu_is_open() {
         let (mut app, stroke_rect) = match case {
             "continue" => {
                 let (mut app, _rx) = make_action_app(200);
+                app.item_marks.insert(
+                    (app.active_profile_id.clone(), "r1".into()),
+                    ItemMarks {
+                        favorite: true,
+                        voted: true,
+                    },
+                );
                 let out = warm_and_draw(&mut app, &ctx, size);
                 let shapes = text_shapes(&out);
                 let title = gold_text(&shapes, "Film Uno")
@@ -943,6 +954,13 @@ fn test_continue_row_removes_card_without_progress() {
     let size = Vec2::new(1240.0, 760.0);
     let ctx = home_ctx();
     let (mut app, _rx) = make_action_app(200);
+    app.item_marks.insert(
+        (app.active_profile_id.clone(), "r1".into()),
+        ItemMarks {
+            favorite: true,
+            voted: true,
+        },
+    );
     for item in app.resume_items.iter_mut() {
         item.progress_percent = None;
         app.items_by_id.insert(item.id.clone(), item.clone());
@@ -1002,6 +1020,14 @@ fn test_continue_card_menu_matches_poster_menu_and_removes_card() {
     poster_app.search_submitted = "x".into();
     let mut poster = continue_item("p_card", "Film Poster", "movie", None, None, Some(40.0));
     poster.progress_percent = Some(40.0);
+    poster_app.item_marks.insert(
+        (poster_app.active_profile_id.clone(), "p_card".into()),
+        ItemMarks {
+            favorite: true,
+            voted: true,
+        },
+    );
+    poster_app.resume_items = vec![poster.clone()];
     poster_app.search_results = vec![poster];
     let out = warm_and_draw(&mut poster_app, &ctx, size);
     let (rects, _) = collect_output(&out);
@@ -1019,6 +1045,13 @@ fn test_continue_card_menu_matches_poster_menu_and_removes_card() {
     // Continue card menu and removal.
     let ctx = home_ctx();
     let (mut app, _rx) = make_action_app(200);
+    app.item_marks.insert(
+        (app.active_profile_id.clone(), "r1".into()),
+        ItemMarks {
+            favorite: true,
+            voted: true,
+        },
+    );
     let out = warm_and_draw(&mut app, &ctx, size);
     let shapes = text_shapes(&out);
     let title = gold_text(&shapes, "Film Uno")
