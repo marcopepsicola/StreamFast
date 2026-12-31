@@ -78,6 +78,18 @@ pub const BADGE_BOX_FILL: Color32 = Color32::from_rgb(28, 28, 28);
 pub const BADGE_BOX_BORDER: Color32 = Color32::from_rgb(74, 74, 74);
 /// Text colour inside the badge box.
 pub const BADGE_BOX_TEXT: Color32 = Color32::from_rgb(229, 229, 229);
+/// Muted grey for secondary text inside a badge.
+pub const BADGE_GREY: Color32 = Color32::from_rgb(189, 189, 189);
+/// Blue badge colour for BluRay source and IMAX.
+pub const BADGE_BLUE: Color32 = Color32::from_rgb(89, 180, 255);
+/// Green badge colour for WEB-DL source.
+pub const BADGE_GREEN: Color32 = Color32::from_rgb(95, 211, 138);
+/// Pale green badge colour for WEBRip source.
+pub const BADGE_GREEN_LIGHT: Color32 = Color32::from_rgb(159, 217, 176);
+/// Fill of the CAM badge box.
+pub const BADGE_CAM_FILL: Color32 = Color32::from_rgb(138, 28, 28);
+/// Border of the CAM badge box.
+pub const BADGE_CAM_BORDER: Color32 = Color32::from_rgb(192, 57, 43);
 
 /// The 256 pixels of the transparent-to-white vertical ramp used by `paint_rounded_fade`.
 pub fn ramp_pixels() -> Vec<Color32> {
@@ -435,6 +447,10 @@ pub const BADGE_ICON: f32 = 14.0;
 pub const BADGE_ICON_GAP: f32 = 5.0;
 /// Stroke width of badge icon lines.
 pub const BADGE_ICON_STROKE: f32 = 1.4;
+/// Height of the coloured line under a badge label.
+pub const BADGE_BAR_H: f32 = 2.0;
+/// Gap between the badge's bottom and its coloured line.
+pub const BADGE_BAR_BOTTOM: f32 = 2.0;
 /// Minimum height of a page message line (loading, error or empty).
 pub const PAGE_MESSAGE_H: f32 = 20.0;
 /// Horizontal margin of the open catalog window from the screen.

@@ -11,92 +11,158 @@ use super::paint::paint_inset_stroke;
 enum BadgeIcon {
     Speaker,
     Captions,
+    Disc,
+    Globe,
+    Chip,
 }
 
-/// What a badge looks like: optional line icon, colour, and optional box (fill, border).
+/// What a badge looks like: optional line icon, colour, optional box (fill, border),
+/// optional coloured tail, italics and underline bar.
 struct Look {
     icon: Option<BadgeIcon>,
     color: Color32,
     boxed: Option<(Color32, Color32)>, // fill, border
+    tail: Option<(&'static str, Color32)>,
+    italics: bool,
+    bar: Option<Color32>,
+}
+
+impl Look {
+    fn plain(color: Color32) -> Look {
+        Look {
+            icon: None,
+            color,
+            boxed: None,
+            tail: None,
+            italics: false,
+            bar: None,
+        }
+    }
 }
 
 fn look(badge: &VersionBadge) -> Look {
     let mut look = match badge.kind {
         BadgeKind::Language => Look {
             icon: Some(BadgeIcon::Speaker),
-            color: BADGE_AUDIO,
-            boxed: None,
+            ..Look::plain(BADGE_AUDIO)
         },
         BadgeKind::Subtitle => Look {
             icon: Some(BadgeIcon::Captions),
-            color: BADGE_GOLD,
-            boxed: None,
+            ..Look::plain(BADGE_GOLD)
         },
-        BadgeKind::MoreSubtitles => Look {
-            icon: None,
-            color: BADGE_GOLD,
-            boxed: None,
-        },
+        BadgeKind::MoreSubtitles => Look::plain(BADGE_GOLD),
         BadgeKind::Channels => Look {
             icon: Some(BadgeIcon::Speaker),
-            color: BADGE_LIGHT,
-            boxed: None,
+            ..Look::plain(BADGE_LIGHT)
         },
-        BadgeKind::Uhd
-        | BadgeKind::Resolution
-        | BadgeKind::Remux
-        | BadgeKind::BluRay
-        | BadgeKind::WebDl
-        | BadgeKind::WebRip
+        BadgeKind::Uhd => Look {
+            tail: Some((" UHD", BADGE_GOLD)),
+            bar: Some(BADGE_GOLD),
+            ..Look::plain(BADGE_LIGHT)
+        },
+        BadgeKind::Remux => Look {
+            icon: Some(BadgeIcon::Disc),
+            ..Look::plain(BADGE_GOLD)
+        },
+        BadgeKind::BluRay => Look {
+            icon: Some(BadgeIcon::Disc),
+            ..Look::plain(BADGE_BLUE)
+        },
+        BadgeKind::WebDl => Look {
+            icon: Some(BadgeIcon::Globe),
+            ..Look::plain(BADGE_GREEN)
+        },
+        BadgeKind::WebRip => Look {
+            icon: Some(BadgeIcon::Globe),
+            ..Look::plain(BADGE_GREEN_LIGHT)
+        },
+        BadgeKind::Cam => Look {
+            boxed: Some((BADGE_CAM_FILL, BADGE_CAM_BORDER)),
+            ..Look::plain(BADGE_LIGHT)
+        },
+        BadgeKind::DolbyVision => Look {
+            tail: Some((" VISION", BADGE_GOLD)),
+            ..Look::plain(BADGE_LIGHT)
+        },
+        BadgeKind::Atmos => Look {
+            tail: Some((" ATMOS", BADGE_GOLD)),
+            ..Look::plain(BADGE_LIGHT)
+        },
+        BadgeKind::TrueHd => Look {
+            tail: Some(("HD", BADGE_GOLD)),
+            ..Look::plain(BADGE_LIGHT)
+        },
+        BadgeKind::DolbyDigitalPlus => Look {
+            tail: Some((" DIGITAL+", BADGE_GREY)),
+            ..Look::plain(BADGE_LIGHT)
+        },
+        BadgeKind::DtsHdMa => Look {
+            tail: Some((" MA", BADGE_GREY)),
+            ..Look::plain(BADGE_LIGHT)
+        },
+        BadgeKind::DtsX => Look {
+            tail: Some((":X", BADGE_GOLD)),
+            italics: true,
+            ..Look::plain(BADGE_LIGHT)
+        },
+        BadgeKind::Hdr10Plus => Look {
+            tail: Some(("+", BADGE_GOLD)),
+            ..Look::plain(BADGE_LIGHT)
+        },
+        BadgeKind::Hdr10 | BadgeKind::Hlg => Look::plain(BADGE_LIGHT),
+        BadgeKind::Hdr => Look::plain(BADGE_GOLD),
+        BadgeKind::Imax => Look::plain(BADGE_BLUE),
+        BadgeKind::Codec => Look {
+            icon: Some(BadgeIcon::Chip),
+            ..Look::plain(BADGE_LIGHT)
+        },
+        BadgeKind::Resolution
         | BadgeKind::Hdtv
-        | BadgeKind::Cam
         | BadgeKind::OtherSource
         | BadgeKind::Edition
-        | BadgeKind::DolbyVision
-        | BadgeKind::Hdr10Plus
-        | BadgeKind::Hdr10
-        | BadgeKind::Hdr
-        | BadgeKind::Hlg
-        | BadgeKind::Imax
         | BadgeKind::ThreeD
-        | BadgeKind::Atmos
-        | BadgeKind::TrueHd
-        | BadgeKind::DtsX
-        | BadgeKind::DtsHdMa
         | BadgeKind::Dts
-        | BadgeKind::DolbyDigitalPlus
         | BadgeKind::DolbyDigital
         | BadgeKind::OtherAudio
-        | BadgeKind::Codec
         | BadgeKind::Size
         | BadgeKind::Service
         | BadgeKind::Cache => Look {
-            icon: None,
-            color: BADGE_BOX_TEXT,
             boxed: Some((BADGE_BOX_FILL, BADGE_BOX_BORDER)),
+            ..Look::plain(BADGE_BOX_TEXT)
         },
     };
     if badge.inferred {
         look.color = BADGE_INFERRED;
+        look.tail = None;
     }
     look
 }
 
-/// One text section in the badge colour, single line: natural width or truncated at `wrap`.
+/// Text in the badge colour, single line: the tail suffix in its own section when the text
+/// ends with it, natural width or truncated at `wrap`.
 fn text_job(
     text: &str,
     font: FontId,
     color: Color32,
+    tail: Option<(&'static str, Color32)>,
+    italics: bool,
     wrap: egui::text::TextWrapping,
 ) -> egui::text::LayoutJob {
-    let mut job = egui::text::LayoutJob::single_section(
-        text.to_owned(),
-        egui::TextFormat {
-            font_id: font,
-            color,
-            ..Default::default()
-        },
-    );
+    let mut job = egui::text::LayoutJob::default();
+    let format = |color| egui::TextFormat {
+        font_id: font.clone(),
+        color,
+        italics,
+        ..Default::default()
+    };
+    match tail {
+        Some((suffix, tail_color)) if text.len() > suffix.len() && text.ends_with(suffix) => {
+            let split = text.len() - suffix.len();
+            job.append(&text[..split], 0.0, format(color));
+            job.append(&text[split..], 0.0, format(tail_color));
+        }
+        _ => job.append(text, 0.0, format(color)),
+    }
     job.wrap = wrap;
     job
 }
@@ -127,6 +193,8 @@ pub fn version_badge(ui: &mut egui::Ui, badge: &VersionBadge) -> Response {
             &single,
             font.clone(),
             style.color,
+            style.tail,
+            style.italics,
             egui::text::TextWrapping::no_max_width(),
         ))
     });
@@ -141,6 +209,8 @@ pub fn version_badge(ui: &mut egui::Ui, badge: &VersionBadge) -> Response {
                 &single,
                 font,
                 style.color,
+                style.tail,
+                style.italics,
                 egui::text::TextWrapping::truncate_at_width(text_w),
             ))
         });
@@ -167,6 +237,15 @@ pub fn version_badge(ui: &mut egui::Ui, badge: &VersionBadge) -> Response {
             x,
             rect.center().y - galley.size().y * 0.5,
         ));
+        if let Some(bar) = style.bar {
+            let bottom = rect.bottom() - BADGE_BAR_BOTTOM;
+            let bar_rect = Rect::from_min_max(
+                Pos2::new(pos.x, bottom - BADGE_BAR_H),
+                Pos2::new(pos.x + galley.size().x, bottom),
+            );
+            let bar_rect = painter.round_rect_to_pixels(bar_rect);
+            painter.rect_filled(bar_rect, Rounding::same(SQUARE), bar);
+        }
         painter.galley(pos, galley, style.color);
     }
     response
@@ -223,5 +302,57 @@ fn paint_icon(painter: &egui::Painter, origin: Pos2, icon: BadgeIcon, color: Col
                 painter.line_segment([point(x0, y0), point(x1, y1)], stroke);
             }
         }
+        BadgeIcon::Disc => {
+            painter.add(egui::Shape::closed_line(
+                ellipse(&point, 12.0, 12.0, 10.0, 10.0),
+                stroke,
+            ));
+            painter.add(egui::Shape::closed_line(
+                ellipse(&point, 12.0, 12.0, 2.5, 2.5),
+                stroke,
+            ));
+        }
+        BadgeIcon::Globe => {
+            painter.add(egui::Shape::closed_line(
+                ellipse(&point, 12.0, 12.0, 10.0, 10.0),
+                stroke,
+            ));
+            painter.add(egui::Shape::closed_line(
+                ellipse(&point, 12.0, 12.0, 4.0, 10.0),
+                stroke,
+            ));
+            painter.line_segment([point(2.0, 12.0), point(22.0, 12.0)], stroke);
+        }
+        BadgeIcon::Chip => {
+            let body = Rect::from_min_max(point(5.0, 5.0), point(19.0, 19.0));
+            // style-ok: icon corner radius is two grid units of the 24-unit icon grid
+            painter.rect_stroke(body, Rounding::same(2.0 * scale), stroke);
+            let core = Rect::from_min_max(point(9.0, 9.0), point(15.0, 15.0));
+            // style-ok: icon corner radius is one grid unit of the 24-unit icon grid
+            painter.rect_stroke(core, Rounding::same(scale), stroke);
+            for (x0, y0, x1, y1) in [
+                (9.0, 2.0, 9.0, 5.0),
+                (15.0, 2.0, 15.0, 5.0),
+                (9.0, 19.0, 9.0, 22.0),
+                (15.0, 19.0, 15.0, 22.0),
+                (2.0, 9.0, 5.0, 9.0),
+                (2.0, 15.0, 5.0, 15.0),
+                (19.0, 9.0, 22.0, 9.0),
+                (19.0, 15.0, 22.0, 15.0),
+            ] {
+                painter.line_segment([point(x0, y0), point(x1, y1)], stroke);
+            }
+        }
     }
+}
+
+/// Closed ellipse on the 24x24 grid sampled into 24 points.
+fn ellipse(point: &impl Fn(f32, f32) -> Pos2, cx: f32, cy: f32, rx: f32, ry: f32) -> Vec<Pos2> {
+    const POINTS: usize = 24;
+    (0..POINTS)
+        .map(|i| {
+            let angle = std::f32::consts::TAU * i as f32 / POINTS as f32;
+            point(cx + rx * angle.cos(), cy + ry * angle.sin())
+        })
+        .collect()
 }
