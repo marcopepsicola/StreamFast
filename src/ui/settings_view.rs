@@ -427,6 +427,57 @@ impl StreamFastApp {
                 }
             }
             4 => {
+                body_text(ui, "Ricerca su TMDB", theme::TEXT_PRIMARY);
+                body_text(
+                    ui,
+                    "Mentre scrivi, StreamFast cerca anche su TMDB. Questi filtri valgono solo per i titoli trovati lì, non per quelli dei tuoi cataloghi.",
+                    theme::TEXT_MUTED,
+                );
+                if matches!(
+                    self.tmdb_key,
+                    TmdbKeyState::Missing | TmdbKeyState::Rejected
+                ) {
+                    body_text(
+                        ui,
+                        "Serve la chiave TMDB: vedi Informazioni.",
+                        theme::TEXT_MUTED,
+                    );
+                }
+                let mut filters_changed = false;
+                filters_changed |= check_box(
+                    ui,
+                    &mut self.tmdb_filters.languages,
+                    "Nascondi film e serie in lingue indiane",
+                )
+                .changed();
+                filters_changed |= check_box(
+                    ui,
+                    &mut self.tmdb_filters.little_known,
+                    "Nascondi i titoli poco conosciuti",
+                )
+                .changed();
+                filters_changed |= check_box(
+                    ui,
+                    &mut self.tmdb_filters.unreleased,
+                    "Nascondi i titoli non ancora usciti",
+                )
+                .changed();
+                filters_changed |= check_box(
+                    ui,
+                    &mut self.tmdb_filters.never_in_italy,
+                    "Nascondi i film mai usciti in Italia",
+                )
+                .changed();
+                if filters_changed {
+                    *changed = true;
+                    self.tmdb_index = TitleIndex::default();
+                    if !self.search_submitted.is_empty() {
+                        let q = self.search_submitted.clone();
+                        self.show_local_results(&q);
+                        self.trigger_search(ctx, true);
+                    }
+                }
+                ui.add_space(theme::SETTINGS_BLOCK_GAP);
                 let current = match self.top10_mode.as_str() {
                     "auto" => "Automatico",
                     "manual" => "Manuale",
@@ -485,57 +536,6 @@ impl StreamFastApp {
                 // Original intent: turn labels on the posters ("Nuova uscita", "Con X", ...) on and off.
                 // Why disabled: nothing draws the labels, so the option had no effect.
                 // Re-enable if: the poster labels are drawn and read `poster_labels_enabled`.
-                ui.add_space(theme::SETTINGS_BLOCK_GAP);
-                body_text(ui, "Ricerca su TMDB", theme::TEXT_PRIMARY);
-                body_text(
-                    ui,
-                    "Mentre scrivi, StreamFast cerca anche su TMDB. Questi filtri valgono solo per i titoli trovati lì, non per quelli dei tuoi cataloghi.",
-                    theme::TEXT_MUTED,
-                );
-                if matches!(
-                    self.tmdb_key,
-                    TmdbKeyState::Missing | TmdbKeyState::Rejected
-                ) {
-                    body_text(
-                        ui,
-                        "Serve la chiave TMDB: vedi Informazioni.",
-                        theme::TEXT_MUTED,
-                    );
-                }
-                let mut filters_changed = false;
-                filters_changed |= check_box(
-                    ui,
-                    &mut self.tmdb_filters.languages,
-                    "Nascondi film e serie in lingue indiane",
-                )
-                .changed();
-                filters_changed |= check_box(
-                    ui,
-                    &mut self.tmdb_filters.little_known,
-                    "Nascondi i titoli poco conosciuti",
-                )
-                .changed();
-                filters_changed |= check_box(
-                    ui,
-                    &mut self.tmdb_filters.unreleased,
-                    "Nascondi i titoli non ancora usciti",
-                )
-                .changed();
-                filters_changed |= check_box(
-                    ui,
-                    &mut self.tmdb_filters.never_in_italy,
-                    "Nascondi i film mai usciti in Italia",
-                )
-                .changed();
-                if filters_changed {
-                    *changed = true;
-                    self.tmdb_index = TitleIndex::default();
-                    if !self.search_submitted.is_empty() {
-                        let q = self.search_submitted.clone();
-                        self.show_local_results(&q);
-                        self.trigger_search(ctx, true);
-                    }
-                }
             }
             5 => {
                 if let Some(p) = self
