@@ -5568,6 +5568,135 @@ mod tests {
         server.set_watched_delay(Duration::from_millis(0));
     }
 
+    #[test]
+    fn tmdb_facts_routes_fail_delay_and_keep_key_checks_in_front() {
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        let auth = authority(server.images_origin());
+        let movie = format!(
+            "/3/movie/{}?append_to_response=credits&api_key={MOCK_TMDB_API_KEY}",
+            item_for(MOVIE_LOGO_WIDE).tmdb_id
+        );
+        let series = format!(
+            "/3/tv/{}?api_key={MOCK_TMDB_API_KEY}",
+            item_for(SERIES_WITH_LOGO).tmdb_id
+        );
+        let find =
+            format!("/3/find/tt12345678?external_source=imdb_id&api_key={MOCK_TMDB_API_KEY}");
+
+        // The key check stays in front and does not consume a pending failure.
+        server.fail_next_tmdb_facts(1);
+        let no_key = format!(
+            "/3/movie/{}?append_to_response=credits",
+            item_for(MOVIE_LOGO_WIDE).tmdb_id
+        );
+        let (status, _h, _b) = raw_http(auth, "GET", &no_key, &[], b"");
+        assert_eq!(status, 401);
+        let (status, _h, _b) = raw_http(auth, "GET", &movie, &[], b"");
+        assert_eq!(status, 500);
+        let (status, _h, _b) = raw_http(auth, "GET", &movie, &[], b"");
+        assert_eq!(status, 200);
+
+        // Find is not one of the two title routes: failures do not touch it.
+        server.fail_next_tmdb_facts(1);
+        let (status, _h, _b) = raw_http(auth, "GET", &find, &[], b"");
+        assert_eq!(status, 404);
+        let (status, _h, _b) = raw_http(auth, "GET", &series, &[], b"");
+        assert_eq!(status, 500);
+
+        // 429 and 401 stay in front too.
+        server.set_tmdb_limited(true);
+        let (status, _h, _b) = raw_http(auth, "GET", &series, &[], b"");
+        assert_eq!(status, 429);
+        server.set_tmdb_limited(false);
+        server.set_tmdb_rejects(true);
+        let (status, _h, _b) = raw_http(auth, "GET", &series, &[], b"");
+        assert_eq!(status, 401);
+        server.set_tmdb_rejects(false);
+
+        // Delay applies to the title routes only.
+        server.set_tmdb_facts_delay(Duration::from_millis(250));
+        let started = Instant::now();
+        let (status, _h, _b) = raw_http(auth, "GET", &find, &[], b"");
+        assert_eq!(status, 404);
+        assert!(started.elapsed() < Duration::from_millis(200));
+        let started = Instant::now();
+        let (status, _h, _b) = raw_http(auth, "GET", &movie, &[], b"");
+        assert_eq!(status, 200);
+        assert!(started.elapsed() >= Duration::from_millis(220));
+        server.set_tmdb_facts_delay(Duration::from_millis(0));
+    }
+
+    #[test]
+    fn tmdb_title_body_overrides_exclude_credits_when_not_requested() {
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        let auth = authority(server.images_origin());
+        server.set_tmdb_title(
+            false,
+            "990001",
+            json!({
+                "id": 990001,
+                "release_date": "2022-03-04",
+                "credits": {"cast": [{"name": "Jane", "order": 0}], "crew": []}
+            }),
+        );
+        let (status, _h, body) = raw_http(
+            auth,
+            "GET",
+            &format!("/3/movie/990001?append_to_response=credits&api_key={MOCK_TMDB_API_KEY}"),
+            &[],
+            b"",
+        );
+        assert_eq!(status, 200);
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["release_date"].as_str(), Some("2022-03-04"));
+        assert_eq!(v["credits"]["cast"][0]["name"].as_str(), Some("Jane"));
+
+        let (status, _h, body) = raw_http(
+            auth,
+            "GET",
+            &format!("/3/movie/990001?api_key={MOCK_TMDB_API_KEY}"),
+            &[],
+            b"",
+        );
+        assert_eq!(status, 200);
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["release_date"].as_str(), Some("2022-03-04"));
+        assert!(v.get("credits").is_none());
+    }
+
+    #[test]
+    fn tmdb_facts_max_open_counts_concurrent_title_requests() {
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        let auth = authority(server.images_origin()).to_string();
+        let movie = format!(
+            "/3/movie/{}?append_to_response=credits&api_key={MOCK_TMDB_API_KEY}",
+            item_for(MOVIE_LOGO_WIDE).tmdb_id
+        );
+        server.set_tmdb_facts_delay(Duration::from_millis(120));
+        let n = 3usize;
+        let barrier = Barrier::new(n);
+        thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for _ in 0..n {
+                let auth = auth.clone();
+                let movie = movie.clone();
+                let barrier = &barrier;
+                handles.push(scope.spawn(move || {
+                    barrier.wait();
+                    let (status, _h, _b) = raw_http(&auth, "GET", &movie, &[], b"");
+                    assert_eq!(status, 200);
+                }));
+            }
+            for handle in handles {
+                handle.join().expect("thread");
+            }
+        });
+        assert_eq!(server.max_open_tmdb_facts(), n);
+        server.clear_requests();
+        assert_eq!(server.max_open_tmdb_facts(), 0);
+        server.set_tmdb_facts_delay(Duration::from_millis(0));
+    }
+
     fn read_full_request(stream: &mut TcpStream) -> String {
         let mut buf = Vec::new();
         let mut chunk = [0u8; 1024];
