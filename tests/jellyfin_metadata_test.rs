@@ -535,6 +535,21 @@ fn handle_jf_conn(
         );
         return;
     }
+    if method == "POST" && path == "/jellyfin/Items/m_aiolangs/PlaybackInfo" {
+        send_json(
+            stream,
+            "200 OK",
+            r#"{"MediaSources":[
+                {
+                    "Id":"ms_aiolangs",
+                    "Name":"AIOLangs",
+                    "Container":"mkv",
+                    "aiostreams":{"languages":["Portuguese (Brazil)","Latino","Dual Audio","Multi","Unknown","Thai"]}
+                }
+            ]}"#,
+        );
+        return;
+    }
     if method == "POST" && path == "/jellyfin/Sessions/Playing" {
         started_reports.lock().unwrap().push(body);
         send_json(stream, "204 No Content", "");
@@ -621,7 +636,7 @@ fn test_jellyfin_full_flow_and_mediastreams_fidelity() {
     assert_eq!(s2.audio_codec, Some(AudioCodec::Ac3));
     assert_eq!(s2.probed_audio_channels, Some(6));
     assert_eq!(s2.probed_audio_langs, vec!["IT", "ES", "FR", "RU", "PL"]);
-    assert_eq!(s2.probed_sub_langs, vec!["PT", "ES"]);
+    assert_eq!(s2.probed_sub_langs, vec!["PT-BR", "ES-419"]);
     assert_eq!(s2.size_label.as_deref(), Some("512 MB"));
 
     // Report playback stopped.
@@ -822,6 +837,86 @@ fn test_normalize_lang_code_edge_cases() {
     assert_eq!(normalize_lang_code("eng."), "EN");
     assert_eq!(normalize_lang_code("ita,"), "IT");
     assert_eq!(normalize_lang_code("fre;"), "FR");
+}
+
+#[test]
+fn test_normalize_lang_code_latino_and_brazil_map_to_player_codes() {
+    assert_eq!(normalize_lang_code("Portuguese (Brazil)"), "PT");
+    assert_eq!(normalize_lang_code("pt-BR"), "PT");
+    assert_eq!(normalize_lang_code("PT-BR"), "PT");
+    assert_eq!(normalize_lang_code("Latino"), "ES");
+    assert_eq!(normalize_lang_code("es-419"), "ES");
+    assert_eq!(normalize_lang_code("ES-419"), "ES");
+}
+
+#[test]
+fn test_normalize_lang_code_keeps_old_table_unchanged() {
+    let table: [(&str, &[&str], &[&str]); 25] = [
+        ("IT", &["ita", "it"], &["italian", "italiano"]),
+        ("EN", &["eng", "en"], &["english", "inglese"]),
+        (
+            "ES",
+            &["spa", "esp", "es"],
+            &["spanish", "spagnolo", "español", "latino"],
+        ),
+        ("FR", &["fra", "fre", "fr"], &["french", "francese", "français"]),
+        ("DE", &["deu", "ger", "de"], &["german", "tedesco", "deutsch"]),
+        ("JA", &["jpn", "jap", "ja"], &["japanese", "giapponese"]),
+        (
+            "PT",
+            &["por", "pt"],
+            &["portuguese", "portoghese", "português"],
+        ),
+        ("RU", &["rus", "ru"], &["russian", "russo"]),
+        ("KO", &["kor", "ko"], &["korean", "coreano"]),
+        (
+            "ZH",
+            &["chi", "zho", "zh"],
+            &["chinese", "mandarin", "cinese"],
+        ),
+        ("PL", &["pol", "pl"], &["polish", "polacco"]),
+        ("NL", &["nld", "dut", "nl"], &["dutch", "olandese"]),
+        ("TR", &["tur", "tr"], &["turkish", "turco"]),
+        ("AR", &["ara", "ar"], &["arabic", "arabo"]),
+        ("HI", &["hin", "hi"], &["hindi"]),
+        ("SV", &["swe", "sv"], &["swedish", "svedese"]),
+        ("DA", &["dan", "da"], &["danish", "danese"]),
+        ("FI", &["fin", "fi"], &["finnish", "finlandese"]),
+        (
+            "NO",
+            &["nor", "nob", "nno", "no", "nb", "nn"],
+            &["norwegian", "norvegese"],
+        ),
+        ("EL", &["ell", "gre", "el"], &["greek", "greco"]),
+        ("HE", &["heb", "he", "iw"], &["hebrew", "ebraico"]),
+        ("UK", &["ukr", "uk"], &["ukrainian", "ucraino"]),
+        ("CS", &["ces", "cze", "cs"], &["czech", "ceco"]),
+        ("RO", &["ron", "rum", "ro"], &["romanian", "rumeno"]),
+        ("HU", &["hun", "hu"], &["hungarian", "ungherese"]),
+    ];
+    for (code, tags, names) in table {
+        for tag in tags.iter().chain(names.iter()) {
+            assert_eq!(
+                normalize_lang_code(tag),
+                code,
+                "{tag} must normalize to {code}"
+            );
+        }
+    }
+}
+
+#[test]
+fn test_fetch_streams_keeps_aiostreams_language_codes() {
+    let srv = MockJellyfinServer::start();
+    let streams = srv
+        .client()
+        .fetch_streams("movie", "m_aiolangs")
+        .expect("PlaybackInfo for m_aiolangs");
+    assert_eq!(streams.len(), 1);
+    assert_eq!(
+        streams[0].probed_audio_langs,
+        vec!["PT-BR", "ES-419", "DUAL", "MULTI", "TH"]
+    );
 }
 
 #[test]

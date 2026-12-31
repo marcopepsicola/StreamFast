@@ -5,6 +5,7 @@ pub mod image_cache;
 pub mod updater;
 pub mod fixtures;
 pub mod aiostreams;
+pub mod languages;
 pub mod web_address;
 pub mod stream_prep;
 pub mod start_timing;

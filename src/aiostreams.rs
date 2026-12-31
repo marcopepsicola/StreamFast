@@ -9,6 +9,7 @@ use ureq::tls::{TlsConfig, TlsProvider};
 use ureq::Agent;
 
 use crate::image_cache::ImageCache;
+use crate::languages::language_code;
 use crate::types::{
     AioConfig, AudioCodec, CatalogItem, CatalogRef, DynamicRange, Episode, EpisodeOf, ImageRgba,
     Manifest, NextUp, Profile, Season, StreamVersion, VideoCodec, MIXED_MEDIA_TYPE,
@@ -2070,7 +2071,7 @@ impl AioStreamsClient {
                 }
                 if parsed.probed_audio_langs.is_empty() && !aio.languages.is_empty() {
                     for lang in &aio.languages {
-                        let code = normalize_lang_code(lang);
+                        let code = language_code(lang);
                         if !code.is_empty() && !parsed.probed_audio_langs.contains(&code) {
                             parsed.probed_audio_langs.push(code);
                         }
@@ -2161,7 +2162,7 @@ impl AioStreamsClient {
                         let lang_code = s
                             .language
                             .as_deref()
-                            .map(normalize_lang_code)
+                            .map(language_code)
                             .filter(|c| !c.is_empty())
                             .or_else(|| {
                                 extract_lang_from_stream_label(
@@ -2224,7 +2225,7 @@ impl AioStreamsClient {
                         let lang_code = s
                             .language
                             .as_deref()
-                            .map(normalize_lang_code)
+                            .map(language_code)
                             .filter(|c| !c.is_empty())
                             .or_else(|| {
                                 extract_lang_from_stream_label(
@@ -2855,57 +2856,12 @@ pub fn parse_stream_metadata(name: &str, title: &str, url: &str) -> StreamVersio
     }
 }
 
+/// Player language code: used to choose the track and compare with the settings.
 pub fn normalize_lang_code(raw: &str) -> String {
-    let trimmed = raw
-        .trim()
-        .trim_matches(|c: char| matches!(c, '.' | ',' | ';' | ':'))
-        .to_lowercase();
-    if matches!(
-        trimmed.as_str(),
-        "" | "und" | "unk" | "unknown" | "none" | "n/a" | "na" | "zxx" | "mis" | "mul"
-    ) {
-        return String::new();
-    }
-    let base = trimmed
-        .split(|c: char| matches!(c, '-' | '_' | ' ' | '/'))
-        .next()
-        .unwrap_or("")
-        .trim_matches(|c: char| matches!(c, '.' | ',' | ';' | ':'));
-    match base {
-        "ita" | "it" | "italian" | "italiano" => "IT".to_string(),
-        "eng" | "en" | "english" | "inglese" => "EN".to_string(),
-        "spa" | "esp" | "es" | "spanish" | "spagnolo" | "español" | "latino" => "ES".to_string(),
-        "fra" | "fre" | "fr" | "french" | "francese" | "français" => "FR".to_string(),
-        "deu" | "ger" | "de" | "german" | "tedesco" | "deutsch" => "DE".to_string(),
-        "jpn" | "jap" | "ja" | "japanese" | "giapponese" => "JA".to_string(),
-        "por" | "pt" | "portuguese" | "portoghese" | "português" => "PT".to_string(),
-        "rus" | "ru" | "russian" | "russo" => "RU".to_string(),
-        "kor" | "ko" | "korean" | "coreano" => "KO".to_string(),
-        "chi" | "zho" | "zh" | "chinese" | "mandarin" | "cinese" => "ZH".to_string(),
-        "pol" | "pl" | "polish" | "polacco" => "PL".to_string(),
-        "nld" | "dut" | "nl" | "dutch" | "olandese" => "NL".to_string(),
-        "tur" | "tr" | "turkish" | "turco" => "TR".to_string(),
-        "ara" | "ar" | "arabic" | "arabo" => "AR".to_string(),
-        "hin" | "hi" | "hindi" => "HI".to_string(),
-        "swe" | "sv" | "swedish" | "svedese" => "SV".to_string(),
-        "dan" | "da" | "danish" | "danese" => "DA".to_string(),
-        "fin" | "fi" | "finnish" | "finlandese" => "FI".to_string(),
-        "nor" | "nob" | "nno" | "no" | "nb" | "nn" | "norwegian" | "norvegese" => "NO".to_string(),
-        "ell" | "gre" | "el" | "greek" | "greco" => "EL".to_string(),
-        "heb" | "he" | "iw" | "hebrew" | "ebraico" => "HE".to_string(),
-        "ukr" | "uk" | "ukrainian" | "ucraino" => "UK".to_string(),
-        "ces" | "cze" | "cs" | "czech" | "ceco" => "CS".to_string(),
-        "ron" | "rum" | "ro" | "romanian" | "rumeno" => "RO".to_string(),
-        "hun" | "hu" | "hungarian" | "ungherese" => "HU".to_string(),
-        "und" | "unk" | "unknown" | "none" | "n/a" | "na" | "zxx" | "mis" | "mul" | "" => {
-            String::new()
-        }
-        other => other
-            .chars()
-            .filter(|c| c.is_ascii_alphabetic())
-            .take(3)
-            .collect::<String>()
-            .to_ascii_uppercase(),
+    match language_code(raw).as_str() {
+        "PT-BR" => "PT".to_string(),
+        "ES-419" => "ES".to_string(),
+        other => other.to_string(),
     }
 }
 
@@ -2913,12 +2869,11 @@ fn extract_lang_from_stream_label(display_title: &str, title: &str) -> Option<St
     let combined = format!("{display_title} {title}");
     let lower = combined.to_lowercase();
     for (code, tokens) in [
+        ("PT-BR", &["portuguese (brazil)", "pt-br"][..]),
+        ("ES-419", &["latino"][..]),
         ("IT", &["italian", "italiano", "ita"][..]),
         ("EN", &["english", "inglese", "eng"][..]),
-        (
-            "ES",
-            &["spanish", "spagnolo", "español", "latino", "spa", "esp"][..],
-        ),
+        ("ES", &["spanish", "spagnolo", "español", "spa", "esp"][..]),
         ("FR", &["french", "francese", "français", "fra", "fre"][..]),
         (
             "DE",
