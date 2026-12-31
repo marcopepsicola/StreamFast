@@ -12,6 +12,7 @@ use eframe::egui::{
     TextureHandle, TextureOptions, Vec2,
 };
 
+use crate::aiostreams;
 use crate::aiostreams::AioStreamsClient;
 use crate::cache;
 use crate::catalog_pages::CatalogPages;
@@ -24,6 +25,7 @@ use crate::page_titles::PageTitles;
 use crate::player::{create_player, MediaPlayer};
 use crate::image_fit::shrink_to_fit;
 use crate::posters::{ImageJob, ImageKey, ImageKind, ImageShelf, Priority};
+use crate::saved_home;
 use crate::server_reports::{Report, ReportSchedule};
 use crate::start_screen::StartScreen;
 use crate::home_view::{
@@ -208,6 +210,7 @@ enum WorkerMsg {
     ImageFailed {
         gen: u64,
         key: ImageKey,
+        cache_only: bool,
     },
     SeasonsLoaded {
         gen: u64,
@@ -303,6 +306,8 @@ pub struct StreamFastApp {
     error_text: Option<String>,
     manifest_loading: bool,
     catalog_queue: LoadQueue<String>,
+    // When the manifest request may be asked again after a connection failure (saved Home shown).
+    server_retry_at: Option<Instant>,
 
     // Updater state
     available_update: Option<UpdateInfo>,
@@ -323,6 +328,12 @@ pub struct StreamFastApp {
     mock_server: Option<DemoServer>,
     profiles: Vec<Profile>,
     profile_textures: HashMap<String, TextureHandle>,
+    // The profiles in memory were read from disk and not confirmed by the server yet.
+    profiles_from_disk: bool,
+    // Account key the profiles in memory belong to.
+    profiles_account: Option<String>,
+    // Profile chosen while the list still came from disk (waits for the fresh list).
+    pending_profile_choice: Option<String>,
     manifest: Option<Manifest>,
     resume_items: Vec<CatalogItem>,
     resume_error: Option<String>, // why "Continua a guardare" could not be loaded
@@ -335,13 +346,18 @@ pub struct StreamFastApp {
     catalog_pages: CatalogPages,
     page_errors_h: HashMap<NavFilter, f32>,
     home_loading_h: f32, // last height of the Home "Caricamento cataloghi..." block
-    // Where catalogs.json is written; None outside Normal mode and in tests.
+    // Where the saved Home is written; None outside Normal mode and in tests.
     catalogs_dir: Option<PathBuf>,
     // Bounded image cache; Some only where catalogs_dir is Some, or injected by a test.
     image_cache: Option<Arc<ImageCache>>,
     catalogs_dirty: bool, // rows arrived since the last save started
     catalogs_saver: Option<thread::JoinHandle<()>>,
     catalogs_discard: bool, // the file must be deleted when the save in progress ends
+    // The shown manifest and rows come from disk and were not confirmed by the server yet.
+    home_from_disk: bool,
+    // Catalogs whose row came from disk and was not refreshed yet.
+    saved_rows: HashSet<String>,
+    resume_dirty: bool, // "Continua a guardare" changed since the last save started
     catalog_errors: HashMap<String, String>, // why a catalog is missing, by catalog id
     row_scroll_offsets: HashMap<String, f32>,
     items_by_id: HashMap<String, CatalogItem>,
@@ -531,28 +547,20 @@ impl StreamFastApp {
             View::Login
         };
 
-        let (cached_manifest, cached_rows) = if auto_login_pending {
-            match cache::load_catalogs() {
-                Some((m, r)) => (Some(m), r),
-                None => (None, HashMap::new()),
+        let loaded_profiles = if auto_login_pending {
+            match &catalogs_dir {
+                Some(dir) => cache::load_profiles_in(dir),
+                None => cache::load_profiles(),
             }
         } else {
-            (None, HashMap::new())
+            Vec::new()
         };
-        let mut initial_items = HashMap::new();
-        for items in cached_rows.values() {
-            for it in items {
-                initial_items.insert(it.id.clone(), it.clone());
-            }
-        }
-        let mut page_titles = PageTitles::default();
-        if let Some(ref manifest) = cached_manifest {
-            for cat in &manifest.catalogs {
-                if let Some(items) = cached_rows.get(&cat.id) {
-                    page_titles.add(items);
-                }
-            }
-        }
+        let profiles_from_disk = auto_login_pending;
+        let profiles_account = if auto_login_pending {
+            Some(saved_home::account_key(&base_url, &uuid))
+        } else {
+            None
+        };
         let tmdb_hosts = if mode == AppMode::Normal {
             Some(TmdbHosts::real())
         } else if let Some(DemoServer::Jellyfin(ref s)) = mock_server {
@@ -612,6 +620,7 @@ impl StreamFastApp {
             error_text: None,
             manifest_loading: false,
             catalog_queue: LoadQueue::new(MAX_OPEN_CATALOGS),
+            server_retry_at: None,
             available_update: None,
             update_in_progress: false,
             update_status: None,
@@ -627,21 +636,20 @@ impl StreamFastApp {
             tmdb_client: None,
             tmdb_searches: TmdbSearches::new(),
             mock_server,
-            profiles: if auto_login_pending {
-                cache::load_profiles()
-            } else {
-                Vec::new()
-            },
+            profiles: loaded_profiles,
             profile_textures: HashMap::new(),
-            manifest: cached_manifest,
+            profiles_from_disk,
+            profiles_account,
+            pending_profile_choice: None,
+            manifest: None,
             resume_items: Vec::new(),
             resume_error: None,
             resume_positions: HashMap::new(),
             resume_removing: HashSet::new(),
             notice: None,
             info_notice: None,
-            catalog_rows: cached_rows,
-            page_titles,
+            catalog_rows: HashMap::new(),
+            page_titles: PageTitles::default(),
             catalog_pages: CatalogPages::new(),
             page_errors_h: HashMap::new(),
             home_loading_h: 0.0,
@@ -650,9 +658,12 @@ impl StreamFastApp {
             catalogs_dirty: false,
             catalogs_saver: None,
             catalogs_discard: false,
+            home_from_disk: false,
+            saved_rows: HashSet::new(),
+            resume_dirty: false,
             catalog_errors: HashMap::new(),
             row_scroll_offsets: HashMap::new(),
-            items_by_id: initial_items,
+            items_by_id: HashMap::new(),
             images: ImageShelf::new(),
             title_logos: TitleLogoWaits::new(),
             seasons: Vec::new(),
@@ -823,30 +834,44 @@ impl StreamFastApp {
             self.view = View::Login;
             return;
         }
+        let account = saved_home::account_key(&cfg.base_url, &cfg.uuid);
+        let from_login = self.view == View::Login;
         self.generation += 1;
-        let gen = self.generation;
         self.tmdb_searches.new_connection();
         self.manifest_loading = true;
         self.catalog_queue.clear();
         self.error_text = None;
         self.status_text = "Connessione...".to_string();
-        if self.mode != AppMode::Normal {
+        self.server_retry_at = None;
+        if self.catalogs_dir.is_none() {
             self.profiles.clear();
             self.profile_textures.clear();
+            self.profiles_from_disk = false;
+            self.profiles_account = None;
+        } else if from_login && self.profiles_account.as_deref() != Some(account.as_str()) {
+            self.profiles.clear();
+            self.profile_textures.clear();
+            self.profiles_from_disk = false;
+            self.profiles_account = None;
+            if let Some(dir) = self.catalogs_dir.as_deref() {
+                cache::clear_profiles_in(dir);
+            }
         }
         self.manifest = None;
         self.resume_items.clear();
         self.resume_positions.clear();
         self.catalog_rows.clear();
         self.page_titles.clear();
-        self.open_title_index();
+        self.items_by_id.clear();
+        self.home_from_disk = false;
+        self.saved_rows.clear();
         self.catalog_pages.clear();
         self.page_errors_h.clear();
         self.home_loading_h = 0.0;
         self.catalogs_dirty = false;
+        self.resume_dirty = false;
         self.resume_error = None;
         self.catalog_errors.clear();
-        self.items_by_id.clear();
         self.images.clear();
         self.title_logos.clear();
         self.search_results.clear();
@@ -868,7 +893,36 @@ impl StreamFastApp {
         self.streams_loading = false;
         self.pending_auto_play_item_id = None;
 
-        let active_pid = cfg.active_profile_id.clone();
+        let can_load_saved = self.catalogs_dir.is_some() && !from_login;
+        if can_load_saved {
+            if let Some(dir) = self.catalogs_dir.clone() {
+                let _ = std::fs::remove_file(dir.join("catalogs.json"));
+                if let Some(saved) = saved_home::load_catalogs_in(&dir, &account) {
+                    self.manifest = Some(saved.manifest);
+                    self.catalog_rows = saved.rows;
+                    let mut page_titles = PageTitles::default();
+                    if let Some(manifest) = self.manifest.as_ref() {
+                        for cat in &manifest.catalogs {
+                            if let Some(items) = self.catalog_rows.get(&cat.id) {
+                                page_titles.add(items);
+                            }
+                        }
+                    }
+                    self.page_titles = page_titles;
+                    for items in self.catalog_rows.values() {
+                        for it in items {
+                            self.items_by_id.insert(it.id.clone(), it.clone());
+                        }
+                    }
+                    self.saved_rows = self.catalog_rows.keys().cloned().collect();
+                    self.home_from_disk = true;
+                    self.manifest_loading = false;
+                }
+                self.load_saved_resume();
+            }
+        }
+        self.open_title_index();
+
         let client = Arc::new(
             AioStreamsClient::new(cfg).with_image_cache(self.image_cache.clone()),
         );
@@ -882,6 +936,16 @@ impl StreamFastApp {
                 }
             }
         }
+        self.ask_server(ctx);
+    }
+
+    fn ask_server(&mut self, ctx: &egui::Context) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let gen = self.generation;
+        let active_pid = self.active_profile_id.clone();
+        let watch = self.watch_target();
         let tx = self.tx.clone();
         let ctx = ctx.clone();
 
@@ -927,6 +991,25 @@ impl StreamFastApp {
                 ctx_m.request_repaint();
             });
         }
+    }
+
+    fn load_saved_resume(&mut self) {
+        let Some(dir) = self.catalogs_dir.clone() else {
+            return;
+        };
+        let Some(profile) = self.active_profile_id.clone() else {
+            return;
+        };
+        let owner = title_index::owner_key(&self.base_url, &self.uuid, &profile);
+        let items = saved_home::load_resume_in(&dir, &owner);
+        self.resume_positions.clear();
+        for it in &items {
+            if let Some(pos) = it.resume_position_secs {
+                self.resume_positions.insert(it.id.clone(), pos);
+            }
+            self.items_by_id.insert(it.id.clone(), it.clone());
+        }
+        self.resume_items = items;
     }
 
     fn is_loading(&self) -> bool {
@@ -985,7 +1068,7 @@ impl StreamFastApp {
     }
 
     fn start_catalogs(&mut self, ctx: &egui::Context) {
-        if self.client.is_none() || self.manifest.is_none() {
+        if self.home_from_disk || self.client.is_none() || self.manifest.is_none() {
             return;
         }
         while let Some(id) = self.catalog_queue.next() {
@@ -1029,30 +1112,116 @@ impl StreamFastApp {
     }
 
     fn save_catalogs_if_idle(&mut self, ctx: &egui::Context) {
-        if !self.catalogs_dirty || self.is_loading() || self.catalogs_saver.is_some() {
+        if self.catalogs_saver.is_some() {
             return;
         }
         let Some(dir) = self.catalogs_dir.clone() else {
             return;
         };
-        let Some(manifest) = self.manifest.clone() else {
+        let save_catalogs =
+            self.catalogs_dirty && !self.is_loading() && self.manifest.is_some();
+        let owner = self.active_profile_id.clone();
+        let save_resume = self.resume_dirty && owner.is_some();
+        if !save_catalogs && !save_resume {
             return;
+        }
+        let manifest = if save_catalogs {
+            self.manifest.clone()
+        } else {
+            None
         };
-        self.catalogs_dirty = false;
-        let rows = self.catalog_rows.clone();
+        let rows = if save_catalogs {
+            self.catalog_rows.clone()
+        } else {
+            HashMap::new()
+        };
+        let account = saved_home::account_key(&self.base_url, &self.uuid);
+        let secrets = vec![self.password.clone()];
+        let resume = if save_resume {
+            let owner = title_index::owner_key(
+                &self.base_url,
+                &self.uuid,
+                owner.as_deref().unwrap_or(""),
+            );
+            Some((owner, self.resume_items.clone()))
+        } else {
+            None
+        };
+        if save_catalogs {
+            self.catalogs_dirty = false;
+        }
+        if resume.is_some() {
+            self.resume_dirty = false;
+        }
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         self.catalogs_saver = Some(thread::spawn(move || {
-            cache::save_catalogs_in(&dir, &manifest, &rows);
+            if let Some(manifest) = manifest {
+                saved_home::save_catalogs_in(&dir, &account, &manifest, &rows, &secrets);
+            }
+            if let Some((owner, items)) = resume {
+                saved_home::save_resume_in(&dir, &owner, &items, &secrets);
+            }
             let _ = tx.send(WorkerMsg::CatalogsSaved);
             ctx.request_repaint();
         }));
     }
 
+    /// The saved Home shown so far leaves memory (refused credentials, logout).
+    fn clear_saved_home(&mut self) {
+        self.manifest = None;
+        self.catalog_rows.clear();
+        self.page_titles.clear();
+        self.items_by_id.clear();
+        self.resume_items.clear();
+        self.resume_positions.clear();
+        self.resume_error = None;
+        self.saved_rows.clear();
+        self.home_from_disk = false;
+        self.resume_dirty = false;
+        self.profiles_from_disk = false;
+        self.pending_profile_choice = None;
+        self.title_index = TitleIndex::default();
+        self.title_owner = None;
+    }
+
+    fn retry_changed_picture(&mut self, kind: ImageKind, id: &str) {
+        if self.images.has_failed(kind, id) {
+            self.images.retry_key(&ImageKey::new(kind, id));
+        }
+    }
+
+    /// A title whose picture failed can be asked again when a new copy carries another address.
+    fn retry_changed_pictures(&mut self, old_items: &[CatalogItem], new_items: &[CatalogItem]) {
+        for new in new_items {
+            let old = old_items
+                .iter()
+                .find(|it| it.id == new.id)
+                .cloned()
+                .or_else(|| self.items_by_id.get(&new.id).cloned());
+            let Some(old) = old else {
+                continue;
+            };
+            if old.poster != new.poster {
+                self.retry_changed_picture(ImageKind::Poster, &new.id);
+            }
+            if old.backdrop != new.backdrop {
+                self.retry_changed_picture(ImageKind::Backdrop, &new.id);
+            }
+            if old.logo != new.logo {
+                self.retry_changed_picture(ImageKind::Logo, &new.id);
+            }
+            if old.landscape != new.landscape {
+                self.retry_changed_picture(ImageKind::Landscape, &new.id);
+            }
+        }
+    }
+
     fn forget_saved_catalogs(&mut self) {
         self.catalogs_dirty = false;
+        self.resume_dirty = false;
         if let Some(dir) = self.catalogs_dir.as_deref() {
-            cache::clear_catalogs_in(dir);
+            saved_home::clear_in(dir);
             title_index::clear_in(dir);
         }
         if self.catalogs_saver.is_some() {
@@ -1438,6 +1607,10 @@ impl StreamFastApp {
     }
 
     fn reload_for_profile(&mut self, profile: Profile, ctx: &egui::Context) {
+        if self.profiles_from_disk && !profile.uuid.is_empty() && profile.uuid != self.uuid {
+            self.pending_profile_choice = Some(profile.id);
+            return;
+        }
         let account_changed = (!profile.uuid.is_empty() && profile.uuid != self.uuid)
             || matches!(profile.password.as_deref(), Some(pw) if pw != self.password);
         self.active_profile_id = Some(profile.id);
@@ -1448,20 +1621,27 @@ impl StreamFastApp {
             self.password = pw;
         }
         self.profile_picked = true;
+        self.pending_profile_choice = None;
         self.show_profile_menu = false;
         self.save_preferences();
+        self.resume_dirty = false;
         if self.manifest.is_some() {
+            if account_changed {
+                self.connect(ctx);
+                if self.home_from_disk {
+                    self.view = View::Browse;
+                }
+                return;
+            }
             self.open_title_index();
             if self.client.is_some() {
                 let client = AioStreamsClient::new(self.current_config())
                     .with_image_cache(self.image_cache.clone());
                 self.client = Some(Arc::new(client));
             }
-            if account_changed {
-                self.read_tmdb_key(ctx);
-            }
             self.resume_items.clear();
             self.resume_positions.clear();
+            self.load_saved_resume();
             if let Some((store, profile)) = self.watch_target() {
                 for (title, pos) in store.local_points(&profile) {
                     if pos.is_finite() && pos >= 1.0 {
@@ -1473,6 +1653,9 @@ impl StreamFastApp {
             self.view = View::Browse;
         } else {
             self.connect(ctx);
+            if self.home_from_disk {
+                self.view = View::Browse;
+            }
         }
     }
 
@@ -1634,13 +1817,18 @@ impl StreamFastApp {
             return;
         };
         let gen = self.generation;
+        let cache_only = self.home_from_disk;
         for job in jobs {
             let client = Arc::clone(client);
             let tx = self.tx.clone();
             let ctx = ctx.clone();
             thread::spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    fetch_first_image(&client, &job)
+                    if cache_only {
+                        fetch_first_cached_image(&client, &job)
+                    } else {
+                        fetch_first_image(&client, &job)
+                    }
                 }));
                 match result {
                     Ok(Some(image)) => {
@@ -1651,7 +1839,11 @@ impl StreamFastApp {
                         });
                     }
                     _ => {
-                        let _ = tx.send(WorkerMsg::ImageFailed { gen, key: job.key });
+                        let _ = tx.send(WorkerMsg::ImageFailed {
+                            gen,
+                            key: job.key,
+                            cache_only,
+                        });
                     }
                 }
                 ctx.request_repaint();
@@ -1969,9 +2161,12 @@ impl StreamFastApp {
                 }
                 WorkerMsg::ProfilesLoaded { gen, res } if gen == self.generation => match res {
                     Ok(profiles) => {
-                        if self.mode == AppMode::Normal {
-                            cache::save_profiles(&profiles);
+                        if let Some(dir) = self.catalogs_dir.clone() {
+                            cache::save_profiles_in(&dir, &profiles);
                         }
+                        self.profiles_account =
+                            Some(saved_home::account_key(&self.base_url, &self.uuid));
+                        self.profiles_from_disk = false;
                         for p in &profiles {
                             if let Some(ref img) = p.avatar_rgba {
                                 let tex =
@@ -1987,6 +2182,13 @@ impl StreamFastApp {
                             self.open_title_index();
                         }
                         self.profiles = profiles;
+                        if let Some(id) = self.pending_profile_choice.take() {
+                            if let Some(p) =
+                                self.profiles.iter().find(|p| p.id == id).cloned()
+                            {
+                                self.reload_for_profile(p, ctx);
+                            }
+                        }
                         if self.mode != AppMode::SmokeTest
                             && !self.profile_picked
                             && !self.profiles.is_empty()
@@ -1995,10 +2197,25 @@ impl StreamFastApp {
                         }
                     }
                     Err(e) => {
-                        self.error_text = Some(e.clone());
-                        self.manifest_loading = false;
-                        self.view = View::Login;
-                        self.fail_smoke(format!("Profiles error: {e}"), ctx);
+                        self.pending_profile_choice = None;
+                        if self.profiles_from_disk && self.view != View::Login {
+                            if aiostreams::is_refused(&e) {
+                                self.clear_saved_home();
+                                self.error_text = Some(e.clone());
+                                self.manifest_loading = false;
+                                self.view = View::Login;
+                                self.fail_smoke(format!("Profiles error: {e}"), ctx);
+                            } else {
+                                self.server_retry_at =
+                                    Some(Instant::now() + Duration::from_secs(15));
+                                self.manifest_loading = false;
+                            }
+                        } else {
+                            self.error_text = Some(e.clone());
+                            self.manifest_loading = false;
+                            self.view = View::Login;
+                            self.fail_smoke(format!("Profiles error: {e}"), ctx);
+                        }
                     }
                 },
                 WorkerMsg::ManifestLoaded { gen, res } if gen == self.generation => match res {
@@ -2007,6 +2224,36 @@ impl StreamFastApp {
                         self.status_text = format!("{} cataloghi", manifest.catalogs.len());
                         self.save_preferences();
                         self.manifest_loading = false;
+                        let was_home_from_disk = self.home_from_disk;
+                        if was_home_from_disk {
+                            self.home_from_disk = false;
+                            self.images.retry_failed();
+                            let valid: HashSet<String> = manifest
+                                .catalogs
+                                .iter()
+                                .map(|c| c.id.clone())
+                                .collect();
+                            let gone: Vec<String> = self
+                                .saved_rows
+                                .iter()
+                                .filter(|id| !valid.contains(*id))
+                                .cloned()
+                                .collect();
+                            for id in &gone {
+                                self.saved_rows.remove(id);
+                                self.catalog_rows.remove(id);
+                            }
+                            if !gone.is_empty() {
+                                let mut page_titles = PageTitles::default();
+                                for cat in &manifest.catalogs {
+                                    if let Some(items) = self.catalog_rows.get(&cat.id) {
+                                        page_titles.add(items);
+                                    }
+                                }
+                                self.page_titles = page_titles;
+                            }
+                            self.catalogs_dirty = true;
+                        }
                         let first_ids: Vec<String> = manifest
                             .catalogs
                             .iter()
@@ -2017,7 +2264,7 @@ impl StreamFastApp {
                         for id in first_ids {
                             self.catalog_queue.request(id);
                         }
-                        if self.view != View::Player {
+                        if !was_home_from_disk && self.view != View::Player {
                             if self.mode == AppMode::SmokeTest || self.profile_picked {
                                 self.view = View::Browse;
                             } else if !self.profiles.is_empty() {
@@ -2027,12 +2274,32 @@ impl StreamFastApp {
                         self.start_catalogs(ctx);
                     }
                     Err(e) => {
-                        self.manifest_loading = false;
-                        self.catalog_queue.clear();
-                        self.error_text = Some(format!("Errore connessione: {e}"));
-                        self.status_text = format!("Errore: {e}");
-                        self.view = View::Login;
-                        self.fail_smoke(format!("Manifest error: {e}"), ctx);
+                        if self.home_from_disk {
+                            if aiostreams::is_refused(&e) {
+                                self.clear_saved_home();
+                                self.manifest_loading = false;
+                                self.catalog_queue.clear();
+                                self.error_text = Some(format!("Errore connessione: {e}"));
+                                self.status_text = format!("Errore: {e}");
+                                self.view = View::Login;
+                                self.fail_smoke(format!("Manifest error: {e}"), ctx);
+                            } else {
+                                self.manifest_loading = false;
+                                self.notice = Some((
+                                    format!("Errore connessione: {e}"),
+                                    Instant::now() + NOTICE_DURATION,
+                                ));
+                                self.server_retry_at =
+                                    Some(Instant::now() + Duration::from_secs(15));
+                            }
+                        } else {
+                            self.manifest_loading = false;
+                            self.catalog_queue.clear();
+                            self.error_text = Some(format!("Errore connessione: {e}"));
+                            self.status_text = format!("Errore: {e}");
+                            self.view = View::Login;
+                            self.fail_smoke(format!("Manifest error: {e}"), ctx);
+                        }
                     }
                 },
                 WorkerMsg::ResumeLoaded {
@@ -2042,6 +2309,8 @@ impl StreamFastApp {
                 } if gen == self.generation && profile_id == self.active_profile_id => {
                     match res {
                         Ok(items) => {
+                            let old_resume = self.resume_items.clone();
+                            self.retry_changed_pictures(&old_resume, &items);
                             self.resume_positions.clear();
                             let mut server_points = HashMap::new();
                             for it in &items {
@@ -2063,10 +2332,14 @@ impl StreamFastApp {
                             }
                             self.resume_items = items;
                             self.resume_error = None;
+                            self.resume_dirty = true;
                         }
                         Err(e) => {
-                            self.resume_error =
-                                Some(format!("Impossibile caricare Continua a guardare. {e}"));
+                            if !self.home_from_disk && !self.profiles_from_disk {
+                                self.resume_error = Some(format!(
+                                    "Impossibile caricare Continua a guardare. {e}"
+                                ));
+                            }
                         }
                     }
                 }
@@ -2077,12 +2350,26 @@ impl StreamFastApp {
                 } if gen == self.generation => {
                     self.catalog_queue.finish(&catalog_id);
                     let now = Instant::now();
+                    let was_saved = self.saved_rows.contains(&catalog_id);
                     match res {
                         Ok(items) => {
+                            if was_saved {
+                                self.saved_rows.remove(&catalog_id);
+                            }
+                            let old_row = self
+                                .catalog_rows
+                                .get(&catalog_id)
+                                .cloned()
+                                .unwrap_or_default();
+                            self.retry_changed_pictures(&old_row, &items);
                             let ids: Vec<String> =
                                 items.iter().map(|it| it.id.clone()).collect();
                             self.catalog_pages.on_success(&catalog_id, 0, &ids, now);
-                            self.page_titles.add(&items);
+                            if was_saved {
+                                self.page_titles.refresh(&items);
+                            } else {
+                                self.page_titles.add(&items);
+                            }
                             self.title_index.add(&items);
                             self.catalog_errors.remove(&catalog_id);
                             for it in &items {
@@ -2093,8 +2380,10 @@ impl StreamFastApp {
                         }
                         Err(e) => {
                             self.catalog_pages.on_failure(&catalog_id, now);
-                            self.fail_smoke(format!("Catalog error: {e}"), ctx);
-                            self.catalog_errors.insert(catalog_id, e);
+                            if !was_saved {
+                                self.fail_smoke(format!("Catalog error: {e}"), ctx);
+                                self.catalog_errors.insert(catalog_id, e);
+                            }
                         }
                     }
                     self.start_catalogs(ctx);
@@ -2134,7 +2423,7 @@ impl StreamFastApp {
                     if self.catalogs_discard {
                         self.catalogs_discard = false;
                         if let Some(dir) = self.catalogs_dir.as_deref() {
-                            cache::clear_catalogs_in(dir);
+                            saved_home::clear_in(dir);
                         }
                     }
                     self.save_catalogs_if_idle(ctx);
@@ -2203,9 +2492,16 @@ impl StreamFastApp {
                         self.images.ended_for_old_connection();
                     }
                 }
-                WorkerMsg::ImageFailed { gen, key } => {
+                WorkerMsg::ImageFailed {
+                    gen,
+                    key,
+                    cache_only,
+                } => {
                     if gen == self.generation {
                         self.images.failed(&key);
+                        if cache_only && !self.home_from_disk {
+                            self.images.retry_key(&key);
+                        }
                     } else {
                         self.images.ended_for_old_connection();
                     }
@@ -2416,6 +2712,7 @@ impl StreamFastApp {
                 _ => {}
             }
         }
+        self.save_catalogs_if_idle(ctx);
         self.update_search_ready();
     }
 
@@ -3194,27 +3491,53 @@ impl StreamFastApp {
                                     &cat.name,
                                 );
                                 if let Some(items) = self.catalog_rows.get(&cat.id) {
-                                    if items.is_empty() {
+                                    let is_saved = self.saved_rows.contains(&cat.id);
+                                    if items.is_empty() && !is_saved {
                                         continue;
                                     }
-                                    let mut open_catalog = false;
-                                    if let Some(id) = draw_catalog_row(
-                                        ui,
-                                        &cat.id,
-                                        &cat.name,
-                                        Some(items),
-                                        &mut self.images,
-                                        &mut self.row_scroll_offsets,
-                                        show_top10,
-                                        &mut open_catalog,
-                                    ) {
-                                        open_detail_id = Some(id);
+                                    let top = ui.cursor().top();
+                                    if !items.is_empty() {
+                                        let mut open_catalog = false;
+                                        if let Some(id) = draw_catalog_row(
+                                            ui,
+                                            &cat.id,
+                                            &cat.name,
+                                            Some(items),
+                                            &mut self.images,
+                                            &mut self.row_scroll_offsets,
+                                            show_top10,
+                                            &mut open_catalog,
+                                        ) {
+                                            open_detail_id = Some(id);
+                                        }
+                                        if open_catalog {
+                                            self.catalog_modal =
+                                                Some((cat.id.clone(), cat.name.clone()));
+                                        }
+                                        ui.add_space(theme::SECTION_GAP);
                                     }
-                                    if open_catalog {
-                                        self.catalog_modal =
-                                            Some((cat.id.clone(), cat.name.clone()));
+                                    if is_saved {
+                                        let row_rect = Rect::from_min_size(
+                                            Pos2::new(0.0, top),
+                                            Vec2::new(1.0, CATALOG_ROW_H),
+                                        );
+                                        if row_rect.intersects(near_clip) {
+                                            let failed =
+                                                self.catalog_pages.retry_at(&cat.id).is_some();
+                                            if !failed
+                                                || self.catalog_pages.retry_due(&cat.id, now)
+                                            {
+                                                near.push(cat.id.clone());
+                                            }
+                                            if failed {
+                                                note_earliest_retry(
+                                                    &mut next_retry,
+                                                    self.catalog_pages.retry_at(&cat.id),
+                                                    now,
+                                                );
+                                            }
+                                        }
                                     }
-                                    ui.add_space(theme::SECTION_GAP);
                                 } else if let Some((_, text)) =
                                     error_texts.iter().find(|(id, _)| id == &cat.id)
                                 {
@@ -3358,9 +3681,15 @@ impl StreamFastApp {
                                 continue;
                             }
                             if !self.catalog_rows.contains_key(&cat.id)
-                                && !self.catalog_errors.contains_key(&cat.id)
+                                || self.saved_rows.contains(&cat.id)
                             {
-                                near.push(cat.id.clone());
+                                if !self.catalog_errors.contains_key(&cat.id)
+                                    && (!self.saved_rows.contains(&cat.id)
+                                        || self.catalog_pages.retry_at(&cat.id).is_none()
+                                        || self.catalog_pages.retry_due(&cat.id, now))
+                                {
+                                    near.push(cat.id.clone());
+                                }
                             }
                         }
                         for cat in &page_catalogs {
@@ -3397,8 +3726,9 @@ impl StreamFastApp {
                     }
                     let page_in_flight =
                         page_ids.iter().any(|id| self.catalog_queue.is_open(id));
-                    let page_asking =
-                        !near.is_empty() && (page_in_flight || self.client.is_some());
+                    let page_asking = !self.home_from_disk
+                        && !near.is_empty()
+                        && (page_in_flight || self.client.is_some());
                     let page_waiting_after_failure = page_ids
                         .iter()
                         .any(|id| self.catalog_pages.is_waiting(id, now));
@@ -3496,7 +3826,11 @@ impl StreamFastApp {
             self.home_loading_h = home_loading_h_now;
         }
 
-        if !search_active && self.client.is_some() && self.manifest.is_some() {
+        if !search_active
+            && self.client.is_some()
+            && self.manifest.is_some()
+            && !self.home_from_disk
+        {
             self.catalog_queue.keep_waiting(|id| near.contains(id));
             for id in &near {
                 if self.catalog_queue.is_open(id) || self.catalog_queue.is_waiting(id) {
@@ -4355,6 +4689,7 @@ impl StreamFastApp {
                 {
                     self.resume_positions.remove(&item_id);
                     self.resume_items.retain(|it| it.id != item_id);
+                    self.resume_dirty = true;
                     if let Some(it) = self.items_by_id.get_mut(&item_id) {
                         it.progress_percent = None;
                     }
@@ -4380,6 +4715,15 @@ impl StreamFastApp {
 
     fn draw_frame(&mut self, ctx: &egui::Context) {
         self.process_messages(ctx);
+        if let Some(at) = self.server_retry_at {
+            let now = Instant::now();
+            if now >= at {
+                self.server_retry_at = None;
+                self.ask_server(ctx);
+            } else {
+                ctx.request_repaint_after(at - now);
+            }
+        }
         self.save_title_index_if_idle(ctx);
         let status = self.poll_player(ctx);
         if self.mode == AppMode::SmokeTest {
@@ -4502,6 +4846,7 @@ impl StreamFastApp {
         if self.images.had_gap()
             && self.tmdb_key == TmdbKeyState::Missing
             && !self.tmdb_notice_shown
+            && !self.home_from_disk
             && self.notice.is_none()
             && self.info_notice.is_none()
             && self.start_screen.is_none()
@@ -4563,7 +4908,19 @@ impl eframe::App for StreamFastApp {
         if self.catalogs_discard {
             self.catalogs_discard = false;
             if let Some(dir) = self.catalogs_dir.as_deref() {
-                cache::clear_catalogs_in(dir);
+                saved_home::clear_in(dir);
+            }
+            self.resume_dirty = false;
+        }
+        if self.resume_dirty {
+            self.resume_dirty = false;
+            if let Some(dir) = self.catalogs_dir.as_deref() {
+                if let Some(profile) = self.active_profile_id.as_deref() {
+                    let owner =
+                        title_index::owner_key(&self.base_url, &self.uuid, profile);
+                    let secrets = vec![self.password.clone()];
+                    saved_home::save_resume_in(dir, &owner, &self.resume_items, &secrets);
+                }
             }
         }
         if let Some(handle) = self.titles_saver.take() {
@@ -5222,22 +5579,40 @@ pub(crate) fn detect_languages(text: &str) -> Vec<String> {
     out
 }
 
+fn finish_fetched_image(job: &ImageJob, image: ImageRgba) -> Option<ImageRgba> {
+    if job.key.kind == ImageKind::Landscape && image.height > image.width {
+        return None;
+    }
+    let image = if job.key.kind == ImageKind::Logo {
+        match crate::title_logo::prepare_logo(image) {
+            Some(prepared) => prepared,
+            None => return None,
+        }
+    } else {
+        image
+    };
+    Some(shrink_to_fit(image, job.key.kind.max_size()))
+}
+
 /// Tries the addresses in order, one at a time; the first success wins, shrunk to the kind's max size.
 fn fetch_first_image(client: &AioStreamsClient, job: &ImageJob) -> Option<ImageRgba> {
     for url in &job.urls {
         if let Ok(image) = client.fetch_image(url.as_str()) {
-            if job.key.kind == ImageKind::Landscape && image.height > image.width {
-                continue;
+            if let Some(image) = finish_fetched_image(job, image) {
+                return Some(image);
             }
-            let image = if job.key.kind == ImageKind::Logo {
-                match crate::title_logo::prepare_logo(image) {
-                    Some(prepared) => prepared,
-                    None => continue,
-                }
-            } else {
-                image
-            };
-            return Some(shrink_to_fit(image, job.key.kind.max_size()));
+        }
+    }
+    None
+}
+
+/// Same as `fetch_first_image`, looking only in the disk cache and never on the network.
+fn fetch_first_cached_image(client: &AioStreamsClient, job: &ImageJob) -> Option<ImageRgba> {
+    for url in &job.urls {
+        if let Some(image) = client.cached_image(url.as_str()) {
+            if let Some(image) = finish_fetched_image(job, image) {
+                return Some(image);
+            }
         }
     }
     None
@@ -5475,6 +5850,7 @@ mod tests {
             error_text: None,
             manifest_loading: false,
             catalog_queue: LoadQueue::new(MAX_OPEN_CATALOGS),
+            server_retry_at: None,
             available_update: None,
             update_in_progress: false,
             update_status: None,
@@ -5492,6 +5868,9 @@ mod tests {
             mock_server: None,
             profiles: Vec::new(),
             profile_textures: HashMap::new(),
+            profiles_from_disk: false,
+            profiles_account: None,
+            pending_profile_choice: None,
             manifest: None,
             resume_items: Vec::new(),
             resume_error: None,
@@ -5509,6 +5888,9 @@ mod tests {
             catalogs_dirty: false,
             catalogs_saver: None,
             catalogs_discard: false,
+            home_from_disk: false,
+            saved_rows: HashSet::new(),
+            resume_dirty: false,
             catalog_errors: HashMap::new(),
             row_scroll_offsets: HashMap::new(),
             items_by_id: HashMap::new(),
@@ -11247,6 +11629,11 @@ mod tests {
         d
     }
 
+    fn saved_catalogs_file(dir: &std::path::Path, account: &str) -> PathBuf {
+        dir.join("home")
+            .join(format!("cat-{}.json", cache::hash_key(account)))
+    }
+
     fn send_three_catalogs(app: &mut StreamFastApp, ctx: &egui::Context) {
         send_catalog(
             app,
@@ -11273,6 +11660,8 @@ mod tests {
         let dir = catalogs_temp_dir("after_three");
         let mut app = make_catalogs_app();
         app.catalogs_dir = Some(dir.clone());
+        let account = saved_home::account_key(&app.base_url, &app.uuid);
+        let path = saved_catalogs_file(&dir, &account);
         let ctx = egui::Context::default();
 
         send_catalog(
@@ -11283,7 +11672,7 @@ mod tests {
         );
         assert!(app.catalogs_saver.is_none(), "no save while catalogs load");
         assert!(app.catalogs_dirty);
-        assert!(!dir.join("catalogs.json").exists());
+        assert!(!path.exists());
 
         send_catalog(
             &mut app,
@@ -11293,7 +11682,7 @@ mod tests {
         );
         assert!(app.catalogs_saver.is_none(), "no save while catalogs load");
         assert!(app.catalogs_dirty);
-        assert!(!dir.join("catalogs.json").exists());
+        assert!(!path.exists());
 
         send_catalog(
             &mut app,
@@ -11308,12 +11697,12 @@ mod tests {
         assert!(pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
             a.catalogs_saver.is_none()
         }));
-        let (manifest, rows) = cache::load_catalogs_in(&dir).expect("catalogs.json written");
-        assert_eq!(manifest.catalogs.len(), 3);
-        assert_eq!(rows.len(), 3);
-        assert_eq!(rows["movies"][0].name, "Film Uno");
-        assert_eq!(rows["new"][0].name, "Film Due");
-        assert_eq!(rows["series"][0].name, "Serie Uno");
+        let saved = saved_home::load_catalogs_in(&dir, &account).expect("saved home written");
+        assert_eq!(saved.manifest.catalogs.len(), 3);
+        assert_eq!(saved.rows.len(), 3);
+        assert_eq!(saved.rows["movies"][0].name, "Film Uno");
+        assert_eq!(saved.rows["new"][0].name, "Film Due");
+        assert_eq!(saved.rows["series"][0].name, "Serie Uno");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -11322,6 +11711,8 @@ mod tests {
         let dir = catalogs_temp_dir("last_error");
         let mut app = make_catalogs_app();
         app.catalogs_dir = Some(dir.clone());
+        let account = saved_home::account_key(&app.base_url, &app.uuid);
+        let path = saved_catalogs_file(&dir, &account);
         let ctx = egui::Context::default();
 
         send_catalog(
@@ -11337,7 +11728,7 @@ mod tests {
             Ok(vec![make_resume_card_item("m2", "movie", "Film Due")]),
         );
         assert!(app.catalogs_saver.is_none());
-        assert!(!dir.join("catalogs.json").exists());
+        assert!(!path.exists());
 
         send_catalog(&mut app, &ctx, "series", Err("Il server non risponde.".into()));
         assert!(
@@ -11347,11 +11738,11 @@ mod tests {
         assert!(pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
             a.catalogs_saver.is_none()
         }));
-        let (_, rows) = cache::load_catalogs_in(&dir).expect("catalogs.json written");
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows["movies"][0].name, "Film Uno");
-        assert_eq!(rows["new"][0].name, "Film Due");
-        assert!(!rows.contains_key("series"));
+        let saved = saved_home::load_catalogs_in(&dir, &account).expect("saved home written");
+        assert_eq!(saved.rows.len(), 2);
+        assert_eq!(saved.rows["movies"][0].name, "Film Uno");
+        assert_eq!(saved.rows["new"][0].name, "Film Due");
+        assert!(!saved.rows.contains_key("series"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -11360,13 +11751,14 @@ mod tests {
         let dir = catalogs_temp_dir("arrival_during_save");
         let mut app = make_catalogs_app();
         app.catalogs_dir = Some(dir.clone());
+        let account = saved_home::account_key(&app.base_url, &app.uuid);
+        let path = saved_catalogs_file(&dir, &account);
         let ctx = egui::Context::default();
 
         send_three_catalogs(&mut app, &ctx);
         assert!(pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
             a.catalogs_saver.is_none()
         }));
-        let path = dir.join("catalogs.json");
         assert!(path.exists());
         std::fs::remove_file(&path).unwrap();
 
@@ -11399,11 +11791,11 @@ mod tests {
         assert!(pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
             a.catalogs_saver.is_none() && path.exists()
         }));
-        let (_, rows) = cache::load_catalogs_in(&dir).expect("catalogs.json written");
-        assert_eq!(rows.len(), 3);
-        assert_eq!(rows["movies"][0].name, "Film Nuovo");
-        assert_eq!(rows["new"][0].name, "Film Due");
-        assert_eq!(rows["series"][0].name, "Serie Uno");
+        let saved = saved_home::load_catalogs_in(&dir, &account).expect("saved home written");
+        assert_eq!(saved.rows.len(), 3);
+        assert_eq!(saved.rows["movies"][0].name, "Film Nuovo");
+        assert_eq!(saved.rows["new"][0].name, "Film Due");
+        assert_eq!(saved.rows["series"][0].name, "Serie Uno");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -11412,24 +11804,26 @@ mod tests {
         let dir = catalogs_temp_dir("forget_during_save");
         let mut app = make_catalogs_app();
         app.catalogs_dir = Some(dir.clone());
+        let account = saved_home::account_key(&app.base_url, &app.uuid);
+        let path = saved_catalogs_file(&dir, &account);
         let ctx = egui::Context::default();
 
         send_three_catalogs(&mut app, &ctx);
         assert!(pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
             a.catalogs_saver.is_none()
         }));
-        let path = dir.join("catalogs.json");
         assert!(path.exists());
 
         // A save in progress that writes the file when released.
         let (release_tx, release_rx) = mpsc::channel::<()>();
         let tx_done = app.tx.clone();
         let dir_w = dir.clone();
+        let account_w = account.clone();
         let manifest_w = app.manifest.clone().unwrap();
         let rows_w = app.catalog_rows.clone();
         app.catalogs_saver = Some(thread::spawn(move || {
             let _ = release_rx.recv();
-            cache::save_catalogs_in(&dir_w, &manifest_w, &rows_w);
+            saved_home::save_catalogs_in(&dir_w, &account_w, &manifest_w, &rows_w, &[]);
             let _ = tx_done.send(WorkerMsg::CatalogsSaved);
         }));
 
@@ -11456,23 +11850,25 @@ mod tests {
         let dir = catalogs_temp_dir("on_exit_discard");
         let mut app = make_catalogs_app();
         app.catalogs_dir = Some(dir.clone());
+        let account = saved_home::account_key(&app.base_url, &app.uuid);
+        let path = saved_catalogs_file(&dir, &account);
         let ctx = egui::Context::default();
 
         send_three_catalogs(&mut app, &ctx);
         assert!(pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
             a.catalogs_saver.is_none()
         }));
-        let path = dir.join("catalogs.json");
         assert!(path.exists());
 
         let (release_tx, release_rx) = mpsc::channel::<()>();
         let tx_done = app.tx.clone();
         let dir_w = dir.clone();
+        let account_w = account.clone();
         let manifest_w = app.manifest.clone().unwrap();
         let rows_w = app.catalog_rows.clone();
         app.catalogs_saver = Some(thread::spawn(move || {
             let _ = release_rx.recv();
-            cache::save_catalogs_in(&dir_w, &manifest_w, &rows_w);
+            saved_home::save_catalogs_in(&dir_w, &account_w, &manifest_w, &rows_w, &[]);
             let _ = tx_done.send(WorkerMsg::CatalogsSaved);
         }));
 
@@ -15019,6 +15415,7 @@ mod tests {
             .send(WorkerMsg::ImageFailed {
                 gen: app.generation,
                 key: ImageKey::new(ImageKind::Poster, "p1"),
+                cache_only: false,
             })
             .unwrap();
         app.process_messages(&ctx);
@@ -15068,6 +15465,7 @@ mod tests {
             .send(WorkerMsg::ImageFailed {
                 gen: old_gen,
                 key: ImageKey::new(ImageKind::Poster, "old_fail"),
+                cache_only: false,
             })
             .unwrap();
         app.process_messages(&ctx);

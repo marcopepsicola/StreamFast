@@ -496,6 +496,7 @@ impl StreamFastApp {
                     }
                     if secondary_button(ui, "Disconnetti", None).clicked() {
                         self.generation = self.generation.wrapping_add(1);
+                        self.server_retry_at = None;
                         self.forget_tmdb_key();
                         self.manifest_loading = false;
                         self.catalog_queue.clear();
@@ -511,9 +512,11 @@ impl StreamFastApp {
                         self.play_reports = None;
                         if self.mode == AppMode::Normal {
                             config::clear_config();
-                            cache::clear_profiles();
+                        }
+                        if let Some(dir) = self.catalogs_dir.clone() {
+                            cache::clear_profiles_in(&dir);
                             self.forget_saved_catalogs();
-                            cache::clear_last_versions();
+                            cache::clear_last_versions_in(&dir);
                         }
                         self.forget_saved_images();
                         self.forget_title_index();

@@ -1064,12 +1064,14 @@ fn test_old_generation_image_answers_with_backdrop_and_episode_store_nothing_and
         .send(WorkerMsg::ImageFailed {
             gen: old_gen,
             key: ImageKey::new(ImageKind::Backdrop, "old_fail_bd"),
+            cache_only: false,
         })
         .unwrap();
     app.tx
         .send(WorkerMsg::ImageFailed {
             gen: old_gen,
             key: ImageKey::new(ImageKind::Episode, "old_fail_ep"),
+            cache_only: false,
         })
         .unwrap();
     app.process_messages(&ctx);

@@ -192,8 +192,14 @@ pub fn load_profiles() -> Vec<Profile> {
     load_profiles_in(&dir)
 }
 
+pub fn clear_profiles_in(dir: &Path) {
+    let _ = fs::remove_file(dir.join("profiles.json"));
+}
+
 pub fn clear_profiles() {
-    if let Some(path) = profiles_path() {
+    if let Some(dir) = cache_dir() {
+        clear_profiles_in(&dir);
+    } else if let Some(path) = profiles_path() {
         let _ = fs::remove_file(path);
     }
 }
@@ -275,114 +281,6 @@ impl From<CachedCatalogItem> for crate::types::CatalogItem {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct CachedCatalogs {
-    manifest: crate::types::Manifest,
-    rows: std::collections::HashMap<String, Vec<CachedCatalogItem>>,
-}
-
-pub fn save_catalogs_in(
-    dir: &Path,
-    manifest: &crate::types::Manifest,
-    rows: &std::collections::HashMap<String, Vec<crate::types::CatalogItem>>,
-) {
-    let path = dir.join("catalogs.json");
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let ser_rows = rows
-        .iter()
-        .map(|(k, items)| {
-            let v = items.iter().map(CachedCatalogItem::from).collect();
-            (k.clone(), v)
-        })
-        .collect();
-    let payload = CachedCatalogs {
-        manifest: manifest.clone(),
-        rows: ser_rows,
-    };
-    if let Ok(json) = serde_json::to_vec(&payload) {
-        let _ = fs::write(path, json);
-    }
-}
-
-pub fn load_catalogs_in(
-    dir: &Path,
-) -> Option<(
-    crate::types::Manifest,
-    std::collections::HashMap<String, Vec<crate::types::CatalogItem>>,
-)> {
-    let path = dir.join("catalogs.json");
-    let bytes = fs::read(&path).ok()?;
-    let mut payload: CachedCatalogs = match serde_json::from_slice(&bytes) {
-        Ok(payload) => payload,
-        Err(_) => {
-            if contains_api_key(&bytes) {
-                let _ = fs::remove_file(&path);
-            }
-            return None;
-        }
-    };
-    let mut changed = false;
-    for items in payload.rows.values_mut() {
-        for it in items {
-            let poster = saved_image_url(it.poster.clone());
-            if poster != it.poster {
-                it.poster = poster;
-                changed = true;
-            }
-            let backdrop = saved_image_url(it.backdrop.clone());
-            if backdrop != it.backdrop {
-                it.backdrop = backdrop;
-                changed = true;
-            }
-            let logo = saved_image_url(it.logo.clone());
-            if logo != it.logo {
-                it.logo = logo;
-                changed = true;
-            }
-            let landscape: Vec<String> = it
-                .landscape
-                .iter()
-                .filter_map(|url| saved_image_url(Some(url.clone())))
-                .collect();
-            if landscape != it.landscape {
-                it.landscape = landscape;
-                changed = true;
-            }
-        }
-    }
-    if changed {
-        if let Ok(json) = serde_json::to_vec(&payload) {
-            write_file_atomic(&path, &json);
-        }
-    }
-    let rows = payload
-        .rows
-        .into_iter()
-        .map(|(k, items)| {
-            let v = items
-                .into_iter()
-                .map(crate::types::CatalogItem::from)
-                .collect();
-            (k, v)
-        })
-        .collect();
-    Some((payload.manifest, rows))
-}
-
-pub fn load_catalogs() -> Option<(
-    crate::types::Manifest,
-    std::collections::HashMap<String, Vec<crate::types::CatalogItem>>,
-)> {
-    let dir = cache_dir()?;
-    load_catalogs_in(&dir)
-}
-
-pub fn clear_catalogs_in(dir: &Path) {
-    let _ = fs::remove_file(dir.join("catalogs.json"));
-}
-
 /// Profile id, then title id (movie or episode), to last-used version.
 pub type LastVersions =
     std::collections::BTreeMap<String, std::collections::BTreeMap<String, LastVersion>>;
@@ -431,8 +329,6 @@ pub fn clear_last_versions() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{CatalogItem, CatalogRef, Manifest};
-    use std::collections::HashMap;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static SEQ: AtomicU64 = AtomicU64::new(1);
@@ -462,7 +358,7 @@ mod tests {
     }
 
     #[test]
-    fn test_cached_profiles_and_catalogs_roundtrip_and_corrupt() {
+    fn test_cached_profiles_roundtrip_and_corrupt() {
         let dir = temp_dir("roundtrip");
         let profiles = vec![Profile {
             id: "p1".into(),
@@ -484,51 +380,6 @@ mod tests {
         fs::write(dir.join("profiles.json"), b"{not json").unwrap();
         assert!(load_profiles_in(&dir).is_empty());
 
-        let mut rows = HashMap::new();
-        rows.insert(
-            "movies".into(),
-            vec![CatalogItem {
-                id: "m1".into(),
-                media_type: "movie".into(),
-                name: "Film 1".into(),
-                poster: None,
-                backdrop: None,
-                poster_shape: None,
-                description: Some("Desc".into()),
-                release_info: Some("2024".into()),
-                imdb_rating: Some("8.1".into()),
-                progress_percent: Some(33.5),
-                genres: vec!["Sci-Fi".into()],
-                cast: vec!["Actor".into()],
-                poster_rgba: None,
-                resume_position_secs: None,
-                ..Default::default()
-            }],
-        );
-        let manifest = Manifest {
-            id: "m".into(),
-            name: "AIO".into(),
-            version: "1.0".into(),
-            description: None,
-            logo: None,
-            types: vec!["movie".into()],
-            catalogs: vec![CatalogRef {
-                media_type: "movie".into(),
-                id: "movies".into(),
-                name: "Film".into(),
-            }],
-            search_catalogs: Vec::new(),
-        };
-        save_catalogs_in(&dir, &manifest, &rows);
-        let (back_manifest, back_rows) = load_catalogs_in(&dir).expect("catalogs roundtrip");
-        assert_eq!(back_manifest.catalogs[0].id, "movies");
-        assert_eq!(back_rows["movies"][0].name, "Film 1");
-        assert_eq!(back_rows["movies"][0].progress_percent, Some(33.5));
-
-        // Corrupt catalogs JSON gracefully returns None.
-        fs::write(dir.join("catalogs.json"), b"{corrupt").unwrap();
-        assert!(load_catalogs_in(&dir).is_none());
-
         // Image cache roundtrip through the bounded cache.
         let image_cache = std::sync::Arc::new(ImageCache::new(dir.clone()));
         let ticket = image_cache.ticket();
@@ -540,46 +391,6 @@ mod tests {
             Some(&b"PNGDATA"[..])
         );
 
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_load_catalogs_old_shape_without_search_catalogs_yields_empty_search_catalogs() {
-        let dir = temp_dir("old_shape");
-        let old_shape = r#"{
-            "manifest": {
-                "id": "m",
-                "name": "AIO",
-                "version": "1.0",
-                "description": null,
-                "logo": null,
-                "types": ["movie"],
-                "catalogs": [{"type": "movie", "id": "movies", "name": "Film"}]
-            },
-            "rows": {
-                "movies": [{
-                    "id": "m1",
-                    "media_type": "movie",
-                    "name": "Film 1",
-                    "poster": null,
-                    "backdrop": null,
-                    "poster_shape": null,
-                    "description": null,
-                    "release_info": null,
-                    "imdb_rating": null,
-                    "progress_percent": null,
-                    "genres": [],
-                    "cast": []
-                }]
-            }
-        }"#;
-        fs::write(dir.join("catalogs.json"), old_shape).unwrap();
-        let (manifest, rows) = load_catalogs_in(&dir).expect("old-shape catalogs load");
-        assert_eq!(manifest.catalogs.len(), 1);
-        assert_eq!(manifest.catalogs[0].id, "movies");
-        assert!(manifest.search_catalogs.is_empty());
-        assert_eq!(rows["movies"].len(), 1);
-        assert_eq!(rows["movies"][0].name, "Film 1");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -678,44 +489,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    fn test_item(id: &str, poster: Option<String>, backdrop: Option<String>) -> CatalogItem {
-        CatalogItem {
-            id: id.into(),
-            media_type: "movie".into(),
-            name: "Film".into(),
-            poster,
-            backdrop,
-            poster_shape: None,
-            description: None,
-            release_info: None,
-            imdb_rating: None,
-            progress_percent: None,
-            genres: Vec::new(),
-            cast: Vec::new(),
-            poster_rgba: None,
-            resume_position_secs: None,
-            ..Default::default()
-        }
-    }
-
-    fn test_manifest() -> Manifest {
-        Manifest {
-            id: "m".into(),
-            name: "AIO".into(),
-            version: "1.0".into(),
-            description: None,
-            logo: None,
-            types: vec!["movie".into()],
-            catalogs: vec![CatalogRef {
-                media_type: "movie".into(),
-                id: "movies".into(),
-                name: "Film".into(),
-            }],
-            search_catalogs: Vec::new(),
-        }
-    }
-
-    #[test]
     fn test_saved_image_url_drops_both_spellings_of_the_key() {
         for name in ["api_key", "ApiKey", "apikey"] {
             let ours = format!("http://h/jellyfin/Items/m1/Images/Primary?tag=t&{name}=TOKEN123");
@@ -726,65 +499,6 @@ mod tests {
             let other = format!("https://posters.example/m1.jpg?{name}=TOKEN123");
             assert_eq!(saved_image_url(Some(other)), None);
         }
-    }
-
-    #[test]
-    fn test_load_catalogs_cleans_old_api_key_addresses_and_rewrites_file() {
-        let dir = temp_dir("old_catalogs_key");
-        let old = r#"{
-            "manifest": {
-                "id": "m",
-                "name": "AIO",
-                "version": "1.0",
-                "description": "d",
-                "logo": null,
-                "types": ["movie"],
-                "catalogs": [{"type": "movie", "id": "movies", "name": "Film"}]
-            },
-            "rows": {
-                "movies": [{
-                    "id": "m1",
-                    "media_type": "movie",
-                    "name": "Film 1",
-                    "poster": "http://h/jellyfin/Items/m1/Images/Primary?tag=t&api_key=TOKEN123",
-                    "backdrop": "http://h/jellyfin/Items/m1/Images/Backdrop?maxWidth=800&api_key=TOKEN123",
-                    "poster_shape": "poster",
-                    "description": "Desc",
-                    "release_info": "2024",
-                    "imdb_rating": "8.1",
-                    "progress_percent": 12.5,
-                    "genres": ["A"],
-                    "cast": ["B"]
-                }]
-            }
-        }"#;
-        fs::write(dir.join("catalogs.json"), old).unwrap();
-
-        let (manifest, rows) = load_catalogs_in(&dir).expect("old catalogs load");
-        assert_eq!(manifest.name, "AIO");
-        let item = &rows["movies"][0];
-        assert_eq!(
-            item.poster.as_deref(),
-            Some("http://h/jellyfin/Items/m1/Images/Primary?tag=t")
-        );
-        assert_eq!(
-            item.backdrop.as_deref(),
-            Some("http://h/jellyfin/Items/m1/Images/Backdrop?maxWidth=800")
-        );
-        assert_eq!(item.name, "Film 1");
-        assert_eq!(item.poster_shape.as_deref(), Some("poster"));
-        assert_eq!(item.description.as_deref(), Some("Desc"));
-        assert_eq!(item.release_info.as_deref(), Some("2024"));
-        assert_eq!(item.imdb_rating.as_deref(), Some("8.1"));
-        assert_eq!(item.progress_percent, Some(12.5));
-        assert_eq!(item.genres, vec!["A".to_string()]);
-        assert_eq!(item.cast, vec!["B".to_string()]);
-
-        let disk = fs::read_to_string(dir.join("catalogs.json")).unwrap();
-        let lower = disk.to_ascii_lowercase();
-        assert!(!lower.contains("api_key"), "token query left on disk: {disk}");
-        assert!(!disk.contains("TOKEN123"), "token value left on disk: {disk}");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -811,61 +525,8 @@ mod tests {
     }
 
     #[test]
-    fn test_save_catalogs_strips_or_drops_api_key_addresses_and_keeps_clean_ones() {
-        let dir = temp_dir("save_catalogs_key");
-        let mut rows = HashMap::new();
-        rows.insert(
-            "movies".to_string(),
-            vec![
-                test_item(
-                    "m1",
-                    Some("http://h/jellyfin/Items/m1/Images/Primary?tag=t&api_key=TOKEN1".into()),
-                    Some("http://h/jellyfin/Items/m1/Images/Backdrop?api_key=TOKEN1".into()),
-                ),
-                test_item(
-                    "m2",
-                    Some("https://image.tmdb.org/t/p/w500/x.jpg?api_key=tmdb-secret".into()),
-                    Some("https://cdn.example/back.jpg?w=800".into()),
-                ),
-            ],
-        );
-        save_catalogs_in(&dir, &test_manifest(), &rows);
-
-        let disk = fs::read_to_string(dir.join("catalogs.json")).unwrap();
-        let lower = disk.to_ascii_lowercase();
-        assert!(!lower.contains("api_key"), "api_key written to disk: {disk}");
-        assert!(!disk.contains("TOKEN1"));
-        assert!(!disk.contains("tmdb-secret"));
-
-        let (_, loaded) = load_catalogs_in(&dir).expect("saved catalogs load");
-        let items = &loaded["movies"];
-        assert_eq!(
-            items[0].poster.as_deref(),
-            Some("http://h/jellyfin/Items/m1/Images/Primary?tag=t")
-        );
-        assert_eq!(
-            items[0].backdrop.as_deref(),
-            Some("http://h/jellyfin/Items/m1/Images/Backdrop")
-        );
-        assert_eq!(items[1].poster, None, "other-site keyed poster must be absent");
-        assert_eq!(
-            items[1].backdrop.as_deref(),
-            Some("https://cdn.example/back.jpg?w=800")
-        );
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_unparseable_file_with_api_key_is_deleted() {
+    fn test_unparseable_profiles_file_with_api_key_is_deleted() {
         let dir = temp_dir("bad_key_file");
-        fs::write(dir.join("catalogs.json"), b"{ broken api_key=secret").unwrap();
-        assert!(load_catalogs_in(&dir).is_none());
-        assert!(!dir.join("catalogs.json").exists());
-
-        fs::write(dir.join("catalogs.json"), b"{ broken").unwrap();
-        assert!(load_catalogs_in(&dir).is_none());
-        assert!(dir.join("catalogs.json").exists(), "unrelated corrupt file stays");
-
         fs::write(dir.join("profiles.json"), b"[\"Api_Key\"").unwrap();
         assert!(load_profiles_in(&dir).is_empty());
         assert!(!dir.join("profiles.json").exists());
@@ -873,168 +534,6 @@ mod tests {
         fs::write(dir.join("profiles.json"), b"{not json").unwrap();
         assert!(load_profiles_in(&dir).is_empty());
         assert!(dir.join("profiles.json").exists(), "unrelated corrupt file stays");
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_load_catalogs_written_without_new_media_fields_yields_them_empty() {
-        let dir = temp_dir("old_catalogs_no_media_fields");
-        let old = r#"{
-            "manifest": {
-                "id": "m",
-                "name": "AIO",
-                "version": "1.0",
-                "description": null,
-                "logo": null,
-                "types": ["movie"],
-                "catalogs": [{"type": "movie", "id": "movies", "name": "Film"}]
-            },
-            "rows": {
-                "movies": [{
-                    "id": "m1",
-                    "media_type": "movie",
-                    "name": "Film 1",
-                    "poster": "http://h/jellyfin/Items/m1/Images/Primary?tag=t",
-                    "backdrop": null,
-                    "poster_shape": "poster",
-                    "description": null,
-                    "release_info": null,
-                    "imdb_rating": null,
-                    "progress_percent": null,
-                    "genres": [],
-                    "cast": []
-                }]
-            }
-        }"#;
-        fs::write(dir.join("catalogs.json"), old).unwrap();
-
-        let (_, rows) = load_catalogs_in(&dir).expect("old catalogs load");
-        let item = &rows["movies"][0];
-        assert_eq!(item.id, "m1");
-        assert_eq!(item.logo, None);
-        assert!(item.landscape.is_empty());
-        assert_eq!(item.imdb_id, None);
-        assert_eq!(item.tmdb_id, None);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_catalogs_roundtrip_keeps_logo_landscape_and_provider_ids() {
-        let dir = temp_dir("media_fields_roundtrip");
-        let mut item = test_item("m1", None, None);
-        item.logo = Some("http://h/jellyfin/Items/m1/Images/Logo?tag=l&maxWidth=500&quality=90".into());
-        item.landscape = vec![
-            "http://h/jellyfin/Items/m1/Images/Thumb?tag=t&maxWidth=560&quality=85".into(),
-            "http://h/jellyfin/Items/m1/Images/Backdrop/0?tag=b&maxWidth=1280&quality=78".into(),
-        ];
-        item.imdb_id = Some("tt0133093".into());
-        item.tmdb_id = Some("603".into());
-        let mut rows = HashMap::new();
-        rows.insert("movies".to_string(), vec![item]);
-
-        save_catalogs_in(&dir, &test_manifest(), &rows);
-        let (_, loaded) = load_catalogs_in(&dir).expect("saved catalogs load");
-        let back = &loaded["movies"][0];
-        assert_eq!(back.logo, rows["movies"][0].logo);
-        assert_eq!(back.landscape, rows["movies"][0].landscape);
-        assert_eq!(back.imdb_id.as_deref(), Some("tt0133093"));
-        assert_eq!(back.tmdb_id.as_deref(), Some("603"));
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_save_catalogs_cleans_api_key_in_logo_and_landscape() {
-        let dir = temp_dir("save_logo_landscape_key");
-        let mut item = test_item("m1", None, None);
-        item.logo = Some("http://h/jellyfin/Items/m1/Images/Logo?tag=l&api_key=TOKEN1".into());
-        item.landscape = vec![
-            "http://h/jellyfin/Items/m1/Images/Thumb?tag=t&api_key=TOKEN1".into(),
-            "https://posters.example/clean.jpg".into(),
-            "https://posters.example/keyed.jpg?api_key=TOKEN2".into(),
-        ];
-        let mut rows = HashMap::new();
-        rows.insert("movies".to_string(), vec![item]);
-
-        save_catalogs_in(&dir, &test_manifest(), &rows);
-        let disk = fs::read_to_string(dir.join("catalogs.json")).unwrap();
-        let lower = disk.to_ascii_lowercase();
-        assert!(!lower.contains("api_key"), "api_key written to disk: {disk}");
-        assert!(!disk.contains("TOKEN1"));
-        assert!(!disk.contains("TOKEN2"));
-
-        let (_, loaded) = load_catalogs_in(&dir).expect("saved catalogs load");
-        let back = &loaded["movies"][0];
-        assert_eq!(
-            back.logo.as_deref(),
-            Some("http://h/jellyfin/Items/m1/Images/Logo?tag=l")
-        );
-        assert_eq!(
-            back.landscape,
-            vec![
-                "http://h/jellyfin/Items/m1/Images/Thumb?tag=t".to_string(),
-                "https://posters.example/clean.jpg".to_string(),
-            ]
-        );
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_load_catalogs_cleans_api_key_in_logo_and_landscape_and_rewrites_file() {
-        let dir = temp_dir("old_logo_landscape_key");
-        let old = r#"{
-            "manifest": {
-                "id": "m",
-                "name": "AIO",
-                "version": "1.0",
-                "description": null,
-                "logo": null,
-                "types": ["movie"],
-                "catalogs": [{"type": "movie", "id": "movies", "name": "Film"}]
-            },
-            "rows": {
-                "movies": [{
-                    "id": "m1",
-                    "media_type": "movie",
-                    "name": "Film 1",
-                    "poster": null,
-                    "backdrop": null,
-                    "poster_shape": null,
-                    "description": null,
-                    "release_info": null,
-                    "imdb_rating": null,
-                    "progress_percent": null,
-                    "genres": [],
-                    "cast": [],
-                    "logo": "http://h/jellyfin/Items/m1/Images/Logo?tag=l&api_key=TOKEN1",
-                    "landscape": [
-                        "http://h/jellyfin/Items/m1/Images/Thumb?tag=t&api_key=TOKEN1",
-                        "https://posters.example/keyed.jpg?api_key=TOKEN2"
-                    ],
-                    "imdb_id": "tt1",
-                    "tmdb_id": "7"
-                }]
-            }
-        }"#;
-        fs::write(dir.join("catalogs.json"), old).unwrap();
-
-        let (_, rows) = load_catalogs_in(&dir).expect("old catalogs load");
-        let back = &rows["movies"][0];
-        assert_eq!(
-            back.logo.as_deref(),
-            Some("http://h/jellyfin/Items/m1/Images/Logo?tag=l")
-        );
-        assert_eq!(
-            back.landscape,
-            vec!["http://h/jellyfin/Items/m1/Images/Thumb?tag=t".to_string()]
-        );
-        assert_eq!(back.imdb_id.as_deref(), Some("tt1"));
-        assert_eq!(back.tmdb_id.as_deref(), Some("7"));
-
-        let disk = fs::read_to_string(dir.join("catalogs.json")).unwrap();
-        let lower = disk.to_ascii_lowercase();
-        assert!(!lower.contains("api_key"), "api_key left on disk: {disk}");
-        assert!(!disk.contains("TOKEN1"));
-        assert!(!disk.contains("TOKEN2"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

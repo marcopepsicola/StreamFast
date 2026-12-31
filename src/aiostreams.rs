@@ -1314,13 +1314,25 @@ impl AioStreamsClient {
             .collect())
     }
 
-    pub fn fetch_image(&self, url: &str) -> Result<ImageRgba, String> {
+    fn resolve_image_url(&self, url: &str) -> String {
         let resolved = self.resolve_url(url);
-        let resolved = if same_origin(&self.config.base_url, &resolved) {
+        if same_origin(&self.config.base_url, &resolved) {
             without_api_key(&resolved)
         } else {
             resolved
-        };
+        }
+    }
+
+    /// Looks only in the disk cache: no network request and no session needed.
+    pub fn cached_image(&self, url: &str) -> Option<ImageRgba> {
+        let resolved = self.resolve_image_url(url);
+        let cache = self.image_cache.as_ref()?;
+        let cached = cache.load(&resolved)?;
+        decode_image_rgba(&cached).ok()
+    }
+
+    pub fn fetch_image(&self, url: &str) -> Result<ImageRgba, String> {
+        let resolved = self.resolve_image_url(url);
         if let Some(cache) = &self.image_cache {
             if let Some(cached) = cache.load(&resolved) {
                 if let Ok(rgba) = decode_image_rgba(&cached) {
@@ -2286,12 +2298,22 @@ enum HttpError {
     Refused,
 }
 
+const REFUSED_401: &str =
+    "Accesso rifiutato dal server (codice 401). Controlla UUID e password.";
+const REFUSED_403: &str =
+    "Accesso rifiutato dal server (codice 403). Controlla UUID e password.";
+const REFUSED_GENERIC: &str = "Il server ha rifiutato la richiesta.";
+
+/// True when the server refused the credentials or the request itself.
+pub fn is_refused(err: &str) -> bool {
+    err == REFUSED_401 || err == REFUSED_403 || err == REFUSED_GENERIC
+}
+
 impl HttpError {
     fn into_string(self) -> String {
         match self {
-            HttpError::Status(code @ (401 | 403)) => format!(
-                "Accesso rifiutato dal server (codice {code}). Controlla UUID e password."
-            ),
+            HttpError::Status(401) => REFUSED_401.to_string(),
+            HttpError::Status(403) => REFUSED_403.to_string(),
             HttpError::Status(404) => {
                 "Il server non ha trovato il contenuto richiesto (codice 404).".to_string()
             }
@@ -2309,7 +2331,7 @@ impl HttpError {
                 "La risposta del server si è interrotta. Riprova.".to_string()
             }
             HttpError::Unreadable => "Il server ha dato una risposta illeggibile.".to_string(),
-            HttpError::Refused => "Il server ha rifiutato la richiesta.".to_string(),
+            HttpError::Refused => REFUSED_GENERIC.to_string(),
         }
     }
 

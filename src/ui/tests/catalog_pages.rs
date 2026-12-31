@@ -390,6 +390,10 @@ fn test_saved_catalogs_and_catalog_rows_hold_only_the_first_page() {
     let dir = catalogs_temp_dir("catalog_pages");
     let mut app = catalog_app(&server);
     app.catalogs_dir = Some(dir.clone());
+    let account = crate::saved_home::account_key(&app.base_url, &app.uuid);
+    let saved_path = dir
+        .join("home")
+        .join(format!("cat-{}.json", crate::cache::hash_key(&account)));
     let ctx = egui::Context::default();
     app.connect(&ctx);
     wait_manifest(&mut app, &ctx);
@@ -422,7 +426,7 @@ fn test_saved_catalogs_and_catalog_rows_hold_only_the_first_page() {
         if !app.catalog_queue.is_busy()
             && !app.catalogs_dirty
             && app.catalogs_saver.is_none()
-            && dir.join("catalogs.json").exists()
+            && saved_path.exists()
         {
             break;
         }
@@ -443,9 +447,11 @@ fn test_saved_catalogs_and_catalog_rows_hold_only_the_first_page() {
         films > rows_total,
         "later page titles did not arrive: films {films}, rows {rows_total}"
     );
-    let (_, saved) = cache::load_catalogs_in(&dir).expect("catalogs.json readable");
+    let saved = crate::saved_home::load_catalogs_in(&dir, &account)
+        .expect("saved home readable");
     for id in &ids {
         let saved_row = saved
+            .rows
             .get(id)
             .unwrap_or_else(|| panic!("movie catalog {id} missing from saved file"));
         let row = &app.catalog_rows[id];

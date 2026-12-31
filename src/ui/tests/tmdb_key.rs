@@ -180,13 +180,16 @@ fn tmdb_keys_never_leak_to_files_messages_or_debug() {
     let _ = inject_image_cache(&mut app, &dir);
 
     let size = Vec2::new(1000.0, 700.0);
+    let account = crate::saved_home::account_key(&app.base_url, &app.uuid);
     app.connect(&ctx);
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         app.process_messages(&ctx);
         let _ = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
         app.process_messages(&ctx);
-        if has_both_keys(&app.tmdb_key) && dir.join("catalogs.json").exists() {
+        if has_both_keys(&app.tmdb_key)
+            && crate::saved_home::load_catalogs_in(&dir, &account).is_some()
+        {
             break;
         }
         assert!(
@@ -223,7 +226,7 @@ fn tmdb_keys_never_leak_to_files_messages_or_debug() {
         if name == "config.json" {
             saw_config = true;
         }
-        if name == "catalogs.json" {
+        if name.starts_with("cat-") && name.ends_with(".json") {
             saw_catalogs = true;
         }
         if path.components().any(|c| c.as_os_str() == "images") {
@@ -234,7 +237,7 @@ fn tmdb_keys_never_leak_to_files_messages_or_debug() {
         assert_no_secret(&format!("file {}", path.display()), &text);
     }
     assert!(saw_config, "config.json was not saved in the temp folder");
-    assert!(saw_catalogs, "catalogs.json was not saved in the temp folder");
+    assert!(saw_catalogs, "saved home was not written in the temp folder");
     assert!(saw_image, "no image was saved in the temp folder");
 
     if let Some(error) = &app.error_text {

@@ -1291,12 +1291,13 @@ fn test_8_api_key_never_leaks_and_tmdb_pictures_are_cached() {
     app.connect(&ctx);
     wait_login_ready(&mut app, &ctx);
     wait_key_state(&mut app, &ctx, |s| matches!(s, TmdbKeyState::Present(_)));
+    let account = crate::saved_home::account_key(&app.base_url, &app.uuid);
     let deadline = Instant::now() + Duration::from_secs(20);
-    while !dir.join("catalogs.json").exists() {
+    while crate::saved_home::load_catalogs_in(&dir, &account).is_none() {
         app.process_messages(&ctx);
         assert!(
             Instant::now() < deadline,
-            "catalogs.json was not saved in the temp folder"
+            "saved home was not written in the temp folder"
         );
         thread::sleep(Duration::from_millis(10));
     }

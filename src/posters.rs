@@ -377,6 +377,28 @@ impl ImageShelf {
         }
     }
 
+    /// Makes every key whose download failed loadable again.
+    pub fn retry_failed(&mut self) {
+        let failed: Vec<ImageKey> = self
+            .known_bytes
+            .iter()
+            .filter(|(key, bytes)| **bytes == 0 && !self.textures.contains_key(*key))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in failed {
+            self.retry_key(&key);
+        }
+    }
+
+    /// Makes one failed key loadable again.
+    pub fn retry_key(&mut self, key: &ImageKey) {
+        if self.known_bytes.get(key) == Some(&0) {
+            self.known_bytes.remove(key);
+            self.instance_failed.remove(key);
+            self.queue.forget(key);
+        }
+    }
+
     /// True when the download of this key ended without a picture since the last `clear()`.
     pub fn has_failed(&self, kind: ImageKind, id: &str) -> bool {
         let key = ImageKey::new(kind, id);

@@ -27,6 +27,22 @@ impl PageTitles {
         }
     }
 
+    /// Replaces titles already there in place with the new copy; new ones go at the end.
+    pub fn refresh(&mut self, items: &[CatalogItem]) {
+        for item in items {
+            let (list, ids) = if is_series(&item.media_type) {
+                (&mut self.series, &mut self.series_ids)
+            } else {
+                (&mut self.films, &mut self.film_ids)
+            };
+            if let Some(pos) = list.iter().position(|t| t.id == item.id) {
+                list[pos] = item.clone();
+            } else if ids.insert(item.id.clone()) {
+                list.push(item.clone());
+            }
+        }
+    }
+
     pub fn titles(&self, series: bool) -> &[CatalogItem] {
         if series {
             &self.series
@@ -104,6 +120,25 @@ mod tests {
         ]);
         assert_eq!(ids(page.titles(false)), ["f1"]);
         assert_eq!(ids(page.titles(true)), ["s1", "s2"]);
+    }
+
+    #[test]
+    fn test_refresh_replaces_in_place_and_appends_new() {
+        let mut page = PageTitles::default();
+        page.add(&[
+            item("f1", "movie", "Film Uno"),
+            item("s1", "series", "Serie Uno"),
+            item("f2", "movie", "Film Due"),
+        ]);
+        page.refresh(&[
+            item("f1", "movie", "Film Uno Nuovo"),
+            item("f3", "movie", "Film Tre"),
+            item("s1", "series", "Serie Uno Nuova"),
+        ]);
+        assert_eq!(ids(page.titles(false)), ["f1", "f2", "f3"]);
+        assert_eq!(ids(page.titles(true)), ["s1"]);
+        assert_eq!(page.titles(false)[0].name, "Film Uno Nuovo");
+        assert_eq!(page.titles(true)[0].name, "Serie Uno Nuova");
     }
 
     #[test]
