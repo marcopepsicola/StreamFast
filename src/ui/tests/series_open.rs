@@ -19,13 +19,7 @@ fn sheet_size() -> Vec2 {
 
 fn sheet_rect(size: Vec2) -> Rect {
     let screen = Rect::from_min_size(Pos2::ZERO, size);
-    let modal_w = (screen.width() - 48.0)
-        .clamp(320.0, 860.0)
-        .min((screen.width() - 16.0).max(200.0));
-    let modal_h = (screen.height() - 40.0)
-        .clamp(300.0, 820.0)
-        .min((screen.height() - 16.0).max(200.0));
-    Rect::from_center_size(screen.center(), Vec2::new(modal_w, modal_h))
+    Rect::from_center_size(screen.center(), theme::sheet_size(size))
 }
 
 fn frame_sheet(

@@ -287,6 +287,16 @@ pub const RANK_WIDTH: f32 = 80.0; // was 76.0
 pub const RANK_WIDTH_WIDE: f32 = 132.0; // was 124.0
 /// Letter spacing of a two-digit rank number.
 pub const RANK_LETTER_SPACING: f32 = -6.0;
+/// Base width of the title sheet: a size limit on small screens, see [`sheet_size`].
+pub const SHEET_BASE_W: f32 = 860.0;
+/// Base height of the title sheet: a size limit on small screens, see [`sheet_size`].
+pub const SHEET_BASE_H: f32 = 820.0;
+/// Share of the window width the title sheet takes on large screens.
+pub const SHEET_SCREEN_W: f32 = 0.55;
+/// Share of the window height the title sheet takes on large screens.
+pub const SHEET_SCREEN_H: f32 = 0.9;
+/// Widest text column of the title sheet (overview, Cast and Genres lines).
+pub const SHEET_TEXT_W: f32 = 812.0; // was 760.0; 860 - 2 * WINDOW_PAD
 /// Height of the title sheet header picture's bottom fade.
 pub const SHEET_HEADER_FADE: f32 = 160.0;
 /// Radius of the title sheet close button disc.
@@ -519,6 +529,23 @@ pub fn poster_size(screen: Vec2) -> Vec2 {
     Vec2::new(w, h)
 }
 
+/// Size of the title sheet for a window of `screen` points: at least the base size on small
+/// screens, growing with the window and kept inside it.
+pub fn sheet_size(screen: Vec2) -> Vec2 {
+    let w = (screen.x - 48.0)
+        .clamp(320.0, (screen.x * SHEET_SCREEN_W).max(SHEET_BASE_W))
+        .min((screen.x - 16.0).max(200.0));
+    let h = (screen.y - 40.0)
+        .clamp(300.0, (screen.y * SHEET_SCREEN_H).max(SHEET_BASE_H))
+        .min((screen.y - 16.0).max(200.0));
+    Vec2::new(w.round(), h.round())
+}
+
+/// Scale of the title sheet for a sheet `sheet_w` points wide: 1 at `SHEET_BASE_W` or narrower.
+pub fn sheet_scale(sheet_w: f32) -> f32 {
+    (sheet_w / SHEET_BASE_W).max(1.0)
+}
+
 /// Loads the app's Inter font families into `ctx`.
 pub fn load_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
@@ -710,6 +737,21 @@ mod tests {
                 size.y
             );
         }
+    }
+
+    #[test]
+    fn sheet_size_grows_with_window_and_stays_bounded() {
+        for (screen, want) in [
+            (Vec2::new(900.0, 560.0), Vec2::new(852.0, 520.0)),
+            (Vec2::new(1240.0, 760.0), Vec2::new(860.0, 720.0)),
+            (Vec2::new(1920.0, 1080.0), Vec2::new(1056.0, 972.0)),
+            (Vec2::new(2560.0, 1440.0), Vec2::new(1408.0, 1296.0)),
+        ] {
+            assert_eq!(sheet_size(screen), want, "sheet size at {screen:?}");
+        }
+        assert_eq!(sheet_scale(860.0), 1.0);
+        assert_eq!(sheet_scale(760.0), 1.0);
+        assert!((sheet_scale(1408.0) - 1408.0 / 860.0).abs() < 1e-6);
     }
 
     #[test]

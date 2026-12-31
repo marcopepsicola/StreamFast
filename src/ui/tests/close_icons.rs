@@ -558,8 +558,8 @@ fn test_sheet_close_icon_fits_and_takes_no_room() {
             .map(|r| r.rect)
             .max_by(|a, b| a.width().partial_cmp(&b.width()).unwrap())
             .unwrap_or_else(|| panic!("detail header not painted at {size:?}"));
-        let modal_h = (size.y - 40.0).clamp(300.0, 820.0).min((size.y - 16.0).max(200.0));
-        let bd_h = (modal_h * 0.42).clamp(210.0, 320.0);
+        let modal = theme::sheet_size(size);
+        let bd_h = (modal.y * 0.42).clamp(210.0, 320.0 * theme::sheet_scale(modal.x));
         assert!(
             (header.height() - bd_h).abs() <= 0.5,
             "header height {} != bd_h {bd_h} at {size:?}",

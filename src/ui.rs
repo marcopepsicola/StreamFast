@@ -6962,13 +6962,18 @@ mod tests {
                 .max_by(|a, b| a.rect.height().partial_cmp(&b.rect.height()).unwrap())
                 .expect("detail modal surface")
                 .rect;
+            let sim_w = ((modal.width()
+                - 2.0 * theme::WINDOW_PAD
+                - theme::POSTER_GAP_DESKTOP * (theme::SHEET_SIMILAR_MAX_COLS - 1.0))
+                / theme::SHEET_SIMILAR_MAX_COLS)
+                .floor();
             let mut seen: Vec<(String, Rect)> = Vec::new();
             let record = |out: &egui::FullOutput, seen: &mut Vec<(String, Rect)>| {
                 let (rects, texts) = collect_output(out);
                 for r in rects.iter().filter(|r| {
                     r.fill == theme::CONTROL
                         && r.rect.width() >= 80.0
-                        && r.rect.width() <= 240.0
+                        && r.rect.width() <= sim_w + 0.5
                         && r.rect.height() >= 120.0
                 }) {
                     let c = r.rect;

@@ -13,13 +13,7 @@ fn sizes() -> [Vec2; 2] {
 
 fn sheet_rect(size: Vec2) -> Rect {
     let screen = Rect::from_min_size(Pos2::ZERO, size);
-    let modal_w = (screen.width() - 48.0)
-        .clamp(320.0, 860.0)
-        .min((screen.width() - 16.0).max(200.0));
-    let modal_h = (screen.height() - 40.0)
-        .clamp(300.0, 820.0)
-        .min((screen.height() - 16.0).max(200.0));
-    Rect::from_center_size(screen.center(), Vec2::new(modal_w, modal_h))
+    Rect::from_center_size(screen.center(), theme::sheet_size(size))
 }
 
 fn base_app() -> StreamFastApp {
@@ -1863,4 +1857,223 @@ fn n_close_button_at_rest_sits_sheet_close_inset_from_top_and_right() {
             );
         }
     }
+}
+
+fn sheet_header_rect(out: &egui::FullOutput) -> Rect {
+    let (rects, _) = collect_output(out);
+    rects
+        .iter()
+        .filter(|r| r.fill == theme::SURFACE_HOVER && r.rect.width() > 300.0)
+        .map(|r| r.rect)
+        .max_by(|a, b| a.width().partial_cmp(&b.width()).unwrap())
+        .expect("sheet header painted")
+}
+
+#[test]
+fn sheet_size_follows_the_window_and_stays_centred() {
+    for size in [
+        Vec2::new(900.0, 560.0),
+        Vec2::new(1920.0, 1080.0),
+        Vec2::new(2560.0, 1440.0),
+    ] {
+        let want = theme::sheet_size(size);
+        let screen = Rect::from_min_size(Pos2::ZERO, size);
+        for series in [false, true] {
+            let ctx = egui::Context::default();
+            let out = if series {
+                let mut app = make_series_app();
+                if let Some(item) = app.items_by_id.get_mut("s1") {
+                    item.description = Some("la ".repeat(1000));
+                    item.cast = vec!["Attrice Uno".into()];
+                    item.genres = vec!["Azione".into()];
+                }
+                send_seasons(&mut app, &ctx, "s1", Ok(vec![test_season("sea1", 1)]));
+                let eps: Vec<Episode> = (0..12)
+                    .map(|i| test_episode(&format!("ep{i}"), 1, i + 1, &format!("Episodio {i}")))
+                    .collect();
+                send_episodes(&mut app, &ctx, "s1", "sea1", Ok(eps));
+                settled_sheet(&mut app, &ctx, size)
+            } else {
+                let mut app = film_app("m1", "Film Che Cresce");
+                if let Some(item) = app.items_by_id.get_mut("m1") {
+                    item.description = Some("la ".repeat(1000));
+                }
+                for i in 0..8 {
+                    let id = format!("sim{i}");
+                    app.items_by_id
+                        .insert(id.clone(), movie(&id, &format!("Simile {i}")));
+                }
+                settled_sheet(&mut app, &ctx, size)
+            };
+            let sheet = sheet_rect_of(&out);
+            assert!(
+                (sheet.width() - want.x).abs() <= 0.5 && (sheet.height() - want.y).abs() <= 0.5,
+                "sheet {:?} != sheet_size {:?} at {size:?} (series={series})",
+                sheet.size(),
+                want
+            );
+            assert!(
+                (sheet.center() - screen.center()).length() <= 0.5,
+                "sheet centre {:?} != screen centre {:?} at {size:?} (series={series})",
+                sheet.center(),
+                screen.center()
+            );
+            assert!(
+                screen.contains(sheet.min) && screen.contains(sheet.max),
+                "sheet {sheet:?} leaves the screen {screen:?} at {size:?} (series={series})"
+            );
+        }
+    }
+}
+
+#[test]
+fn sheet_contents_grow_with_the_window() {
+    let size = Vec2::new(2560.0, 1440.0);
+    let sheet = sheet_rect(size);
+    assert_eq!(sheet.size(), theme::sheet_size(size));
+    let scale = theme::sheet_scale(sheet.width());
+    let inner_w = sheet.width() - 2.0 * theme::WINDOW_PAD;
+    let long_desc = "la ".repeat(1000);
+
+    // Film: taller header, wider overview column, four similar posters across the inner width.
+    let mut film = film_app("m1", "Film Che Cresce");
+    if let Some(item) = film.items_by_id.get_mut("m1") {
+        item.description = Some(long_desc.clone());
+    }
+    for i in 0..4 {
+        let id = format!("sim{i}");
+        film.items_by_id
+            .insert(id.clone(), movie(&id, &format!("Simile {i}")));
+    }
+    let ctx = egui::Context::default();
+    let out = settled_sheet(&mut film, &ctx, size);
+    let header = sheet_header_rect(&out);
+    let film_bd_h = (sheet.height() * 0.42).clamp(210.0, 320.0 * scale);
+    assert!(
+        (header.height() - film_bd_h).abs() <= 0.5,
+        "film header height {} != bd_h {film_bd_h}",
+        header.height()
+    );
+    assert!(
+        header.height() > 218.4 + 1.0,
+        "film header picture did not grow: {}",
+        header.height()
+    );
+    let (rects, texts) = collect_output(&out);
+    let overview = texts
+        .iter()
+        .find(|t| t.text.starts_with("la la la"))
+        .expect("film overview painted");
+    assert!(
+        overview.rect.width() <= theme::SHEET_TEXT_W + 0.5,
+        "film overview width {} wider than SHEET_TEXT_W {}",
+        overview.rect.width(),
+        theme::SHEET_TEXT_W
+    );
+    assert!(
+        overview.rect.width() > 760.0,
+        "film overview did not use the wider column: {}",
+        overview.rect.width()
+    );
+    assert!(
+        (overview.rect.left() - (sheet.left() + theme::WINDOW_PAD)).abs() <= 0.5,
+        "film overview left {} not at the padded left {}",
+        overview.rect.left(),
+        sheet.left() + theme::WINDOW_PAD
+    );
+
+    let gap = theme::POSTER_GAP_DESKTOP;
+    let cols = theme::SHEET_SIMILAR_MAX_COLS;
+    let sim_w = ((inner_w - gap * (cols - 1.0)) / cols).floor();
+    let sim_h = (sim_w / (theme::POSTER_W / theme::POSTER_H)).round();
+    let mut posters: Vec<Rect> = rects
+        .iter()
+        .filter(|r| {
+            r.fill == theme::CONTROL
+                && (r.rect.width() - sim_w).abs() <= 0.5
+                && (r.rect.height() - sim_h).abs() <= 0.5
+        })
+        .map(|r| r.rect)
+        .collect();
+    assert_eq!(posters.len(), 4, "four similar posters painted: {posters:?}");
+    posters.sort_by(|a, b| a.left().partial_cmp(&b.left()).unwrap());
+    for pair in posters.windows(2) {
+        assert!(
+            ((pair[1].left() - pair[0].right()) - gap).abs() <= 0.5,
+            "similar poster gap {} != {gap}: {posters:?}",
+            pair[1].left() - pair[0].right()
+        );
+    }
+    assert!(
+        (posters[0].left() - (sheet.left() + theme::WINDOW_PAD)).abs() <= 0.5,
+        "first similar poster left {} != inner left {}",
+        posters[0].left(),
+        sheet.left() + theme::WINDOW_PAD
+    );
+    assert!(
+        ((sheet.right() - theme::WINDOW_PAD) - posters[3].right()).abs() <= 2.5,
+        "last similar poster right {} does not fill inner right {}",
+        posters[3].right(),
+        sheet.right() - theme::WINDOW_PAD
+    );
+
+    // Series: taller header, scaled episode picture, wider overview column.
+    let mut series = make_series_app();
+    let ctx = egui::Context::default();
+    if let Some(item) = series.items_by_id.get_mut("s1") {
+        item.description = Some(long_desc.clone());
+        item.cast = vec!["Attrice Uno".into()];
+        item.genres = vec!["Azione".into()];
+    }
+    send_seasons(&mut series, &ctx, "s1", Ok(vec![test_season("sea1", 1)]));
+    send_episodes(
+        &mut series,
+        &ctx,
+        "s1",
+        "sea1",
+        Ok(vec![
+            test_episode("ep1", 1, 1, "Primo Episodio"),
+            test_episode("ep2", 1, 2, "Secondo Episodio"),
+        ]),
+    );
+    let out = settled_sheet(&mut series, &ctx, size);
+    let header = sheet_header_rect(&out);
+    let series_bd_h = (240.0 * scale).round();
+    assert!(
+        (header.height() - series_bd_h).abs() <= 0.5,
+        "series header height {} != bd_h {series_bd_h}",
+        header.height()
+    );
+    assert!(
+        header.height() > 240.5,
+        "series header picture did not grow: {}",
+        header.height()
+    );
+    let (rects, texts) = collect_output(&out);
+    let overview = texts
+        .iter()
+        .find(|t| t.text.starts_with("la la la"))
+        .expect("series overview painted");
+    assert!(
+        overview.rect.width() <= theme::SHEET_TEXT_W + 0.5,
+        "series overview width {} wider than SHEET_TEXT_W {}",
+        overview.rect.width(),
+        theme::SHEET_TEXT_W
+    );
+    assert!(
+        overview.rect.width() > 760.0,
+        "series overview did not use the wider column: {}",
+        overview.rect.width()
+    );
+    let pic_w = (theme::EPISODE_PIC_W * scale).round();
+    let pic_h = (theme::EPISODE_PIC_H * scale).round();
+    assert_eq!(pic_w, (134.0_f32 * 1408.0 / 860.0).round());
+    assert!(
+        rects.iter().any(|r| {
+            r.fill == theme::CONTROL
+                && (r.rect.width() - pic_w).abs() <= 0.5
+                && (r.rect.height() - pic_h).abs() <= 0.5
+        }),
+        "no episode picture of {pic_w}x{pic_h} painted"
+    );
 }

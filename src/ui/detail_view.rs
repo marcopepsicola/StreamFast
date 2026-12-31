@@ -86,16 +86,14 @@ impl StreamFastApp {
                 }
             });
 
-        let modal_w = (screen.width() - 48.0)
-            .clamp(320.0, 860.0)
-            .min((screen.width() - 16.0).max(200.0));
-        let modal_h = (screen.height() - 40.0)
-            .clamp(300.0, 820.0)
-            .min((screen.height() - 16.0).max(200.0));
+        let sheet = theme::sheet_size(screen.size());
+        let modal_w = sheet.x;
+        let modal_h = sheet.y;
+        let scale = theme::sheet_scale(modal_w);
         let bd_h = if series_mode {
-            240.0_f32
+            (240.0 * scale).round()
         } else {
-            (modal_h * 0.42).clamp(210.0, 320.0)
+            (modal_h * 0.42).clamp(210.0, 320.0 * scale)
         };
 
         let similar = select_similar_movies(&item, &self.items_by_id, theme::SHEET_SIMILAR_LIMIT);
@@ -149,6 +147,7 @@ impl StreamFastApp {
                                     logo_tex.as_ref(),
                                     &title_look,
                                     &mut fetch_movie_versions,
+                                    scale,
                                 );
                                 // Take only the height down to the title block; the picture and
                                 // fade still cover the full header rect painted above.
@@ -168,13 +167,13 @@ impl StreamFastApp {
                                     } else {
                                         truncate_text(desc, theme::SHEET_OVERVIEW_CHARS)
                                     };
-                                    padded_block(ui, theme::WINDOW_PAD, |ui| {
+                                    text_block(ui, |ui| {
                                         hero_overview(ui, &shown, usize::MAX);
                                     });
                                 }
                                 ui.add_space(theme::SHEET_OVERVIEW_GAP);
                                 if !item.cast.is_empty() || !item.genres.is_empty() {
-                                    padded_block(ui, theme::WINDOW_PAD, |ui| {
+                                    text_block(ui, |ui| {
                                         detail_credit_lines(ui, &item);
                                     });
                                 }
@@ -254,6 +253,7 @@ impl StreamFastApp {
                                                             idx,
                                                             is_reached,
                                                             &mut clicked_ep,
+                                                            scale,
                                                         )
                                                     },
                                                 );
@@ -403,6 +403,26 @@ fn padded_block<R>(
     block_with_overhang(ui, pad, 0.0, add)
 }
 
+/// Left-aligned block of flowing text: at most `SHEET_TEXT_W` wide, inside the sheet padding.
+fn text_block<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let avail = ui.available_rect_before_wrap();
+    let left = avail.left() + theme::WINDOW_PAD;
+    let right = (avail.right() - theme::WINDOW_PAD)
+        .min(left + theme::SHEET_TEXT_W)
+        .max(left);
+    let rect = Rect::from_min_max(Pos2::new(left, avail.top()), Pos2::new(right, avail.bottom()));
+    ui.allocate_new_ui(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::top_down(Align::LEFT)),
+        |ui| {
+            ui.set_width(right - left);
+            add(ui)
+        },
+    )
+    .inner
+}
+
 fn wide_block<R>(
     ui: &mut egui::Ui,
     pad: f32,
@@ -486,6 +506,7 @@ fn detail_header(
     logo_tex: Option<&TextureHandle>,
     title_look: &TitleLook,
     fetch_movie_versions: &mut bool,
+    scale: f32,
 ) -> f32 {
     let view_top = ui.clip_rect().top();
     sheet_picture(ui.painter(), full, view_top, header_picture);
@@ -516,7 +537,7 @@ fn detail_header(
         title_look,
         logo_tex,
         &item.name,
-        SHEET_LOGO_MAX,
+        SHEET_LOGO_MAX * scale,
     );
     if !series_mode {
         title_ui.add_space(theme::SHEET_TITLE_BUTTON_GAP);
@@ -652,13 +673,17 @@ fn episode_row(
     idx: usize,
     highlighted: bool,
     clicked_ep: &mut Option<Episode>,
+    scale: f32,
 ) -> Rect {
+    let pic_w = (theme::EPISODE_PIC_W * scale).round();
+    let pic_h = (theme::EPISODE_PIC_H * scale).round();
+    let row_min_h = (theme::EPISODE_ROW_MIN_H * scale).round();
     let avail_w = ui.available_width().max(0.0);
     let column_w = (avail_w - 2.0 * theme::ITEM_PAD).max(0.0);
     let text_w = (column_w
         - theme::EPISODE_NUM_W
         - 2.0 * theme::EPISODE_GAP
-        - theme::EPISODE_PIC_W)
+        - pic_w)
         .max(0.0);
 
     let name_font = FontId::new(theme::FONT_BODY, theme::bold_family(ui.ctx()));
@@ -732,7 +757,7 @@ fn episode_row(
         .map(|g| g.size().y + theme::EPISODE_TEXT_GAP)
         .unwrap_or(0.0);
     let text_h = name_size.y + overview_h;
-    let content_h = theme::EPISODE_ROW_MIN_H.max(text_h);
+    let content_h = row_min_h.max(text_h);
     let min_h = content_h + 2.0 * theme::EPISODE_ROW_PAD_Y;
     let first_line_offset = name_galley
         .rows
@@ -763,9 +788,9 @@ fn episode_row(
             let picture = Rect::from_min_size(
                 Pos2::new(
                     inner.left() + theme::EPISODE_NUM_W + theme::EPISODE_GAP,
-                    center_y - theme::EPISODE_PIC_H * 0.5,
+                    center_y - pic_h * 0.5,
                 ),
-                Vec2::new(theme::EPISODE_PIC_W, theme::EPISODE_PIC_H),
+                Vec2::new(pic_w, pic_h),
             );
             let episode_priority = if picture.intersects(ui.clip_rect()) {
                 Some(Priority::Featured)
