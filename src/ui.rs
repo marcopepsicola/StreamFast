@@ -19174,4 +19174,5 @@ mod tests {
     mod prepare_ahead;
     mod start_timing_log;
     mod still_mouse;
+    mod watched_labels;
 }
