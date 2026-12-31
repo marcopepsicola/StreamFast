@@ -874,6 +874,19 @@ mod tests {
         labels
     }
 
+    fn titled_item(
+        id: &str,
+        imdb_id: Option<&str>,
+        tmdb_id: Option<&str>,
+        directors: &[&str],
+        cast: &[&str],
+    ) -> CatalogItem {
+        let mut item = cached_item(id, None, directors, cast);
+        item.imdb_id = imdb_id.map(str::to_string);
+        item.tmdb_id = tmdb_id.map(str::to_string);
+        item
+    }
+
     #[test]
     fn test_tv_title_counts_as_series() {
         let mut item = cached_item("t", None, &["Regista Visto"], &[]);
@@ -969,5 +982,198 @@ mod tests {
         assert_eq!(labels.worked_out, 3);
         assert_eq!(labels.text_for(&directed), None);
         assert_eq!(labels.worked_out, 4);
+    }
+
+    #[test]
+    fn same_film_twice_with_another_id_and_same_imdb_counts_once() {
+        let first = titled_item("a", Some("tt1"), None, &["Bea"], &["Alice"]);
+        let second = titled_item("b", Some("tt1"), None, &["Bea"], &["Alice"]);
+        let mut watched =
+            WatchedTitles::from_items(TODAY, &[first.clone(), second.clone()]);
+        assert_eq!(watched.titles.len(), 1);
+        assert!(!watched.add(&second));
+        assert_eq!(watched.titles.len(), 1);
+        assert_eq!(
+            watched,
+            WatchedTitles::from_items(TODAY, &[first])
+        );
+        let mut labels = labels_on(TODAY);
+        labels.set_watched(watched);
+        assert_eq!(
+            labels.text_for(&titled_item("d", None, None, &["Bea"], &[])),
+            Some("Dal regista Bea")
+        );
+        // Alice was counted once, below the two-title threshold for "Con".
+        assert_eq!(
+            labels.text_for(&titled_item("c", None, None, &[], &["Alice"])),
+            None
+        );
+    }
+
+    #[test]
+    fn film_and_series_with_the_same_tmdb_number_are_two_titles() {
+        let film = titled_item("f", None, Some("42"), &[], &["Alice"]);
+        let mut show = titled_item("s", None, Some("42"), &[], &["Alice"]);
+        show.media_type = "series".to_string();
+        let mut watched = WatchedTitles::from_items(TODAY, &[film.clone(), show.clone()]);
+        assert_eq!(watched.titles.len(), 2);
+        assert!(watched.contains(&film));
+        assert!(watched.contains(&show));
+        assert!(!watched.add(&film));
+        assert!(!watched.add(&show));
+        let mut labels = labels_on(TODAY);
+        labels.set_watched(watched);
+        assert_eq!(
+            labels.text_for(&titled_item("x", None, None, &[], &["Alice"])),
+            Some("Con Alice")
+        );
+    }
+
+    #[test]
+    fn remove_undoes_add_and_keeps_other_titles_counts() {
+        let first = titled_item("a", Some("tt1"), None, &["Bea"], &["Alice"]);
+        let second = titled_item("b", Some("tt2"), None, &["Bea"], &["Alice"]);
+        let mut watched =
+            WatchedTitles::from_items(TODAY, &[first.clone(), second.clone()]);
+        assert_eq!(watched.titles.len(), 2);
+        assert!(watched.remove(&first));
+        assert!(!watched.remove(&first), "already removed");
+        assert!(!watched.contains(&first));
+        assert!(watched.contains(&second));
+        assert_eq!(
+            watched,
+            WatchedTitles::from_items(TODAY, &[second.clone()])
+        );
+        assert!(watched.remove(&second));
+        assert_eq!(watched, WatchedTitles::from_items(TODAY, &[]));
+        assert!(watched.people.directors.is_empty());
+        assert!(watched.people.actors.is_empty());
+        // Removing never takes a count below zero.
+        watched.people.remove_title(&names(&["Bea"]), &names(&["Alice"]));
+        assert!(watched.people.directors.is_empty());
+        assert!(watched.people.actors.is_empty());
+    }
+
+    #[test]
+    fn add_id_adds_a_title_with_no_people() {
+        let item = titled_item("m1", Some("tt1"), None, &["Bea"], &["Alice"]);
+        let mut watched = WatchedTitles::default();
+        assert!(watched.add_id("m1"));
+        assert!(!watched.add_id("m1"));
+        assert!(watched.contains(&item));
+        assert_eq!(watched.titles, vec![vec!["id:m1".to_string()]]);
+        assert!(watched.people.directors.is_empty());
+        assert!(watched.people.actors.is_empty());
+        assert!(!watched.add(&item));
+        assert!(watched.people.directors.is_empty());
+        assert!(watched.remove(&item));
+        assert!(watched.titles.is_empty());
+    }
+
+    #[test]
+    fn watched_under_another_id_with_same_imdb_gets_no_people_label_but_keeps_new_release() {
+        let watched_a =
+            titled_item("a", Some("tt1"), None, &["Bea"], &["Alice"]);
+        let watched_z = titled_item("z", Some("tt9"), None, &["Cara"], &["Alice"]);
+        let mut labels = labels_on(TODAY);
+        labels.set_watched(WatchedTitles::from_items(
+            TODAY,
+            &[watched_a, watched_z],
+        ));
+        let mut same = titled_item("b", Some("tt1"), None, &["Bea"], &["Alice"]);
+        assert_eq!(labels.text_for(&same), None);
+        same.release_date = Some("2026-12-30".to_string());
+        assert_eq!(labels.text_for(&same), Some("Nuova uscita"));
+    }
+
+    #[test]
+    fn title_with_progress_gets_neither_director_nor_actor_label() {
+        let mut labels = labels_on(TODAY);
+        labels.set_watched(WatchedTitles::from_items(
+            TODAY,
+            &[
+                titled_item("a", None, None, &["Bea"], &["Alice"]),
+                titled_item("b", None, None, &[], &["Alice"]),
+            ],
+        ));
+        let mut in_progress =
+            titled_item("c", None, None, &["Bea"], &["Alice"]);
+        in_progress.progress_percent = Some(30.0);
+        assert_eq!(labels.text_for(&in_progress), None);
+        let mut fresh = titled_item("d", None, None, &["Bea"], &["Alice"]);
+        fresh.progress_percent = Some(10.0);
+        fresh.release_date = Some("2026-12-30".to_string());
+        assert_eq!(labels.text_for(&fresh), Some("Nuova uscita"));
+    }
+
+    #[test]
+    fn set_watched_new_people_changes_text_and_equal_ones_work_nothing_out() {
+        let mut labels = labels_on(TODAY);
+        let movie = titled_item("a", Some("tt1"), Some("7"), &["Bea"], &["Alice"]);
+        labels.set_watched(WatchedTitles::from_items(
+            TODAY,
+            &[titled_item("w", None, None, &["Bea"], &[])],
+        ));
+        assert_eq!(labels.text_for(&movie), Some("Dal regista Bea"));
+        assert_eq!(labels.worked_out, 1);
+
+        // Same titles and people under another day: remembered, nothing redone.
+        labels.set_watched(WatchedTitles::from_items(
+            "2026-12-30",
+            &[titled_item("w", None, None, &["Bea"], &[])],
+        ));
+        assert_eq!(labels.watched.day, "2026-12-30");
+        assert_eq!(labels.text_for(&movie), Some("Dal regista Bea"));
+        assert_eq!(labels.worked_out, 1);
+
+        // New people: the remembered text changes and is worked out again.
+        labels.set_watched(WatchedTitles::from_items(
+            TODAY,
+            &[titled_item("v", None, None, &["Cara"], &[])],
+        ));
+        assert_eq!(labels.text_for(&movie), None);
+        assert_eq!(labels.worked_out, 2);
+    }
+
+    #[test]
+    fn progress_appearing_on_the_same_item_removes_the_label() {
+        let mut labels = labels_on(TODAY);
+        labels.set_watched(WatchedTitles::from_items(
+            TODAY,
+            &[titled_item("w", None, None, &["Bea"], &[])],
+        ));
+        let mut movie = titled_item("m", Some("tt1"), None, &["Bea"], &[]);
+        assert_eq!(labels.text_for(&movie), Some("Dal regista Bea"));
+        assert_eq!(labels.worked_out, 1);
+        movie.progress_percent = Some(12.0);
+        assert_eq!(labels.text_for(&movie), None);
+        assert_eq!(labels.worked_out, 2);
+    }
+
+    #[test]
+    fn changed_imdb_or_tmdb_id_redoes_the_label() {
+        let mut labels = labels_on(TODAY);
+        labels.set_watched(WatchedTitles::from_items(
+            TODAY,
+            &[titled_item("w", Some("tt1"), Some("10"), &["Bea"], &[])],
+        ));
+        let mut movie = titled_item("m", Some("tt1"), Some("10"), &["Bea"], &[]);
+        assert_eq!(labels.text_for(&movie), None);
+        assert_eq!(labels.worked_out, 1);
+        // New provider ids: no longer the watched title, so the director label shows.
+        movie.imdb_id = Some("tt2".to_string());
+        movie.tmdb_id = Some("20".to_string());
+        assert_eq!(labels.text_for(&movie), Some("Dal regista Bea"));
+        assert_eq!(labels.worked_out, 2);
+        // Only the TMDB id matching the watched title is enough to be watched again.
+        movie.tmdb_id = Some("10".to_string());
+        assert_eq!(labels.text_for(&movie), None);
+        assert_eq!(labels.worked_out, 3);
+        movie.tmdb_id = Some("20".to_string());
+        assert_eq!(labels.text_for(&movie), Some("Dal regista Bea"));
+        // Only the IMDb id matching is enough too.
+        movie.imdb_id = Some("tt1".to_string());
+        assert_eq!(labels.text_for(&movie), None);
+        assert_eq!(labels.worked_out, 5);
     }
 }
