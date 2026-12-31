@@ -64,6 +64,20 @@ pub const BADGE_ATMOS: Color32 = Color32::from_rgb(112, 48, 146);
 pub const BADGE_CACHE: Color32 = Color32::from_rgb(24, 96, 114);
 /// Badge fill for resolution, audio codec, video codec and size.
 pub const BADGE_NEUTRAL: Color32 = Color32::from_rgb(84, 84, 94);
+/// Badge colour for channels.
+pub const BADGE_LIGHT: Color32 = Color32::from_rgb(242, 242, 242);
+/// Badge colour for subtitles.
+pub const BADGE_GOLD: Color32 = Color32::from_rgb(227, 194, 122);
+/// Badge colour for a language read from the file.
+pub const BADGE_AUDIO: Color32 = Color32::from_rgb(127, 224, 200);
+/// Badge colour for deduced data.
+pub const BADGE_INFERRED: Color32 = Color32::from_rgb(240, 180, 76);
+/// Fill of the badge box.
+pub const BADGE_BOX_FILL: Color32 = Color32::from_rgb(28, 28, 28);
+/// Border of the badge box.
+pub const BADGE_BOX_BORDER: Color32 = Color32::from_rgb(74, 74, 74);
+/// Text colour inside the badge box.
+pub const BADGE_BOX_TEXT: Color32 = Color32::from_rgb(229, 229, 229);
 
 /// The 256 pixels of the transparent-to-white vertical ramp used by `paint_rounded_fade`.
 pub fn ramp_pixels() -> Vec<Color32> {
@@ -409,6 +423,18 @@ pub const VERSION_GAP: f32 = 14.0;
 pub const VERSION_BADGE_TOP_GAP: f32 = 8.0;
 /// Horizontal and vertical gap between badges in a version row.
 pub const VERSION_BADGE_GAP: f32 = 6.0;
+/// Height of one version badge.
+pub const BADGE_H: f32 = 22.0;
+/// Horizontal padding of a badge without box.
+pub const BADGE_PAD_X: f32 = 3.0;
+/// Horizontal padding of a boxed badge.
+pub const BADGE_BOX_PAD_X: f32 = 6.0;
+/// Side of a badge icon.
+pub const BADGE_ICON: f32 = 14.0;
+/// Gap between a badge icon and its text.
+pub const BADGE_ICON_GAP: f32 = 5.0;
+/// Stroke width of badge icon lines.
+pub const BADGE_ICON_STROKE: f32 = 1.4;
 /// Minimum height of a page message line (loading, error or empty).
 pub const PAGE_MESSAGE_H: f32 = 20.0;
 /// Horizontal margin of the open catalog window from the screen.

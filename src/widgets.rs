@@ -2,6 +2,7 @@
 //! Disabled widgets follow egui's `add_enabled_ui` state: they fade with the ui and never show
 //! a hover look, the hand cursor or a keyboard focus ring while `!ui.is_enabled()`.
 
+mod badges;
 mod buttons;
 mod cards;
 mod field;
@@ -17,6 +18,8 @@ mod top_bar;
 mod window;
 
 #[cfg(test)]
+mod badges_tests;
+#[cfg(test)]
 mod form_tests;
 #[cfg(test)]
 mod hero_tests;
@@ -31,6 +34,7 @@ mod tests;
 #[cfg(test)]
 mod top_bar_tests;
 
+pub use badges::version_badge;
 pub use buttons::{
     button_width, compact_button, expand_button, plain_icon_button, primary_button,
     secondary_button,

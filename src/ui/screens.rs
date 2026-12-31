@@ -23,6 +23,8 @@ use crate::types::{
     PlaybackState, PlayerStatus, StreamVersion, VideoCodec, VideoFrame,
 };
 use crate::updater::UpdateInfo;
+use crate::version_badges::{BadgeGroup, BadgeKind, VersionBadge};
+use crate::widgets::version_badge;
 
 const ACCESS_ERROR: &str = "Connessione non riuscita: il server non risponde.";
 const NOTICE_INFO: &str = "Alcune immagini di copertina verranno caricate più tardi.";
@@ -196,6 +198,13 @@ const SCENES: &[SceneDef] = &[
         expected: "Nessuna versione trovata.",
         expected_narrow: "Nessuna versione trovata.",
         connect: true,
+        loading: false,
+    },
+    SceneDef {
+        name: "badge",
+        expected: "Badge delle versioni",
+        expected_narrow: "Badge delle versioni",
+        connect: false,
         loading: false,
     },
     SceneDef {
@@ -1646,8 +1655,159 @@ fn scene_ready(app: &StreamFastApp, scene: &str, st: &SceneState, scan: &Scan) -
         "player-errore" => {
             app.view == View::Player && app.player_error.is_some() && !app.streams.is_empty()
         }
+        "badge" => true,
         _ => false,
     }
+}
+
+// ---------------------------------------------------------------------------
+// Badge sheet scene
+
+fn badge_samples() -> Vec<VersionBadge> {
+    use BadgeKind::*;
+    let sample = |kind: BadgeKind, text: &str, inferred: bool| VersionBadge {
+        kind,
+        text: text.to_string(),
+        inferred,
+    };
+    vec![
+        sample(Language, "IT", false),
+        sample(Language, "EN", false),
+        sample(Language, "JA", true),
+        sample(Language, "FR", true),
+        sample(Subtitle, "SUB IT", false),
+        sample(Subtitle, "SUB EN", true),
+        sample(Subtitle, "SUB", true),
+        sample(MoreSubtitles, "+3", false),
+        sample(MoreSubtitles, "+3", true),
+        sample(Uhd, "4K UHD", false),
+        sample(Resolution, "1080p", false),
+        sample(Resolution, "720p", false),
+        sample(Resolution, "SD", false),
+        sample(Remux, "REMUX", false),
+        sample(BluRay, "BluRay", false),
+        sample(WebDl, "WEB-DL", false),
+        sample(WebRip, "WEBRip", false),
+        sample(Hdtv, "HDTV", false),
+        sample(Cam, "CAM", false),
+        sample(Cam, "TS", false),
+        sample(OtherSource, "HDRip", false),
+        sample(Edition, "EXTENDED", false),
+        sample(Edition, "DIRECTOR'S CUT", false),
+        sample(Edition, "FINAL CUT", false),
+        sample(Edition, "REMASTERED", false),
+        sample(Edition, "UNRATED", false),
+        sample(DolbyVision, "DOLBY VISION", false),
+        sample(Hdr10Plus, "HDR10+", false),
+        sample(Hdr10, "HDR10", false),
+        sample(Hdr, "HDR", false),
+        sample(Hlg, "HLG", false),
+        sample(Imax, "IMAX", false),
+        sample(ThreeD, "3D", false),
+        sample(Atmos, "DOLBY ATMOS", false),
+        sample(TrueHd, "TrueHD", false),
+        sample(DtsX, "DTS:X", false),
+        sample(DtsHdMa, "DTS-HD MA", false),
+        sample(Dts, "DTS", false),
+        sample(DolbyDigitalPlus, "DOLBY DIGITAL+", false),
+        sample(DolbyDigital, "DD", false),
+        sample(OtherAudio, "AAC", false),
+        sample(OtherAudio, "FLAC", false),
+        sample(OtherAudio, "Opus", false),
+        sample(Channels, "7.1", false),
+        sample(Channels, "5.1", false),
+        sample(Channels, "2.0", true),
+        sample(Codec, "HEVC", false),
+        sample(Codec, "AVC", false),
+        sample(Codec, "AV1", false),
+        sample(Size, "18.4 GB", false),
+        sample(Service, "TorBox", false),
+        sample(Cache, "Cache", false),
+    ]
+}
+
+/// Group name in a fixed 120 wide column, `FONT_META` `TEXT_MUTED`.
+fn badge_label(ui: &mut egui::Ui, name: &str) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(120.0, theme::BADGE_H), egui::Sense::hover());
+    ui.painter().text(
+        Pos2::new(rect.left(), rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        name,
+        egui::FontId::new(theme::FONT_META, egui::FontFamily::Proportional),
+        theme::TEXT_MUTED,
+    );
+}
+
+/// One badge group row: the group label then its badges in a wrapped row with
+/// `VERSION_BADGE_GAP` both ways.
+fn badge_row(ui: &mut egui::Ui, name: &str, badges: &[VersionBadge]) {
+    ui.horizontal(|ui| {
+        badge_label(ui, name);
+        ui.spacing_mut().item_spacing =
+            Vec2::new(theme::VERSION_BADGE_GAP, theme::VERSION_BADGE_GAP);
+        ui.horizontal_wrapped(|ui| {
+            for badge in badges {
+                version_badge(ui, badge);
+            }
+        });
+    });
+}
+
+/// The "badge" scene: every badge sample grouped by kind group, then a narrow line with a cut
+/// badge.
+fn draw_badge_sheet(ctx: &egui::Context) {
+    const GROUPS: [(BadgeGroup, &str); 10] = [
+        (BadgeGroup::Languages, "Lingue"),
+        (BadgeGroup::Subtitles, "Sottotitoli"),
+        (BadgeGroup::Resolution, "Risoluzione"),
+        (BadgeGroup::Source, "Sorgente"),
+        (BadgeGroup::Hdr, "HDR"),
+        (BadgeGroup::Audio, "Audio"),
+        (BadgeGroup::Channels, "Canali"),
+        (BadgeGroup::Codec, "Codec"),
+        (BadgeGroup::Size, "Dimensione"),
+        (BadgeGroup::Service, "Servizio"),
+    ];
+    let samples = badge_samples();
+    egui::CentralPanel::default()
+        .frame(
+            egui::Frame::none()
+                .fill(theme::SURFACE)
+                .inner_margin(egui::Margin::same(20.0)),
+        )
+        .show(ctx, |ui| {
+            ui.label(
+                egui::RichText::new("Badge delle versioni")
+                    .size(theme::FONT_SECTION)
+                    .family(theme::bold_family(ctx))
+                    .color(theme::TEXT_PRIMARY),
+            );
+            ui.add_space(12.0);
+            ui.spacing_mut().item_spacing.y = 8.0;
+            for (group, name) in GROUPS {
+                let group_badges: Vec<VersionBadge> = samples
+                    .iter()
+                    .filter(|b| b.group() == group)
+                    .cloned()
+                    .collect();
+                badge_row(ui, name, &group_badges);
+            }
+            let cut = VersionBadge {
+                kind: BadgeKind::Edition,
+                text: "DIRECTOR'S CUT".to_string(),
+                inferred: false,
+            };
+            ui.horizontal(|ui| {
+                badge_label(ui, "Riga stretta");
+                ui.allocate_ui_with_layout(
+                    Vec2::new(100.0, theme::BADGE_H),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        version_badge(ui, &cut);
+                    },
+                );
+            });
+        });
 }
 
 // ---------------------------------------------------------------------------
@@ -1869,7 +2029,11 @@ impl eframe::App for Album {
             &mut self.next_events,
         );
         app.apply_theme(ctx);
-        app.draw_frame(ctx);
+        if job.scene == "badge" {
+            draw_badge_sheet(ctx);
+        } else {
+            app.draw_frame(ctx);
+        }
 
         self.scan = collect_scan(ctx);
         let scan = &self.scan;
