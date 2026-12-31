@@ -79,6 +79,7 @@ fn probe_streams_non_http_schemes_and_401_500() {
             top10_catalog_ids: Vec::new(),
             default_volume: None,
             poster_labels_enabled: None,
+            prepare_ahead: None,
     });
 
     let mixed = client.fetch_streams("movie", "mixed").expect("mixed");

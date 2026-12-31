@@ -99,6 +99,7 @@ mod tests {
             top10_catalog_ids: Vec::new(),
             default_volume: None,
             poster_labels_enabled: None,
+            prepare_ahead: None,
         };
         save_config_at(&path, &cfg).unwrap();
         assert_eq!(load_config_at(&path), Some(cfg.clone()));
@@ -159,6 +160,44 @@ mod tests {
         assert_eq!(saved["uuid"], serde_json::json!("user2"));
 
         assert_eq!(load_config_at(&path), Some(first));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_prepare_ahead_loads_absent_as_none_and_roundtrips_false() {
+        let base = std::env::var_os("STREAMFAST_TEST_TMPDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = base.join(format!(
+            "sf_cfg_{}_{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let path = dir.join("config.json");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            &path,
+            r#"{
+                "base_url": "https://example.com/jellyfin",
+                "uuid": "user3",
+                "password": "pw3",
+                "active_profile_id": "prof3"
+            }"#,
+        )
+        .unwrap();
+
+        let old = load_config_at(&path).expect("old config should load");
+        assert_eq!(old.prepare_ahead, None);
+
+        let saved = AioConfig {
+            prepare_ahead: Some(false),
+            ..old
+        };
+        save_config_at(&path, &saved).unwrap();
+        let loaded = load_config_at(&path).expect("saved config should load");
+        assert_eq!(loaded.prepare_ahead, Some(false));
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"prepare_ahead\": false"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

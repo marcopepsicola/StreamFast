@@ -20,6 +20,8 @@ pub struct AioConfig {
     pub default_volume: Option<u8>,
     #[serde(default)]
     pub poster_labels_enabled: Option<bool>,
+    #[serde(default)]
+    pub prepare_ahead: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -182,6 +184,9 @@ pub struct StreamVersion {
     pub version_id: Option<String>,
     #[serde(default)]
     pub release: Option<String>,
+    /// What the server itself says about the cache; `None` when it says nothing.
+    #[serde(default)]
+    pub server_cached: Option<bool>,
 }
 
 /// Last-used version identity remembered for a profile and title.

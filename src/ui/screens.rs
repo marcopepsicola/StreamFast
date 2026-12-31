@@ -753,6 +753,7 @@ fn version(
         has_probed_media_streams: probed,
         version_id: Some(version_id.to_string()),
         release: Some(release.to_string()),
+        server_cached: None,
     }
 }
 

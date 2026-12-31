@@ -343,6 +343,7 @@ pub struct StreamFastApp {
     top10_catalog_ids: Vec<String>,
     default_volume: u8,
     poster_labels_enabled: bool,
+    prepare_ahead: bool,
     settings_tab: usize,
     catalog_modal: Option<(String, String)>,
 
@@ -583,6 +584,7 @@ impl StreamFastApp {
         let mut top10_catalog_ids = Vec::new();
         let mut default_volume = 100u8;
         let mut poster_labels_enabled = true;
+        let mut prepare_ahead = true;
 
         let (base_url, uuid, password, active_profile_id) = if let Some(ref srv) = mock_server {
             let cfg = srv.default_config();
@@ -614,6 +616,9 @@ impl StreamFastApp {
                 }
                 if let Some(p) = saved.poster_labels_enabled {
                     poster_labels_enabled = p;
+                }
+                if let Some(p) = saved.prepare_ahead {
+                    prepare_ahead = p;
                 }
                 auto_login_pending = true;
                 (saved.base_url, saved.uuid, saved.password, saved.active_profile_id)
@@ -714,6 +719,7 @@ impl StreamFastApp {
             top10_catalog_ids,
             default_volume,
             poster_labels_enabled,
+            prepare_ahead,
             settings_tab: 0,
             catalog_modal: None,
             selected_instance_idx,
@@ -901,6 +907,7 @@ impl StreamFastApp {
             top10_catalog_ids: self.top10_catalog_ids.clone(),
             default_volume: Some(self.default_volume),
             poster_labels_enabled: Some(self.poster_labels_enabled),
+            prepare_ahead: Some(self.prepare_ahead),
         }
     }
 
@@ -6453,6 +6460,7 @@ mod tests {
             top10_catalog_ids: Vec::new(),
             default_volume: 100,
             poster_labels_enabled: true,
+            prepare_ahead: true,
             settings_tab: 0,
             catalog_modal: None,
             selected_instance_idx: 0,
@@ -11680,6 +11688,7 @@ mod tests {
             top10_catalog_ids: Vec::new(),
             default_volume: None,
             poster_labels_enabled: None,
+            prepare_ahead: None,
         }
     }
 

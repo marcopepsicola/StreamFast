@@ -75,6 +75,7 @@ impl MockJellyfinServer {
             top10_catalog_ids: Vec::new(),
             default_volume: None,
             poster_labels_enabled: None,
+            prepare_ahead: None,
         })
     }
 }
@@ -208,6 +209,7 @@ fn jellyfin_test_client(base_url: String) -> AioStreamsClient {
         top10_catalog_ids: Vec::new(),
         default_volume: None,
         poster_labels_enabled: None,
+        prepare_ahead: None,
     })
 }
 
@@ -275,6 +277,7 @@ impl ScriptedJellyfinServer {
             top10_catalog_ids: Vec::new(),
             default_volume: None,
             poster_labels_enabled: None,
+            prepare_ahead: None,
         })
     }
 }
@@ -514,6 +517,18 @@ fn handle_jf_conn(
         );
         return;
     }
+    if method == "POST" && path == "/jellyfin/Items/m_cached/PlaybackInfo" {
+        send_json(
+            stream,
+            "200 OK",
+            r#"{"MediaSources":[
+                {"Id":"ms_cached_yes","Name":"Cached Yes","Container":"mkv","aiostreams":{"id":"a1","release":"r1","cached":true}},
+                {"Id":"ms_cached_no","Name":"Cached No","Container":"mkv","aiostreams":{"id":"a2","release":"r2","cached":false}},
+                {"Id":"ms_cached_missing","Name":"Cached Missing","Container":"mkv","aiostreams":{"id":"a3","release":"r3"}}
+            ]}"#,
+        );
+        return;
+    }
     if method == "POST" && path == "/jellyfin/Sessions/Playing" {
         started_reports.lock().unwrap().push(body);
         send_json(stream, "204 No Content", "");
@@ -713,6 +728,19 @@ fn test_fetch_streams_reads_aiostreams_version_id_and_release() {
 }
 
 #[test]
+fn test_fetch_streams_reads_server_cached_flag() {
+    let srv = MockJellyfinServer::start();
+    let streams = srv
+        .client()
+        .fetch_streams("movie", "m_cached")
+        .expect("PlaybackInfo for m_cached");
+    assert_eq!(streams.len(), 3);
+    assert_eq!(streams[0].server_cached, Some(true));
+    assert_eq!(streams[1].server_cached, Some(false));
+    assert_eq!(streams[2].server_cached, None);
+}
+
+#[test]
 fn test_stremio_behavior_hints_and_description() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock stremio");
     let port = listener.local_addr().unwrap().port();
@@ -745,6 +773,7 @@ fn test_stremio_behavior_hints_and_description() {
             top10_catalog_ids: Vec::new(),
             default_volume: None,
             poster_labels_enabled: None,
+            prepare_ahead: None,
     });
     let streams = client.fetch_streams("movie", "tt123").expect("stremio streams");
     handle.join().unwrap();
@@ -878,6 +907,7 @@ fn test_m2_cover_art_only_m3_ddp_boundaries_and_m4_audio_codec_channel_pairing()
             top10_catalog_ids: Vec::new(),
             default_volume: None,
             poster_labels_enabled: None,
+            prepare_ahead: None,
     });
     let streams = client.fetch_streams("movie", "m_edge").expect("PlaybackInfo");
     stop.store(true, Ordering::Relaxed);
@@ -970,6 +1000,7 @@ fn test_jellyfin_resume_position_ticks_for_movie_and_episode() {
         top10_catalog_ids: Vec::new(),
         default_volume: None,
         poster_labels_enabled: None,
+        prepare_ahead: None,
     });
     let resume = client
         .fetch_continue_watching(None)
@@ -1070,6 +1101,7 @@ fn test_fetch_resume_list_keeps_all_positive_positions() {
         top10_catalog_ids: Vec::new(),
         default_volume: None,
         poster_labels_enabled: None,
+        prepare_ahead: None,
     });
     let list = client.fetch_resume_list(None).expect("resume list");
     assert_eq!(list.items.len(), 2);
@@ -1390,6 +1422,7 @@ fn test_strict_profile_sessions_refuse_leak_and_keep_lenient_fallback() {
             top10_catalog_ids: Vec::new(),
             default_volume: None,
             poster_labels_enabled: None,
+            prepare_ahead: None,
         })
     };
 
@@ -1450,6 +1483,7 @@ fn test_playback_reports_on_stremio_address_connect_nowhere() {
         top10_catalog_ids: Vec::new(),
         default_volume: None,
         poster_labels_enabled: None,
+        prepare_ahead: None,
     });
     assert!(client.report_playback_started("m1", 10.0, 100.0).is_ok());
     assert!(client.report_playback_progress("m1", 20.0, 100.0, false).is_ok());

@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -387,6 +387,8 @@ struct JfAioMeta {
     audio_channels: Vec<String>,
     #[serde(default)]
     languages: Vec<String>,
+    #[serde(default)]
+    cached: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1961,6 +1963,7 @@ impl AioStreamsClient {
             if let Some(ref aio) = ms.aiostreams {
                 parsed.version_id = aio.id.clone().filter(|s| !s.is_empty());
                 parsed.release = aio.release.clone().filter(|s| !s.is_empty());
+                parsed.server_cached = aio.cached;
                 if let Some(res) = aio.resolution.as_deref().filter(|s| !s.is_empty()) {
                     parsed.resolution = Some(res.to_string());
                 }
@@ -2337,6 +2340,108 @@ impl AioStreamsClient {
             Err(e) => Err(HttpError::from_ureq(e)),
         }
     }
+
+    /// Asks an AIOStreams playback address to resolve and cache its link, without
+    /// following the redirect and without reading the body. Carries no address or text.
+    pub fn prepare_stream(&self, url: &str, cancelled: &AtomicBool) -> PrepareOutcome {
+        let mut current = url.to_string();
+        for hop in 0..3 {
+            if cancelled.load(Ordering::Relaxed) {
+                return PrepareOutcome::Cancelled;
+            }
+            let kind = if path_contains(&current, "/api/v1/debrid/playback/") {
+                Hop::Playback
+            } else if same_origin(&self.config.base_url, &current)
+                && path_contains(&current, "/Videos/")
+            {
+                Hop::Videos
+            } else if hop == 0 {
+                return PrepareOutcome::NotOurs;
+            } else {
+                return PrepareOutcome::Ready;
+            };
+            let req = self
+                .agent
+                .get(&current)
+                .config()
+                .max_redirects(0)
+                .max_redirects_will_error(false)
+                .timeout_global(Some(Duration::from_secs(20)))
+                .build()
+                .header("Range", "bytes-0-0");
+            let resp = match req.call() {
+                Ok(resp) => resp,
+                Err(_) => return PrepareOutcome::Failed,
+            };
+            let status = resp.status().as_u16();
+            if (200..300).contains(&status) {
+                return PrepareOutcome::Ready;
+            }
+            if (300..400).contains(&status) {
+                let location = resp
+                    .headers()
+                    .get("location")
+                    .and_then(|v| std::str::from_utf8(v.as_bytes()).ok())
+                    .and_then(|raw| {
+                        resolve_location(&current, raw).map(|resolved| (raw.to_string(), resolved))
+                    });
+                drop(resp);
+                match kind {
+                    Hop::Playback => {
+                        let is_static = location.as_ref().map_or(false, |(raw, resolved)| {
+                            path_contains(resolved, "/static/") || path_contains(raw, "/static/")
+                        });
+                        return if is_static {
+                            PrepareOutcome::Failed
+                        } else {
+                            PrepareOutcome::Ready
+                        };
+                    }
+                    Hop::Videos => {
+                        let Some((_, next)) = location else {
+                            return PrepareOutcome::Ready;
+                        };
+                        let allowed = path_contains(&next, "/api/v1/debrid/playback/")
+                            || (same_origin(&self.config.base_url, &next)
+                                && path_contains(&next, "/Videos/"));
+                        if !allowed {
+                            return PrepareOutcome::Ready;
+                        }
+                        if hop == 2 {
+                            return PrepareOutcome::Failed;
+                        }
+                        current = next;
+                    }
+                }
+                continue;
+            }
+            return PrepareOutcome::Failed;
+        }
+        PrepareOutcome::Failed
+    }
+}
+
+enum Hop {
+    Playback,
+    Videos,
+}
+
+fn path_contains(url: &str, needle: &str) -> bool {
+    url.parse::<ureq::http::Uri>()
+        .map_or(false, |uri| uri.path().contains(needle))
+}
+
+/// True when the server said it is cached, else the title's own badge.
+pub fn ready_on_server(version: &StreamVersion) -> bool {
+    version.server_cached.unwrap_or(version.is_cached)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrepareOutcome {
+    Ready,
+    NotOurs,
+    Cancelled,
+    Failed,
 }
 
 // Carries only a kind, never server or client text: such text can include
@@ -2679,6 +2784,7 @@ pub fn parse_stream_metadata(name: &str, title: &str, url: &str) -> StreamVersio
         has_probed_media_streams: false,
         version_id: None,
         release: None,
+        server_cached: None,
     }
 }
 
@@ -3040,6 +3146,7 @@ mod catalog_page_client_tests {
             top10_catalog_ids: Vec::new(),
             default_volume: None,
             poster_labels_enabled: None,
+            prepare_ahead: None,
         })
     }
 
@@ -3126,6 +3233,7 @@ mod catalog_page_client_tests {
             top10_catalog_ids: Vec::new(),
             default_volume: None,
             poster_labels_enabled: None,
+            prepare_ahead: None,
         };
         let (normalized, is_jellyfin) = normalize_config_url(&mut config);
         config.base_url = normalized;
@@ -3229,6 +3337,7 @@ mod catalog_page_client_tests {
             top10_catalog_ids: Vec::new(),
             default_volume: None,
             poster_labels_enabled: None,
+            prepare_ahead: None,
         };
         let (normalized, is_jellyfin) = normalize_config_url(&mut config);
         config.base_url = normalized;
@@ -3534,5 +3643,219 @@ mod poster_size_tests {
             count <= MAX_OPEN_IMAGES,
             "30 poster downloads opened {count} connections (limit {MAX_OPEN_IMAGES})"
         );
+    }
+}
+
+#[cfg(test)]
+mod prepare_stream_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::AtomicBool;
+    use std::thread;
+
+    fn client(base: &str) -> AioStreamsClient {
+        AioStreamsClient::new(AioConfig {
+            base_url: base.to_string(),
+            uuid: "u1".to_string(),
+            password: "p1".to_string(),
+            active_profile_id: None,
+            default_audio_lang: None,
+            default_sub_lang: None,
+            auto_play_first_stream: false,
+            top10_mode: None,
+            top10_catalog_ids: Vec::new(),
+            default_volume: None,
+            poster_labels_enabled: None,
+            prepare_ahead: None,
+        })
+    }
+
+    fn read_request(stream: &mut std::net::TcpStream) -> String {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 1024];
+        loop {
+            let n = stream.read(&mut chunk).unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    fn respond(stream: &mut std::net::TcpStream, status: &str, location: Option<&str>) {
+        let mut resp = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n");
+        if let Some(loc) = location {
+            resp.push_str(&format!("Location: {loc}\r\n"));
+        }
+        resp.push_str("\r\n");
+        let _ = stream.write_all(resp.as_bytes());
+        let _ = stream.flush();
+    }
+
+    fn serve(
+        responses: Vec<(&'static str, Option<String>)>,
+    ) -> (String, Arc<Mutex<Vec<String>>>, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_worker = Arc::clone(&seen);
+        let handle = thread::spawn(move || {
+            for (status, location) in responses {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let req = read_request(&mut stream);
+                seen_worker.lock().unwrap().push(req);
+                respond(&mut stream, status, location.as_deref());
+            }
+        });
+        (format!("http://{addr}"), seen, handle)
+    }
+
+    fn assert_no_connection(listener: &TcpListener, label: &str) {
+        thread::sleep(Duration::from_millis(50));
+        match listener.accept() {
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
+            Ok(_) => panic!("{label}: listener received a connection"),
+            Err(err) => panic!("{label}: unexpected accept error: {err}"),
+        }
+    }
+
+    #[test]
+    fn test_prepare_playback_307_to_second_listener_is_ready_and_never_contacts_it() {
+        let trap = TcpListener::bind("127.0.0.1:0").unwrap();
+        trap.set_nonblocking(true).unwrap();
+        let trap_addr = trap.local_addr().unwrap();
+        let location = format!("http://{trap_addr}/resolved/video.mp4");
+        let (base, seen, handle) = serve(vec![("307 Temporary Redirect", Some(location))]);
+        let cancelled = AtomicBool::new(false);
+        let url = format!("{base}/api/v1/debrid/playback/abc123");
+        assert_eq!(
+            client(&base).prepare_stream(&url, &cancelled),
+            PrepareOutcome::Ready
+        );
+        handle.join().unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_no_connection(&trap, "second listener");
+    }
+
+    #[test]
+    fn test_prepare_playback_307_to_static_error_clip_is_failed() {
+        let (base, _, handle) = serve(vec![(
+            "307 Temporary Redirect",
+            Some("/static/x.mp4".to_string()),
+        )]);
+        let cancelled = AtomicBool::new(false);
+        let url = format!("{base}/api/v1/debrid/playback/abc");
+        assert_eq!(
+            client(&base).prepare_stream(&url, &cancelled),
+            PrepareOutcome::Failed
+        );
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn test_prepare_other_address_kind_is_not_ours_without_a_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let cancelled = AtomicBool::new(false);
+        let other_path = format!("{base}/something/else");
+        assert_eq!(
+            client(&base).prepare_stream(&other_path, &cancelled),
+            PrepareOutcome::NotOurs
+        );
+        let other_host_videos = format!("{base}/Videos/item/stream");
+        assert_eq!(
+            client("http://127.0.0.1:1").prepare_stream(&other_host_videos, &cancelled),
+            PrepareOutcome::NotOurs
+        );
+        assert_no_connection(&listener, "not ours");
+    }
+
+    #[test]
+    fn test_prepare_videos_redirect_to_playback_makes_two_requests_and_is_ready() {
+        let (base, seen, handle) = serve(vec![
+            (
+                "302 Found",
+                Some("/api/v1/debrid/playback/xyz".to_string()),
+            ),
+            (
+                "307 Temporary Redirect",
+                Some("https://cdn.example/elsewhere".to_string()),
+            ),
+        ]);
+        let cancelled = AtomicBool::new(false);
+        let url = format!("{base}/Videos/item/stream.mkv");
+        assert_eq!(
+            client(&base).prepare_stream(&url, &cancelled),
+            PrepareOutcome::Ready
+        );
+        handle.join().unwrap();
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].starts_with("GET /Videos/item/stream.mkv HTTP/1.1"));
+        assert!(requests[1].starts_with("GET /api/v1/debrid/playback/xyz HTTP/1.1"));
+    }
+
+    #[test]
+    fn test_prepare_cancelled_sends_no_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let cancelled = AtomicBool::new(true);
+        let url = format!("{base}/api/v1/debrid/playback/abc");
+        assert_eq!(
+            client(&base).prepare_stream(&url, &cancelled),
+            PrepareOutcome::Cancelled
+        );
+        assert_no_connection(&listener, "cancelled");
+    }
+
+    #[test]
+    fn test_prepare_request_has_range_and_no_auth_headers() {
+        let (base, seen, handle) = serve(vec![("200 OK", None)]);
+        let cancelled = AtomicBool::new(false);
+        let url = format!("{base}/api/v1/debrid/playback/abc?token=secret");
+        assert_eq!(
+            client(&base).prepare_stream(&url, &cancelled),
+            PrepareOutcome::Ready
+        );
+        handle.join().unwrap();
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 1);
+        let request = requests[0].to_ascii_lowercase();
+        assert!(request.starts_with("get /api/v1/debrid/playback/abc?token=secret http/1.1"));
+        assert!(
+            request.lines().any(|l| l == "range: bytes-0-0"),
+            "missing Range header: {request}"
+        );
+        assert!(
+            !request.lines().any(|l| l.starts_with("authorization:")),
+            "request carried Authorization: {request}"
+        );
+        assert!(
+            !request.lines().any(|l| l.starts_with("x-emby-token:")),
+            "request carried X-Emby-Token: {request}"
+        );
+    }
+
+    #[test]
+    fn test_ready_on_server_prefers_server_cached_over_badge() {
+        let mut version = parse_stream_metadata("CACHED", "CACHED", "http://h/v.mp4");
+        assert!(version.is_cached);
+        assert!(ready_on_server(&version));
+        version.server_cached = Some(false);
+        assert!(!ready_on_server(&version));
+        version.is_cached = false;
+        version.server_cached = None;
+        assert!(!ready_on_server(&version));
+        version.server_cached = Some(true);
+        assert!(ready_on_server(&version));
     }
 }

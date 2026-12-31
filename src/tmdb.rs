@@ -269,6 +269,7 @@ mod tests {
             top10_catalog_ids: Vec::new(),
             default_volume: None,
             poster_labels_enabled: None,
+            prepare_ahead: None,
         }
     }
 

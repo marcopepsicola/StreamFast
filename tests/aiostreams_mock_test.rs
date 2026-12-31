@@ -117,6 +117,7 @@ fn returns_401_on_invalid_credentials() {
             top10_catalog_ids: Vec::new(),
             default_volume: None,
             poster_labels_enabled: None,
+            prepare_ahead: None,
     };
     let client = AioStreamsClient::new(bad_cfg);
 
@@ -258,6 +259,7 @@ fn profiles_404_falls_back_to_user_and_manifest() {
             top10_catalog_ids: Vec::new(),
             default_volume: None,
             poster_labels_enabled: None,
+            prepare_ahead: None,
             default_sub_lang: None,
     });
     let profiles = client.fetch_profiles().expect("fallback profile");
@@ -305,6 +307,7 @@ fn serve_manifest_once(body: &'static str) -> (AioStreamsClient, thread::JoinHan
         top10_catalog_ids: Vec::new(),
         default_volume: None,
         poster_labels_enabled: None,
+        prepare_ahead: None,
     });
     (client, handle)
 }

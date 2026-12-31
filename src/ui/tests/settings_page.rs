@@ -283,6 +283,7 @@ fn b_scenarios() -> Vec<(&'static str, usize, &'static [&'static str])> {
                 "Esplorazione",
                 "Informazioni",
                 "Lettore",
+                "Prepara i video in anticipo quando apri una scheda",
                 "Riproduci automaticamente la prima versione",
                 "Riproduzione",
                 "Sottotitoli",
@@ -1222,4 +1223,28 @@ fn test_language_select_reports_change_only_for_another_value() {
     settle_settings_content(&mut app, &ctx, size, &mut changed, &mut close, 4);
     assert_eq!(app.default_audio_lang, "ES");
     assert!(changed, "picking another audio language must report a change");
+}
+
+#[test]
+fn test_prepare_ahead_checkbox_flips_setting_and_reports_change() {
+    let size = Vec2::new(1000.0, 700.0);
+    let ctx = settings_ctx();
+    let mut app = b_app();
+    app.settings_tab = 0;
+    assert!(app.prepare_ahead);
+    let mut changed = false;
+    let mut close = false;
+    settle_settings_content(&mut app, &ctx, size, &mut changed, &mut close, 6);
+    let out = run_settings_content_frame(&mut app, &ctx, size, vec![], &mut changed, &mut close);
+    let (_, texts) = collect_output(&out);
+    let pos = texts
+        .iter()
+        .find(|t| t.text == "Prepara i video in anticipo quando apri una scheda")
+        .expect("prepare ahead label")
+        .rect
+        .center();
+    changed = false;
+    click_settings_content(&mut app, &ctx, size, pos, &mut changed, &mut close);
+    assert!(!app.prepare_ahead, "click must turn prepare ahead off");
+    assert!(changed, "turning prepare ahead off must report a change");
 }

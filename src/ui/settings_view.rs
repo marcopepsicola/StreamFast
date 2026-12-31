@@ -327,6 +327,15 @@ impl StreamFastApp {
                 {
                     *changed = true;
                 }
+                if check_box(
+                    ui,
+                    &mut self.prepare_ahead,
+                    "Prepara i video in anticipo quando apri una scheda",
+                )
+                .changed()
+                {
+                    *changed = true;
+                }
             }
             1 => {
                 let mut volume = self.default_volume;
