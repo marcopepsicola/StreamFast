@@ -805,54 +805,418 @@ fn filter_checkboxes_work_on_an_open_search_and_survive_save_and_load() {
     app.show_settings_modal = true;
     app.settings_tab = 4;
     let size = Vec2::new(1200.0, 1400.0);
-    let cases = [
-        ("Nascondi film e serie in lingue indiane", "tt0000001", "Hindi Film"),
-        ("Nascondi i titoli poco conosciuti", "tt0000002", "Poco Noto"),
-        ("Nascondi i titoli non ancora usciti", "tt0000003", "Non Uscito"),
-        ("Nascondi i film mai usciti in Italia", "tt0000004", "Mai In Italia"),
-    ];
-    for (label, id, name) in cases {
-        click_text(&ctx, size, label, |ctx| app.render_settings_modal(ctx));
-        assert!(pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
-            a.search_results.iter().any(|it| it.id == id)
-                && !a.search_loading
-                && !a.tmdb_searching
-        }), "{label}: title {id} did not appear with the filter off");
-        let painted = frame_texts(&mut app, &ctx, Vec2::new(1000.0, 1400.0), vec![]);
-        assert!(painted.iter().any(|t| t == name), "title {name} not painted: {painted:?}");
-        click_text(&ctx, size, label, |ctx| app.render_settings_modal(ctx));
-        assert!(pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
-            a.search_results.iter().all(|it| it.id != id)
-                && !a.search_loading
-                && !a.tmdb_searching
-        }), "{label}: title {id} stayed with the filter on");
-    }
-    // Leave one filter off to check the saved config.
-    click_text(
-        &ctx,
-        size,
-        "Nascondi film e serie in lingue indiane",
-        |ctx| app.render_settings_modal(ctx),
-    );
-    assert!(pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
+
+    // Languages: unchecking the 12 Indian languages lets the Hindi film appear.
+    click_row_control(&ctx, size, "Lingue originali escluse: 12", |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    click_text(&ctx, size, "Tutte le lingue indiane", |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    wait_search(&mut app, &ctx, "Hindi Film appears", |a| {
         a.search_results.iter().any(|it| it.id == "tt0000001")
-            && !a.search_loading
-            && !a.tmdb_searching
-    }));
+    });
+    let painted = frame_texts(&mut app, &ctx, Vec2::new(1000.0, 1400.0), vec![]);
+    assert!(painted.iter().any(|t| t == "Hindi Film"), "title not painted: {painted:?}");
     assert!(app.tmdb_filters.excluded_languages.is_empty());
-    assert_eq!(app.tmdb_filters.min_votes, 20);
+    click_text(&ctx, size, "Tutte le lingue indiane", |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    wait_search(&mut app, &ctx, "Hindi Film hides again", |a| {
+        a.search_results.iter().all(|it| it.id != "tt0000001")
+    });
+    assert_eq!(app.tmdb_filters.excluded_languages.len(), 12);
+    click_row_control(&ctx, size, "Lingue originali escluse: 12", |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    assert!(!app.tmdb_languages_open);
+
+    // Votes and popularity: both at Qualsiasi let the little-known title appear.
+    click_row_control(&ctx, size, "Popolarità minima su TMDB", |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    click_popup_option(&ctx, size, "Popolarità minima su TMDB", "Qualsiasi", |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    wait_search(&mut app, &ctx, "votes still hide Poco Noto", |a| {
+        a.search_results.iter().all(|it| it.id != "tt0000002")
+    });
+    assert_eq!(app.tmdb_filters.min_popularity, 0);
+    click_row_control(&ctx, size, "Numero minimo di voti", |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    click_popup_option(&ctx, size, "Numero minimo di voti", "Qualsiasi", |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    wait_search(&mut app, &ctx, "Poco Noto appears", |a| {
+        a.search_results.iter().any(|it| it.id == "tt0000002")
+    });
+    let painted = frame_texts(&mut app, &ctx, Vec2::new(1000.0, 1400.0), vec![]);
+    assert!(painted.iter().any(|t| t == "Poco Noto"), "title not painted: {painted:?}");
+    assert_eq!(app.tmdb_filters.min_votes, 0);
+    click_row_control(&ctx, size, "Popolarità minima su TMDB", |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    click_popup_option(&ctx, size, "Popolarità minima su TMDB", "3", |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    wait_search(&mut app, &ctx, "Poco Noto hides with popularity again", |a| {
+        a.search_results.iter().all(|it| it.id != "tt0000002")
+    });
+    click_row_control(&ctx, size, "Numero minimo di voti", |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    click_popup_option(&ctx, size, "Numero minimo di voti", "20", |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    wait_search(&mut app, &ctx, "Poco Noto hides with votes again", |a| {
+        a.search_results.iter().all(|it| it.id != "tt0000002")
+    });
     assert_eq!(app.tmdb_filters.min_popularity, 3);
+    assert_eq!(app.tmdb_filters.min_votes, 20);
+
+    // Unreleased and never-in-Italy check boxes.
+    click_text(&ctx, size, "Nascondi i titoli non ancora usciti", |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    wait_search(&mut app, &ctx, "Non Uscito appears", |a| {
+        a.search_results.iter().any(|it| it.id == "tt0000003")
+    });
+    let painted = frame_texts(&mut app, &ctx, Vec2::new(1000.0, 1400.0), vec![]);
+    assert!(painted.iter().any(|t| t == "Non Uscito"), "title not painted: {painted:?}");
+    click_text(&ctx, size, "Nascondi i titoli non ancora usciti", |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    wait_search(&mut app, &ctx, "Non Uscito hides again", |a| {
+        a.search_results.iter().all(|it| it.id != "tt0000003")
+    });
+    click_text(&ctx, size, "Nascondi i film mai usciti in Italia", |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    wait_search(&mut app, &ctx, "Mai In Italia appears", |a| {
+        a.search_results.iter().any(|it| it.id == "tt0000004")
+    });
+    let painted = frame_texts(&mut app, &ctx, Vec2::new(1000.0, 1400.0), vec![]);
+    assert!(painted.iter().any(|t| t == "Mai In Italia"), "title not painted: {painted:?}");
+    click_text(&ctx, size, "Nascondi i film mai usciti in Italia", |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    wait_search(&mut app, &ctx, "Mai In Italia hides again", |a| {
+        a.search_results.iter().all(|it| it.id != "tt0000004")
+    });
+
+    // Leave values changed to check the saved config: rating 5 and unreleased off.
+    click_row_control(&ctx, size, "Voto medio minimo", |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    click_popup_option(&ctx, size, "Voto medio minimo", "5", |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    click_text(&ctx, size, "Nascondi i titoli non ancora usciti", |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    wait_search(&mut app, &ctx, "all titles hidden by rating", |a| {
+        a.search_results.is_empty()
+    });
+    assert_eq!(app.tmdb_filters.min_rating_tenths, 50);
+    assert!(!app.tmdb_filters.unreleased);
     let dir = temp_dir("tmdb_filters");
     let path = dir.join("config.json");
     crate::config::save_config_at(&path, &app.current_config()).expect("save config");
     let loaded = crate::config::load_config_at(&path).expect("load config");
     assert_eq!(loaded.tmdb_filters, app.tmdb_filters);
-    assert!(loaded.tmdb_filters.excluded_languages.is_empty());
+    assert_eq!(loaded.tmdb_filters.min_rating_tenths, 50);
+    assert!(!loaded.tmdb_filters.unreleased);
+    assert!(loaded.tmdb_filters.never_in_italy);
     assert_eq!(loaded.tmdb_filters.min_votes, 20);
     assert_eq!(loaded.tmdb_filters.min_popularity, 3);
-    assert!(loaded.tmdb_filters.unreleased);
-    assert!(loaded.tmdb_filters.never_in_italy);
+    assert_eq!(loaded.tmdb_filters.excluded_languages.len(), 12);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn filter_click_server() -> TestServer {
+    TestServer::start(Arc::new(|target| {
+        let path = path_of(target);
+        if target.contains("/search=") {
+            Reply::ok(metas(&[("i1", "Film Istanza")]))
+        } else if path == "/3/search/multi" {
+            let mut low = movie_result(601, "Bassa Valutazione", "en", 1000, 100.0, "2020-01-01");
+            low["vote_average"] = json!(5.0);
+            low["genre_ids"] = json!([18]);
+            let mut genre = movie_result(602, "Genere Escluso", "en", 1000, 100.0, "2020-01-01");
+            genre["vote_average"] = json!(8.0);
+            genre["genre_ids"] = json!([16]);
+            let mut lang = movie_result(603, "Lingua Esclusa", "fr", 1000, 100.0, "2020-01-01");
+            lang["vote_average"] = json!(8.0);
+            lang["genre_ids"] = json!([18]);
+            let mut year_title = movie_result(604, "Titolo Anno", "en", 1000, 100.0, "2020-01-01");
+            year_title["vote_average"] = json!(8.0);
+            year_title["genre_ids"] = json!([18]);
+            Reply::ok(search_body(vec![low, genre, lang, year_title]))
+        } else if path == "/3/movie/601" {
+            Reply::ok(movie_details("tt0000601", "en", true))
+        } else if path == "/3/movie/602" {
+            Reply::ok(movie_details("tt0000602", "en", true))
+        } else if path == "/3/movie/603" {
+            Reply::ok(movie_details("tt0000603", "fr", true))
+        } else if path == "/3/movie/604" {
+            Reply::ok(movie_details("tt0000604", "en", true))
+        } else {
+            Reply::status(404, "{}")
+        }
+    }))
+}
+
+fn settings_content_right(size: Vec2) -> f32 {
+    let pad = crate::theme::page_padding(size.x);
+    let compact = crate::theme::is_compact(size.x);
+    let sidebar_w = if compact {
+        crate::theme::SETTINGS_SIDEBAR_W_COMPACT
+    } else {
+        crate::theme::SETTINGS_SIDEBAR_W
+    };
+    let gap = if compact {
+        crate::theme::SETTINGS_GAP_COMPACT
+    } else {
+        crate::theme::SETTINGS_GAP
+    };
+    let left = pad + sidebar_w + gap;
+    left + crate::theme::SETTINGS_TEXT_W.min((size.x - pad - left).max(0.0))
+}
+
+fn pointer_click(
+    ctx: &egui::Context,
+    size: Vec2,
+    pos: Pos2,
+    mut render: impl FnMut(&egui::Context),
+) {
+    let _ = run_frame(ctx, size, vec![egui::Event::PointerMoved(pos)], &mut render);
+    for pressed in [true, false] {
+        let _ = run_frame(
+            ctx,
+            size,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut render,
+        );
+    }
+}
+
+fn click_row_control(
+    ctx: &egui::Context,
+    size: Vec2,
+    label: &str,
+    mut render: impl FnMut(&egui::Context),
+) {
+    let out = run_settled_frame(ctx, size, &mut render);
+    let (_, texts) = collect_output(&out);
+    let row = texts
+        .iter()
+        .find(|t| t.text == label)
+        .unwrap_or_else(|| panic!("row label {label:?} not painted"))
+        .rect;
+    pointer_click(
+        ctx,
+        size,
+        Pos2::new(settings_content_right(size) - 35.0, row.center().y),
+        &mut render,
+    );
+}
+
+fn click_popup_option(
+    ctx: &egui::Context,
+    size: Vec2,
+    row_label: &str,
+    wanted: &str,
+    mut render: impl FnMut(&egui::Context),
+) {
+    let out = run_settled_frame(ctx, size, &mut render);
+    let (_, texts) = collect_output(&out);
+    let row_y = texts
+        .iter()
+        .find(|t| t.text == row_label)
+        .unwrap_or_else(|| panic!("row label {row_label:?} not painted"))
+        .rect
+        .center()
+        .y;
+    let pos = texts
+        .iter()
+        .filter(|t| t.text == wanted && t.rect.center().y > row_y)
+        .min_by(|a, b| a.rect.center().y.total_cmp(&b.rect.center().y))
+        .map(|t| t.rect.center())
+        .unwrap_or_else(|| panic!("popup option {wanted:?} of {row_label:?} not painted"));
+    pointer_click(ctx, size, pos, &mut render);
+}
+
+fn wait_search(
+    app: &mut StreamFastApp,
+    ctx: &egui::Context,
+    what: &str,
+    mut cond: impl FnMut(&StreamFastApp) -> bool,
+) {
+    assert!(
+        pump_until(app, ctx, Duration::from_secs(10), |a| {
+            cond(a) && !a.search_loading && !a.tmdb_searching
+        }),
+        "{what}: results {:?}",
+        app.search_results.iter().map(|it| it.name.clone()).collect::<Vec<_>>()
+    );
+}
+
+fn result_ids(app: &StreamFastApp) -> Vec<String> {
+    let mut ids: Vec<String> = app.search_results.iter().map(|it| it.id.clone()).collect();
+    ids.sort();
+    ids
+}
+
+fn assert_instance_result_stays(
+    app: &mut StreamFastApp,
+    ctx: &egui::Context,
+    size: Vec2,
+    stage: &str,
+) {
+    assert!(
+        app.search_results.iter().any(|it| it.id == "i1"),
+        "{stage}: instance result left the results"
+    );
+    let painted = frame_texts(app, ctx, size, vec![]);
+    assert!(
+        painted.iter().any(|t| t == "Film Istanza"),
+        "{stage}: instance result not painted: {painted:?}"
+    );
+}
+
+#[test]
+fn filter_controls_make_titles_leave_restore_brings_them_back_and_year_from_moves_to() {
+    let ctx = egui::Context::default();
+    crate::theme::load_fonts(&ctx);
+    let server = filter_click_server();
+    let mut app = make_home_app(vec![], vec![]);
+    attach_client(&mut app, &server, &["cat"]);
+    attach_tmdb(&mut app, &server);
+    app.search_query = "film".into();
+    app.trigger_search(&ctx, true);
+    assert!(pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
+        !a.search_loading && !a.tmdb_searching
+    }));
+    let start_ids = result_ids(&app);
+    assert_eq!(
+        start_ids,
+        vec![
+            "i1".to_string(),
+            "tt0000601".to_string(),
+            "tt0000602".to_string(),
+            "tt0000603".to_string(),
+            "tt0000604".to_string(),
+        ]
+    );
+    app.show_settings_modal = true;
+    app.settings_tab = 4;
+    let size = Vec2::new(1200.0, 1800.0);
+
+    // Minimum rating 7 hides the 5.0 title.
+    click_row_control(&ctx, size, "Voto medio minimo", |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    click_popup_option(&ctx, size, "Voto medio minimo", "7", |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    assert_eq!(app.tmdb_filters.min_rating_tenths, 70);
+    wait_search(&mut app, &ctx, "low rating leaves", |a| {
+        a.search_results.iter().all(|it| it.id != "tt0000601")
+    });
+    assert_instance_result_stays(&mut app, &ctx, size, "after rating");
+
+    // Genre Animazione hides the id 16 title.
+    click_row_control(&ctx, size, "Generi esclusi: 0", |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    click_text(&ctx, size, "Animazione", |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    assert!(app.tmdb_filters.excluded_genres.contains(&16));
+    wait_search(&mut app, &ctx, "genre leaves", |a| {
+        a.search_results.iter().all(|it| it.id != "tt0000602")
+    });
+    assert_instance_result_stays(&mut app, &ctx, size, "after genre");
+
+    // French hides the French title.
+    click_row_control(&ctx, size, "Lingue originali escluse: 12", |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    click_text(&ctx, size, "Francese", |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    assert!(app.tmdb_filters.excluded_languages.contains("fr"));
+    wait_search(&mut app, &ctx, "language leaves", |a| {
+        a.search_results.iter().all(|it| it.id != "tt0000603")
+    });
+    assert_instance_result_stays(&mut app, &ctx, size, "after language");
+
+    // Restore brings back the starting results and the default filters.
+    click_text(&ctx, size, "Ripristina i valori di partenza", |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    assert_eq!(app.tmdb_filters, crate::types::TmdbFilters::default());
+    wait_search(&mut app, &ctx, "restore brings the start back", |a| {
+        a.search_results.len() == start_ids.len()
+    });
+    assert_eq!(result_ids(&app), start_ids);
+    assert_instance_result_stays(&mut app, &ctx, size, "after restore");
+
+    // Choosing year_from greater than year_to moves year_to to the same year.
+    let current: u16 = crate::tmdb_titles::today()[..4]
+        .parse()
+        .expect("current year");
+    click_row_control(&ctx, size, "Uscito fino al", |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    click_popup_option(&ctx, size, "Uscito fino al", &current.to_string(), |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    assert_eq!(app.tmdb_filters.year_to, Some(current));
+    wait_search(&mut app, &ctx, "year_to search settles", |a| {
+        a.search_results.iter().any(|it| it.id == "tt0000604")
+    });
+    click_row_control(&ctx, size, "Uscito dal", |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    click_popup_option(&ctx, size, "Uscito dal", &(current + 1).to_string(), |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    assert_eq!(app.tmdb_filters.year_from, Some(current + 1));
+    assert_eq!(app.tmdb_filters.year_to, Some(current + 1));
+    wait_search(&mut app, &ctx, "year_from search settles", |a| {
+        a.search_results.iter().any(|it| it.id == "i1")
+    });
+    assert!(app.search_results.iter().all(|it| it.id == "i1"));
+    assert_instance_result_stays(&mut app, &ctx, size, "after year");
+}
+
+#[test]
+fn filter_option_tables_have_unique_codes_indian_languages_and_sorted_names() {
+    use crate::ui::tmdb_filters_view::{GENRE_OPTIONS, LANGUAGE_OPTIONS};
+    let mut codes = std::collections::BTreeSet::new();
+    for (code, _) in LANGUAGE_OPTIONS {
+        assert!(codes.insert(*code), "duplicate language code {code}");
+    }
+    for code in crate::types::INDIAN_LANGUAGES {
+        assert!(codes.contains(code), "Indian language {code} missing");
+    }
+    let names: Vec<&str> = LANGUAGE_OPTIONS.iter().map(|(_, name)| *name).collect();
+    let mut sorted = names.clone();
+    sorted.sort();
+    assert_eq!(names, sorted, "language table not sorted by name");
+    let mut ids = std::collections::BTreeSet::new();
+    for (name, genre_ids) in GENRE_OPTIONS {
+        for id in *genre_ids {
+            assert!(ids.insert(*id), "genre id {id} repeated in {name}");
+        }
+    }
 }
 
 fn temp_dir(name: &str) -> PathBuf {

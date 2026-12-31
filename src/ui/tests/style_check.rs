@@ -1,11 +1,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const KNOWN_FILES: [&str; 15] = [
+const KNOWN_FILES: [&str; 16] = [
     "src/home_view.rs",
     "src/title_logo.rs",
     "src/ui/screens.rs",
     "src/ui/settings_view.rs",
+    "src/ui/tmdb_filters_view.rs",
     "src/ui/detail_view.rs",
     "src/ui/versions_view.rs",
     "src/ui/catalog_view.rs",

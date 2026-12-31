@@ -110,8 +110,6 @@ fn check_catalog_list_at_size(size: Vec2) -> Result<(), String> {
     let screen = Rect::from_min_size(Pos2::ZERO, size);
     let mut out = run_settled_frame(&ctx, size, |ctx| app.render_settings_modal(ctx));
 
-    let rest_failure = list_uses_window_failure(&out, screen);
-
     let pointer = {
         let start = painted_text_with_clips(&out, "Catalogo 01")
             .into_iter()
@@ -128,6 +126,29 @@ fn check_catalog_list_at_size(size: Vec2) -> Result<(), String> {
         vec![egui::Event::PointerMoved(pointer)],
         |ctx| app.render_settings_modal(ctx),
     );
+    // The TMDB filters sit above the Top 10 list: scroll until the list starts in view.
+    for _ in 0..40 {
+        if painted_text_with_clips(&out, "Catalogo 01")
+            .iter()
+            .any(|(rect, clip)| rect_inside_clip(*rect, *clip))
+        {
+            break;
+        }
+        out = run_frame(
+            &ctx,
+            size,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -40.0),
+                modifiers: egui::Modifiers::NONE,
+            }],
+            |ctx| app.render_settings_modal(ctx),
+        );
+        for _ in 0..3 {
+            out = run_frame(&ctx, size, vec![], |ctx| app.render_settings_modal(ctx));
+        }
+    }
+    let rest_failure = list_uses_window_failure(&out, screen);
 
     let last_name = "Catalogo 36";
     let last_id = "cat36";
@@ -371,6 +392,8 @@ fn b_scenarios() -> Vec<(&'static str, usize, &'static [&'static str])> {
             "tab4_off",
             4,
             &[
+                "20",
+                "3",
                 "APP",
                 "ASPETTO E STILE",
                 "Account",
@@ -379,23 +402,34 @@ fn b_scenarios() -> Vec<(&'static str, usize, &'static [&'static str])> {
                 "Cataloghi con numeroni Top 10",
                 "Disattivato",
                 "Esplorazione",
+                "Generi esclusi: 0",
                 "Informazioni",
                 "Lettore",
+                "Lingue originali escluse: 12",
                 "Mentre scrivi, StreamFast cerca anche su TMDB. Questi filtri valgono solo per i titoli trovati lì, non per quelli dei tuoi cataloghi.",
-                "Nascondi film e serie in lingue indiane",
                 "Nascondi i film mai usciti in Italia",
                 "Nascondi i titoli non ancora usciti",
-                "Nascondi i titoli poco conosciuti",
+                "Numero minimo di voti",
+                "Popolarità minima su TMDB",
+                "Qualsiasi",
                 "Ricerca su TMDB",
+                "Ripristina i valori di partenza",
                 "Riproduzione",
+                "Scegli",
                 "Sottotitoli",
+                "Tra voti e popolarità basta raggiungere un minimo: per contare solo i voti, metti la popolarità su Qualsiasi.",
+                "Uscito dal",
+                "Uscito fino al",
                 "VISIONE",
+                "Voto medio minimo",
             ],
         ),
         (
             "tab4_manual",
             4,
             &[
+                "20",
+                "3",
                 "APP",
                 "ASPETTO E STILE",
                 "Account",
@@ -405,19 +439,28 @@ fn b_scenarios() -> Vec<(&'static str, usize, &'static [&'static str])> {
                 "Cataloghi con numeroni Top 10",
                 "Esplorazione",
                 "Film",
+                "Generi esclusi: 0",
                 "Informazioni",
                 "Lettore",
+                "Lingue originali escluse: 12",
                 "Manuale",
                 "Mentre scrivi, StreamFast cerca anche su TMDB. Questi filtri valgono solo per i titoli trovati lì, non per quelli dei tuoi cataloghi.",
-                "Nascondi film e serie in lingue indiane",
                 "Nascondi i film mai usciti in Italia",
                 "Nascondi i titoli non ancora usciti",
-                "Nascondi i titoli poco conosciuti",
+                "Numero minimo di voti",
+                "Popolarità minima su TMDB",
+                "Qualsiasi",
                 "Ricerca su TMDB",
+                "Ripristina i valori di partenza",
                 "Riproduzione",
+                "Scegli",
                 "Serie",
                 "Sottotitoli",
+                "Tra voti e popolarità basta raggiungere un minimo: per contare solo i voti, metti la popolarità su Qualsiasi.",
+                "Uscito dal",
+                "Uscito fino al",
                 "VISIONE",
+                "Voto medio minimo",
             ],
         ),
         (

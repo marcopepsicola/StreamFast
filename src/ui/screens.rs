@@ -229,7 +229,14 @@ const SCENES: &[SceneDef] = &[
     SceneDef {
         name: "impostazioni-4-esplorazione",
         expected: "Manuale",
-        expected_narrow: "Manuale",
+        expected_narrow: "Voto medio minimo",
+        connect: true,
+        loading: false,
+    },
+    SceneDef {
+        name: "impostazioni-4-filtri-aperti",
+        expected: "Tutte le lingue indiane",
+        expected_narrow: "Tutte le lingue indiane",
         connect: true,
         loading: false,
     },
@@ -1011,6 +1018,7 @@ fn settings_tab_of(scene: &str) -> Option<usize> {
         "impostazioni-2-audio" => Some(2),
         "impostazioni-3-sottotitoli" => Some(3),
         "impostazioni-4-esplorazione" => Some(4),
+        "impostazioni-4-filtri-aperti" => Some(4),
         "impostazioni-5-account" => Some(5),
         "impostazioni-6-cache" => Some(6),
         "impostazioni-7-informazioni" => Some(7),
@@ -1023,6 +1031,10 @@ fn configure_initial(scene: &str, app: &mut StreamFastApp) {
         app.settings_tab = tab;
         app.nav = NavFilter::Home;
         app.view = View::Browse;
+        if scene == "impostazioni-4-filtri-aperti" {
+            app.tmdb_languages_open = true;
+            app.tmdb_genres_open = true;
+        }
         return;
     }
     match scene {
@@ -1486,7 +1498,10 @@ fn scene_ready(app: &StreamFastApp, scene: &str, st: &SceneState, scan: &Scan) -
             && app.settings_tab == tab
             && app.base_url == BASE_URL_FIXED
             && (tab != 4
-                || (app.top10_mode == "manual" && app.top10_catalog_ids.len() == 2));
+                || (app.top10_mode == "manual"
+                    && app.top10_catalog_ids.len() == 2
+                    && (scene != "impostazioni-4-filtri-aperti"
+                        || (app.tmdb_languages_open && app.tmdb_genres_open))));
     }
     match scene {
         "accesso" => {

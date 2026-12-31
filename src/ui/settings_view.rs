@@ -11,7 +11,6 @@ use crate::title_index::TitleIndex;
 use crate::tmdb::{
     state_text, TmdbKeyState, ATTRIBUTION, ATTRIBUTION_IT, KEY_MEMORY, KEY_PURPOSE, KEY_WHERE,
 };
-use crate::types::INDIAN_LANGUAGES;
 use crate::updater;
 use crate::widgets::{
     check_box, loading_line, plain_icon_button, primary_button, secondary_button, section_header,
@@ -45,7 +44,7 @@ fn sidebar_group_label(ui: &mut egui::Ui, ctx: &egui::Context, text: &str) {
     });
 }
 
-fn body_text(ui: &mut egui::Ui, text: &str, color: Color32) {
+pub(super) fn body_text(ui: &mut egui::Ui, text: &str, color: Color32) {
     ui.add(
         egui::Label::new(
             RichText::new(text)
@@ -57,7 +56,7 @@ fn body_text(ui: &mut egui::Ui, text: &str, color: Color32) {
 }
 
 /// A row `MIN_HIT` high with its label at the left and a right-aligned control.
-fn option_row(
+pub(super) fn option_row(
     ui: &mut egui::Ui,
     text: &str,
     control_size: Vec2,
@@ -444,54 +443,7 @@ impl StreamFastApp {
                         theme::TEXT_MUTED,
                     );
                 }
-                let mut filters_changed = false;
-                let mut indian_languages = INDIAN_LANGUAGES
-                    .iter()
-                    .all(|code| self.tmdb_filters.excluded_languages.contains(*code));
-                if check_box(
-                    ui,
-                    &mut indian_languages,
-                    "Nascondi film e serie in lingue indiane",
-                )
-                .changed()
-                {
-                    for code in INDIAN_LANGUAGES {
-                        if indian_languages {
-                            self.tmdb_filters
-                                .excluded_languages
-                                .insert((*code).to_string());
-                        } else {
-                            self.tmdb_filters.excluded_languages.remove(*code);
-                        }
-                    }
-                    filters_changed = true;
-                }
-                let mut little_known =
-                    self.tmdb_filters.min_votes > 0 || self.tmdb_filters.min_popularity > 0;
-                if check_box(
-                    ui,
-                    &mut little_known,
-                    "Nascondi i titoli poco conosciuti",
-                )
-                .changed()
-                {
-                    let (votes, popularity) = if little_known { (20, 3) } else { (0, 0) };
-                    self.tmdb_filters.min_votes = votes;
-                    self.tmdb_filters.min_popularity = popularity;
-                    filters_changed = true;
-                }
-                filters_changed |= check_box(
-                    ui,
-                    &mut self.tmdb_filters.unreleased,
-                    "Nascondi i titoli non ancora usciti",
-                )
-                .changed();
-                filters_changed |= check_box(
-                    ui,
-                    &mut self.tmdb_filters.never_in_italy,
-                    "Nascondi i film mai usciti in Italia",
-                )
-                .changed();
+                let filters_changed = self.render_tmdb_filters(ui);
                 if filters_changed {
                     *changed = true;
                     self.tmdb_index = TitleIndex::default();

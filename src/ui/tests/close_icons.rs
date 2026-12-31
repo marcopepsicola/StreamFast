@@ -300,6 +300,7 @@ fn test_no_character_used_as_icon_anywhere_in_src() {
     }
     for known in [
         "src/ui/settings_view.rs",
+        "src/ui/tmdb_filters_view.rs",
         "src/start_screen.rs",
         "src/widgets/player.rs",
     ] {

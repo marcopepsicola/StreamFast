@@ -70,6 +70,7 @@ mod detail_view;
 mod prepare_ahead;
 mod series_open;
 mod settings_view;
+mod tmdb_filters_view;
 mod versions_view;
 mod catalog_view;
 mod login_view;
@@ -408,6 +409,8 @@ pub struct StreamFastApp {
     poster_labels_enabled: bool,
     prepare_ahead: bool,
     tmdb_filters: TmdbFilters,
+    tmdb_languages_open: bool,
+    tmdb_genres_open: bool,
     settings_tab: usize,
     catalog_modal: Option<(String, String)>,
 
@@ -802,6 +805,8 @@ impl StreamFastApp {
             poster_labels_enabled,
             prepare_ahead,
             tmdb_filters,
+            tmdb_languages_open: false,
+            tmdb_genres_open: false,
             settings_tab: 0,
             catalog_modal: None,
             selected_instance_idx,
@@ -6942,6 +6947,8 @@ mod tests {
             poster_labels_enabled: true,
             prepare_ahead: true,
             tmdb_filters: TmdbFilters::default(),
+            tmdb_languages_open: false,
+            tmdb_genres_open: false,
             settings_tab: 0,
             catalog_modal: None,
             selected_instance_idx: 0,
