@@ -25,7 +25,7 @@ use crate::mock_server::MockAioStreamsServer;
 use crate::page_titles::PageTitles;
 use crate::player::{create_player, MediaPlayer};
 use crate::image_fit::shrink_to_fit;
-use crate::poster_labels::PosterLabels;
+use crate::poster_labels::{PosterLabels, WatchedTitles};
 use crate::posters::{ImageJob, ImageKey, ImageKind, ImageShelf, Priority};
 use crate::saved_home;
 use crate::saved_series::{Reached, Target};
@@ -81,6 +81,7 @@ mod versions_view;
 mod catalog_view;
 mod login_view;
 mod profiles_view;
+mod watched_people;
 use versions_view::VersionRows;
 #[cfg(test)]
 use versions_view::draw_version_badges;
@@ -270,6 +271,13 @@ enum WorkerMsg {
     },
     // No gen: the saved cache matters even after a reconnection.
     CatalogsSaved,
+    // No gen: the owner says whose answer it is.
+    WatchedLoaded {
+        owner: String,
+        epoch: u64,
+        day: String,
+        res: Result<Vec<CatalogItem>, String>,
+    },
     // No gen: the answer matters even after a reconnection.
     ItemActionDone {
         profile_id: Option<String>,
@@ -540,6 +548,13 @@ pub struct StreamFastApp {
     images: ImageShelf,
     title_logos: TitleLogoWaits,
     poster_labels: PosterLabels,
+    // Watched people for poster labels: the base set, its owner, requests and changes in flight.
+    seen: WatchedTitles,
+    seen_owner: Option<String>,
+    seen_epoch: u64,
+    seen_changes: Vec<(String, CatalogItem, bool)>,
+    seen_asking: Vec<String>,
+    people_dirty: bool,
 
     // Series seasons & episodes state (cached in memory for instant reopening)
     seasons: Vec<Season>,
@@ -925,6 +940,12 @@ impl StreamFastApp {
             images: ImageShelf::new(),
             title_logos: TitleLogoWaits::new(),
             poster_labels: PosterLabels::new(),
+            seen: WatchedTitles::default(),
+            seen_owner: None,
+            seen_epoch: 0,
+            seen_changes: Vec::new(),
+            seen_asking: Vec::new(),
+            people_dirty: false,
             seasons: Vec::new(),
             seasons_cache: HashMap::new(),
             episodes_cache: HashMap::new(),
@@ -1176,6 +1197,7 @@ impl StreamFastApp {
         self.page_titles.clear();
         self.items_by_id.clear();
         self.poster_labels.forget();
+        self.people_dirty = true;
         self.item_marks.clear();
         self.item_action_seq.clear();
         self.home_from_disk = false;
@@ -1252,6 +1274,7 @@ impl StreamFastApp {
                             self.items_by_id.insert(it.id.clone(), it.clone());
                         }
                     }
+                    self.people_dirty = true;
                     self.saved_rows = self.catalog_rows.keys().cloned().collect();
                     self.home_from_disk = true;
                     self.manifest_from_disk = true;
@@ -1273,6 +1296,7 @@ impl StreamFastApp {
             for (title, pos) in store.local_points(profile) {
                 if pos.is_finite() && pos >= 1.0 {
                     self.resume_positions.insert(title, pos);
+                    self.people_dirty = true;
                 }
             }
         }
@@ -1341,12 +1365,14 @@ impl StreamFastApp {
             self.reached.clear();
             self.reached_now.clear();
             self.reached_owner = None;
+            self.people_dirty = true;
             return;
         };
         let Some(profile) = self.active_profile_id.clone() else {
             self.reached.clear();
             self.reached_now.clear();
             self.reached_owner = None;
+            self.people_dirty = true;
             return;
         };
         let owner = title_index::owner_key(&self.base_url, &self.uuid, &profile);
@@ -1365,6 +1391,7 @@ impl StreamFastApp {
         self.resume_items = items;
         self.resume_from_disk = true;
         self.held_resume = None;
+        self.people_dirty = true;
     }
 
     fn is_loading(&self) -> bool {
@@ -1539,6 +1566,10 @@ impl StreamFastApp {
         self.page_titles.clear();
         self.items_by_id.clear();
         self.poster_labels.forget();
+        self.seen = WatchedTitles::default();
+        self.seen_owner = None;
+        self.seen_changes.clear();
+        self.people_dirty = true;
         self.item_marks.clear();
         self.item_action_seq.clear();
         self.resume_items.clear();
@@ -1599,6 +1630,7 @@ impl StreamFastApp {
     fn forget_saved_catalogs(&mut self) {
         self.catalogs_dirty = false;
         self.resume_dirty = false;
+        self.seen_epoch += 1;
         if let Some(dir) = self.catalogs_dir.as_deref() {
             saved_home::clear_in(dir);
             title_index::clear_in(dir);
@@ -1700,6 +1732,7 @@ impl StreamFastApp {
             if old_was_some {
                 self.reset_search_for_profile();
             }
+            self.open_seen();
         }
         for items in self.catalog_rows.values() {
             self.title_index.add(items);
@@ -1813,6 +1846,7 @@ impl StreamFastApp {
             self.items_by_id
                 .entry(it.id.clone())
                 .or_insert_with(|| it.clone());
+            self.people_dirty = true;
         }
         self.search_results = results;
     }
@@ -1820,6 +1854,7 @@ impl StreamFastApp {
     fn merge_search_page(&mut self, items: &[CatalogItem]) {
         for it in items {
             self.items_by_id.insert(it.id.clone(), it.clone());
+            self.people_dirty = true;
             let pos = self
                 .search_results
                 .iter()
@@ -2161,11 +2196,13 @@ impl StreamFastApp {
             }
             self.resume_items.clear();
             self.resume_positions.clear();
+            self.people_dirty = true;
             self.load_saved_resume();
             if let Some((store, profile)) = self.watch_target() {
                 for (title, pos) in store.local_points(&profile) {
                     if pos.is_finite() && pos >= 1.0 {
                         self.resume_positions.insert(title, pos);
+                        self.people_dirty = true;
                     }
                 }
             }
@@ -2877,6 +2914,7 @@ impl StreamFastApp {
                                 self.held_resume = None;
                                 self.resume_items = items;
                             }
+                            self.people_dirty = true;
                         }
                         Err(e) => {
                             self.resume_error = Some(format!(
@@ -2916,6 +2954,7 @@ impl StreamFastApp {
                             self.catalog_errors.remove(&catalog_id);
                             for it in &items {
                                 self.items_by_id.insert(it.id.clone(), it.clone());
+                                self.people_dirty = true;
                             }
                             if was_saved {
                                 let same = same_item_ids(&old_row, &items);
@@ -2969,6 +3008,7 @@ impl StreamFastApp {
                                 self.items_by_id
                                     .entry(it.id.clone())
                                     .or_insert_with(|| it.clone());
+                                self.people_dirty = true;
                             }
                         }
                         Err(_) => {
@@ -2987,6 +3027,14 @@ impl StreamFastApp {
                         }
                     }
                     self.save_catalogs_if_idle(ctx);
+                }
+                WorkerMsg::WatchedLoaded {
+                    owner,
+                    epoch,
+                    day,
+                    res,
+                } => {
+                    self.on_watched_loaded(owner, epoch, day, res);
                 }
                 WorkerMsg::TitlesSaved => {
                     self.titles_saver = None;
@@ -3302,6 +3350,7 @@ impl StreamFastApp {
                             self.items_by_id
                                 .entry(item.id.clone())
                                 .or_insert_with(|| item.clone());
+                            self.people_dirty = true;
                             self.search_results.push(item);
                         }
                     }
@@ -5316,8 +5365,13 @@ impl StreamFastApp {
         let finished = is_finished(status);
         if finished {
             self.resume_positions.remove(&item_id);
+            self.people_dirty = true;
         } else if position.is_finite() && position >= 1.0 {
             self.resume_positions.insert(item_id.clone(), position);
+            self.people_dirty = true;
+        }
+        if finished {
+            self.note_film_watched(&item_id, true);
         }
         if finished || (position.is_finite() && position >= 1.0) {
             self.note_reached(&item_id, finished);
@@ -5569,14 +5623,19 @@ impl StreamFastApp {
                     if let Some(it) = self.items_by_id.get_mut(&item_id) {
                         it.progress_percent = None;
                     }
+                    self.people_dirty = true;
                 }
                 if matches!(action, ItemAction::Played(_))
                     && profile_id == self.active_profile_id
                 {
                     self.resume_positions.remove(&item_id);
+                    self.people_dirty = true;
                 }
                 if profile_id == self.active_profile_id {
                     self.apply_reached_item_action(&item_id, &action);
+                    if let ItemAction::Played(v) = &action {
+                        self.note_film_watched(&item_id, *v);
+                    }
                 }
             }
             Err(e) => {
@@ -5887,6 +5946,7 @@ impl StreamFastApp {
             } else {
                 self.resume_items = items;
                 self.resume_from_disk = false;
+                self.people_dirty = true;
             }
         }
         if let Some(profiles) = self.held_profiles.take() {
@@ -5961,6 +6021,9 @@ impl StreamFastApp {
             .set_day(self.poster_labels_enabled, &today());
         self.process_messages(ctx);
         self.apply_held(ctx);
+        self.open_seen();
+        self.ask_watched_if_due(ctx);
+        self.refresh_label_people();
         if let Some(at) = self.server_retry_at {
             let now = Instant::now();
             if now >= at {
@@ -6936,6 +6999,12 @@ mod tests {
             images: ImageShelf::new(),
             title_logos: TitleLogoWaits::new(),
             poster_labels: PosterLabels::new(),
+            seen: WatchedTitles::default(),
+            seen_owner: None,
+            seen_epoch: 0,
+            seen_changes: Vec::new(),
+            seen_asking: Vec::new(),
+            people_dirty: false,
             seasons: Vec::new(),
             seasons_cache: HashMap::new(),
             episodes_cache: HashMap::new(),

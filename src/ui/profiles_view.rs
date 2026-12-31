@@ -234,6 +234,7 @@ impl StreamFastApp {
             self.profile_picked = false;
             self.last_versions.clear();
             self.resume_positions.clear();
+            self.people_dirty = true;
             if let Some(ref store) = self.watch_store {
                 store.clear();
             }

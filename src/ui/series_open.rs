@@ -826,6 +826,7 @@ impl StreamFastApp {
                     at: now_secs(),
                 },
             );
+            self.people_dirty = true;
         }
         if dirty {
             self.reached_dirty = true;
@@ -836,6 +837,7 @@ impl StreamFastApp {
     pub(super) fn forget_reached_series(&mut self, series_id: &str) {
         if self.reached.remove(series_id).is_some() {
             self.reached_dirty = true;
+            self.people_dirty = true;
         }
         self.reached_now.remove(series_id);
     }
@@ -903,6 +905,7 @@ impl StreamFastApp {
         }
         self.reached = merged;
         self.reached_owner = Some(owner.clone());
+        self.people_dirty = true;
         Some(owner)
     }
 
