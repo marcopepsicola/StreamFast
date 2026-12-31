@@ -777,3 +777,726 @@ pub(crate) fn video_codec_label(vc: &VideoCodec) -> &str {
         VideoCodec::Unknown(s) => s.as_str(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{AudioCodec, DynamicRange, VideoCodec};
+
+    fn stream(name: &str, title: &str) -> StreamVersion {
+        crate::aiostreams::parse_stream_metadata(name, title, "https://example.com/v.mkv")
+    }
+
+    fn labels(badges: &[VersionBadge]) -> Vec<String> {
+        badges.iter().map(|b| b.label()).collect()
+    }
+
+    fn find_kind(badges: &[VersionBadge], kind: BadgeKind) -> Option<&VersionBadge> {
+        badges.iter().find(|b| b.kind == kind)
+    }
+
+    fn all_of_kind(badges: &[VersionBadge], kind: BadgeKind) -> Vec<&VersionBadge> {
+        badges.iter().filter(|b| b.kind == kind).collect()
+    }
+
+    #[test]
+    fn test_language_badges_probed_and_title() {
+        let mut s = stream("AIO", "Movie.2024");
+        s.from_aiostreams = true;
+        s.media_info_quality = Some("probe".into());
+        s.probed_audio_langs = vec!["IT".into(), "EN".into()];
+        let b = version_badges(&s, "IT");
+        let langs: Vec<_> = all_of_kind(&b, BadgeKind::Language);
+        assert_eq!(langs.len(), 2);
+        assert_eq!(langs[0].text, "IT");
+        assert_eq!(langs[1].text, "EN");
+        assert!(langs
+            .iter()
+            .all(|x| !x.inferred && x.group() == BadgeGroup::Languages));
+
+        let t = stream("AIO", "Movie.2024.ITA.ENG.1080p");
+        let b = version_badges(&t, "IT");
+        let langs: Vec<_> = all_of_kind(&b, BadgeKind::Language);
+        assert_eq!(
+            langs.iter().map(|x| x.text.as_str()).collect::<Vec<_>>(),
+            ["IT", "EN"]
+        );
+        assert!(langs
+            .iter()
+            .all(|x| x.inferred && x.group() == BadgeGroup::Languages));
+        assert_eq!(langs[0].label(), "IT?");
+    }
+
+    #[test]
+    fn test_subtitle_badges_probed_and_title() {
+        let mut s = stream("AIO", "Movie.2024");
+        s.from_aiostreams = true;
+        s.media_info_quality = Some("probe".into());
+        s.probed_sub_langs = vec!["FR".into()];
+        let b = version_badges(&s, "IT");
+        let subs: Vec<_> = all_of_kind(&b, BadgeKind::Subtitle);
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs[0].text, "SUB FR");
+        assert!(!subs[0].inferred);
+        assert_eq!(subs[0].group(), BadgeGroup::Subtitles);
+
+        let t = stream("AIO", "Movie.2024.ITA.SUB.ENG.1080p");
+        let b = version_badges(&t, "IT");
+        let subs: Vec<_> = all_of_kind(&b, BadgeKind::Subtitle);
+        assert_eq!(
+            subs.iter().map(|x| x.text.as_str()).collect::<Vec<_>>(),
+            ["SUB EN"]
+        );
+        assert!(subs[0].inferred);
+        assert_eq!(subs[0].group(), BadgeGroup::Subtitles);
+        assert_eq!(subs[0].label(), "SUB EN?");
+
+        let t2 = stream("AIO", "Movie.2024.SUB.1080p");
+        let b = version_badges(&t2, "IT");
+        let subs: Vec<_> = all_of_kind(&b, BadgeKind::Subtitle);
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs[0].text, "SUB");
+        assert!(subs[0].inferred);
+    }
+
+    #[test]
+    fn test_resolution_badges_uhd_and_other() {
+        let uhd = stream("AIO", "Movie.2024.2160p");
+        let b = version_badges(&uhd, "IT");
+        let r: Vec<_> = b
+            .iter()
+            .filter(|x| x.group() == BadgeGroup::Resolution)
+            .collect();
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].kind, BadgeKind::Uhd);
+        assert_eq!(r[0].text, "4K UHD");
+        assert!(!r[0].inferred);
+
+        let hd = stream("AIO", "Movie.2024.1080p");
+        let b = version_badges(&hd, "IT");
+        let r: Vec<_> = b
+            .iter()
+            .filter(|x| x.group() == BadgeGroup::Resolution)
+            .collect();
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].kind, BadgeKind::Resolution);
+        assert_eq!(r[0].text, "1080p");
+        assert!(!r[0].inferred);
+    }
+
+    #[test]
+    fn test_source_badges_from_quality() {
+        let cases = [
+            ("BluRay REMUX", BadgeKind::Remux, "REMUX"),
+            ("DVD REMUX", BadgeKind::Remux, "REMUX"),
+            ("BluRay", BadgeKind::BluRay, "BluRay"),
+            ("  web-dl  ", BadgeKind::WebDl, "WEB-DL"),
+            ("WEB-DL", BadgeKind::WebDl, "WEB-DL"),
+            ("WEBRip", BadgeKind::WebRip, "WEBRip"),
+            ("HDTV", BadgeKind::Hdtv, "HDTV"),
+            ("CAM", BadgeKind::Cam, "CAM"),
+            ("TS", BadgeKind::Cam, "TS"),
+            ("TC", BadgeKind::Cam, "TC"),
+            ("SCR", BadgeKind::Cam, "SCR"),
+            ("HDRip", BadgeKind::OtherSource, "HDRip"),
+            ("HC HD-Rip", BadgeKind::OtherSource, "HC HD-Rip"),
+            ("DVDRip", BadgeKind::OtherSource, "DVDRip"),
+        ];
+        for (quality, kind, text) in cases {
+            let mut s = stream("AIO", "Movie.2024");
+            s.quality = Some(quality.into());
+            let b = version_badges(&s, "IT");
+            let src: Vec<_> = b.iter().filter(|x| x.group() == BadgeGroup::Source).collect();
+            assert_eq!(src.len(), 1, "quality {quality}");
+            assert_eq!(src[0].kind, kind, "quality {quality}");
+            assert_eq!(src[0].text, text, "quality {quality}");
+            assert!(!src[0].inferred, "quality {quality}");
+        }
+    }
+
+    #[test]
+    fn test_source_badges_from_title_and_cam() {
+        let cases = [
+            ("Movie.2024.REMUX.1080p", BadgeKind::Remux, "REMUX"),
+            ("Movie.2024.WEB-DL.1080p", BadgeKind::WebDl, "WEB-DL"),
+            ("Movie.2024.WEBDL.1080p", BadgeKind::WebDl, "WEB-DL"),
+            ("Movie.2024.WEBRip.1080p", BadgeKind::WebRip, "WEBRip"),
+            ("Movie.2024.BluRay.1080p", BadgeKind::BluRay, "BluRay"),
+            ("Movie.2024.Blu-Ray.1080p", BadgeKind::BluRay, "BluRay"),
+            ("Movie.2024.BDRip.1080p", BadgeKind::OtherSource, "BDRip"),
+            ("Movie.2024.HDTV.1080p", BadgeKind::Hdtv, "HDTV"),
+            ("Movie.2024.HDCAM.1080p", BadgeKind::Cam, "CAM"),
+            ("Movie.2024.HD-CAM.1080p", BadgeKind::Cam, "CAM"),
+            ("Movie.2024.CAMRIP.1080p", BadgeKind::Cam, "CAM"),
+            ("Movie.2024.HDTS.1080p", BadgeKind::Cam, "CAM"),
+            ("Movie.2024.TELESYNC.1080p", BadgeKind::Cam, "CAM"),
+        ];
+        for (title, kind, text) in cases {
+            let s = stream("AIO", title);
+            let b = version_badges(&s, "IT");
+            let src: Vec<_> = b.iter().filter(|x| x.group() == BadgeGroup::Source).collect();
+            assert_eq!(src.len(), 1, "title {title}");
+            assert_eq!(src[0].kind, kind, "title {title}");
+            assert_eq!(src[0].text, text, "title {title}");
+            assert!(!src[0].inferred, "title {title}");
+        }
+
+        let mut unknown_quality = stream("AIO", "Movie.2024.WEB-DL.1080p");
+        unknown_quality.quality = Some("Unknown".into());
+        let b = version_badges(&unknown_quality, "IT");
+        assert_eq!(find_kind(&b, BadgeKind::WebDl).unwrap().text, "WEB-DL");
+
+        let cam_year = stream("AIO", "Cam.2018.1080p");
+        assert!(find_kind(&version_badges(&cam_year, "IT"), BadgeKind::Cam).is_none());
+        let cam_film = stream("AIO", "Film.2024.CAM.x264");
+        let b = version_badges(&cam_film, "IT");
+        let cam = find_kind(&b, BadgeKind::Cam).expect("CAM badge");
+        assert_eq!(cam.text, "CAM");
+        assert_eq!(cam.group(), BadgeGroup::Source);
+        let ts_title = stream("AIO", "Film.2024.TS.1080p");
+        let b = version_badges(&ts_title, "IT");
+        assert!(b.iter().all(|x| x.group() != BadgeGroup::Source));
+    }
+
+    #[test]
+    fn test_edition_badges() {
+        let mut s = stream("AIO", "Movie.2024");
+        s.from_aiostreams = true;
+        s.editions = vec![
+            "Extended Edition".into(),
+            "Director's Cut".into(),
+            "Final Cut".into(),
+            "4K Remaster".into(),
+            "Unrated".into(),
+            "Fan Edit".into(),
+        ];
+        let b = version_badges(&s, "IT");
+        let eds: Vec<_> = all_of_kind(&b, BadgeKind::Edition);
+        assert_eq!(
+            eds.iter().map(|x| x.text.as_str()).collect::<Vec<_>>(),
+            ["EXTENDED", "DIRECTOR'S CUT", "FINAL CUT", "REMASTERED", "UNRATED"]
+        );
+        assert!(eds
+            .iter()
+            .all(|x| !x.inferred && x.group() == BadgeGroup::Source));
+
+        let film = stream("AIO", "Film.1982.The.Final.Cut.1080p");
+        let b = version_badges(&film, "IT");
+        assert_eq!(
+            all_of_kind(&b, BadgeKind::Edition)
+                .iter()
+                .map(|x| x.text.as_str())
+                .collect::<Vec<_>>(),
+            ["FINAL CUT"]
+        );
+        let final_2022 = stream("AIO", "Final.Cut.2022.1080p");
+        let b = version_badges(&final_2022, "IT");
+        assert!(all_of_kind(&b, BadgeKind::Edition).is_empty());
+
+        let combo = stream(
+            "AIO",
+            "Film.1982.Director's.Cut.Extended.Remastered.Unrated.1080p",
+        );
+        let b = version_badges(&combo, "IT");
+        assert_eq!(
+            all_of_kind(&b, BadgeKind::Edition)
+                .iter()
+                .map(|x| x.text.as_str())
+                .collect::<Vec<_>>(),
+            ["EXTENDED", "DIRECTOR'S CUT", "REMASTERED", "UNRATED"]
+        );
+        let directors = stream("AIO", "Film.1982.Directors.Cut.1080p");
+        let b = version_badges(&directors, "IT");
+        assert_eq!(
+            all_of_kind(&b, BadgeKind::Edition)
+                .iter()
+                .map(|x| x.text.as_str())
+                .collect::<Vec<_>>(),
+            ["DIRECTOR'S CUT"]
+        );
+        let no_year = stream("AIO", "Film.Directors.Cut.1080p");
+        let b = version_badges(&no_year, "IT");
+        assert!(all_of_kind(&b, BadgeKind::Edition).is_empty());
+    }
+
+    #[test]
+    fn test_hdr_badges_dv_with_hdr10() {
+        let mut s = stream("AIO", "Movie.2024");
+        s.visual_tags = vec!["DV".into()];
+        s.dynamic_range = DynamicRange::Hdr10;
+        let b = version_badges(&s, "IT");
+        let hdr: Vec<_> = b.iter().filter(|x| x.group() == BadgeGroup::Hdr).collect();
+        assert_eq!(
+            hdr.iter()
+                .map(|x| (x.kind, x.text.as_str()))
+                .collect::<Vec<_>>(),
+            [(BadgeKind::DolbyVision, "DOLBY VISION"), (BadgeKind::Hdr10, "HDR10")]
+        );
+        assert!(hdr.iter().all(|x| !x.inferred));
+    }
+
+    #[test]
+    fn test_hdr_tag_hdr_with_range_hdr10_gives_hdr_only() {
+        let mut s = stream("AIO", "Movie.2024");
+        s.visual_tags = vec!["HDR".into()];
+        s.dynamic_range = DynamicRange::Hdr10;
+        let b = version_badges(&s, "IT");
+        let hdr: Vec<_> = b.iter().filter(|x| x.group() == BadgeGroup::Hdr).collect();
+        assert_eq!(hdr.len(), 1);
+        assert_eq!(hdr[0].kind, BadgeKind::Hdr);
+        assert_eq!(hdr[0].text, "HDR");
+    }
+
+    #[test]
+    fn test_hdr_badges_tags_ranges_and_formats() {
+        let mut plus = stream("AIO", "Movie.2024");
+        plus.visual_tags = vec!["HDR10+".into(), "HDR".into()];
+        plus.dynamic_range = DynamicRange::Hdr10Plus;
+        let b = version_badges(&plus, "IT");
+        let hdr: Vec<_> = b.iter().filter(|x| x.group() == BadgeGroup::Hdr).collect();
+        assert_eq!(
+            hdr.iter().map(|x| x.kind).collect::<Vec<_>>(),
+            [BadgeKind::Hdr10Plus]
+        );
+        assert_eq!(hdr[0].text, "HDR10+");
+
+        let mut hlg = stream("AIO", "Movie.2024");
+        hlg.dynamic_range = DynamicRange::Hlg;
+        let b = version_badges(&hlg, "IT");
+        let hdr: Vec<_> = b.iter().filter(|x| x.group() == BadgeGroup::Hdr).collect();
+        assert_eq!(hdr.iter().map(|x| x.kind).collect::<Vec<_>>(), [BadgeKind::Hlg]);
+        assert_eq!(hdr[0].text, "HLG");
+
+        let mut ranged = stream("AIO", "Movie.2024");
+        ranged.dynamic_range = DynamicRange::Hdr10;
+        let b = version_badges(&ranged, "IT");
+        let hdr: Vec<_> = b.iter().filter(|x| x.group() == BadgeGroup::Hdr).collect();
+        assert_eq!(hdr.iter().map(|x| x.kind).collect::<Vec<_>>(), [BadgeKind::Hdr10]);
+
+        let mut tags = stream("AIO", "Movie.2024");
+        tags.visual_tags = vec!["HDR+DV".into(), "IMAX".into(), "3D".into()];
+        let b = version_badges(&tags, "IT");
+        let hdr: Vec<_> = b.iter().filter(|x| x.group() == BadgeGroup::Hdr).collect();
+        assert_eq!(
+            hdr.iter().map(|x| x.kind).collect::<Vec<_>>(),
+            [
+                BadgeKind::DolbyVision,
+                BadgeKind::Hdr,
+                BadgeKind::Imax,
+                BadgeKind::ThreeD
+            ]
+        );
+
+        let mut edition_imax = stream("AIO", "Movie.2024");
+        edition_imax.from_aiostreams = true;
+        edition_imax.editions = vec!["IMAX Edition".into()];
+        let b = version_badges(&edition_imax, "IT");
+        assert!(find_kind(&b, BadgeKind::Imax).is_some());
+
+        let title_formats = stream("AIO", "Film.2024.IMAX.3D.1080p");
+        let b = version_badges(&title_formats, "IT");
+        let kinds: Vec<_> = b
+            .iter()
+            .filter(|x| x.group() == BadgeGroup::Hdr)
+            .map(|x| x.kind)
+            .collect();
+        assert_eq!(kinds, [BadgeKind::Imax, BadgeKind::ThreeD]);
+        let before_year = stream("AIO", "IMAX.2019.1080p");
+        let b = version_badges(&before_year, "IT");
+        assert!(b.iter().all(|x| x.group() != BadgeGroup::Hdr));
+    }
+
+    #[test]
+    fn test_audio_badges_atmos_and_codecs() {
+        let mut s = stream("AIO", "Movie.2024");
+        s.audio_tags = vec!["Atmos".into()];
+        let b = version_badges(&s, "IT");
+        let audio: Vec<_> = b.iter().filter(|x| x.group() == BadgeGroup::Audio).collect();
+        assert_eq!(audio.len(), 1);
+        assert_eq!(audio[0].kind, BadgeKind::Atmos);
+        assert_eq!(audio[0].text, "DOLBY ATMOS");
+        assert!(!audio[0].inferred);
+
+        let mut d = stream("AIO", "Movie.2024");
+        d.dolby_atmos = true;
+        d.audio_codec = Some(AudioCodec::Eac3);
+        let b = version_badges(&d, "IT");
+        let audio: Vec<_> = b
+            .iter()
+            .filter(|x| x.group() == BadgeGroup::Audio)
+            .map(|x| (x.kind, x.text.as_str()))
+            .collect();
+        assert_eq!(
+            audio,
+            [
+                (BadgeKind::Atmos, "DOLBY ATMOS"),
+                (BadgeKind::DolbyDigitalPlus, "DOLBY DIGITAL+")
+            ]
+        );
+
+        for (codec, kind, text) in [
+            (AudioCodec::Ac3, BadgeKind::DolbyDigital, "DD"),
+            (AudioCodec::TrueHd, BadgeKind::TrueHd, "TrueHD"),
+            (AudioCodec::Flac, BadgeKind::OtherAudio, "FLAC"),
+            (AudioCodec::Opus, BadgeKind::OtherAudio, "Opus"),
+            (AudioCodec::Aac, BadgeKind::OtherAudio, "AAC"),
+            (
+                AudioCodec::Unknown("E-AC3 Custom".into()),
+                BadgeKind::OtherAudio,
+                "E-AC3 Custom",
+            ),
+        ] {
+            let mut c = stream("AIO", "Movie.2024");
+            c.audio_codec = Some(codec);
+            let b = version_badges(&c, "IT");
+            let audio: Vec<_> = b.iter().filter(|x| x.group() == BadgeGroup::Audio).collect();
+            assert_eq!(audio.len(), 1, "{kind:?}");
+            assert_eq!(audio[0].kind, kind);
+            assert_eq!(audio[0].text, text);
+            assert!(!audio[0].inferred);
+        }
+
+        let mut unknown = stream("AIO", "Movie.2024");
+        unknown.audio_codec = Some(AudioCodec::Unknown("Unknown".into()));
+        let b = version_badges(&unknown, "IT");
+        assert!(b.iter().all(|x| x.group() != BadgeGroup::Audio));
+    }
+
+    #[test]
+    fn test_dts_badges_from_tags_and_raw() {
+        for (tag, kind, text) in [
+            ("DTS:X", BadgeKind::DtsX, "DTS:X"),
+            ("DTS-HD MA", BadgeKind::DtsHdMa, "DTS-HD MA"),
+            ("DTS-HD", BadgeKind::Dts, "DTS"),
+        ] {
+            let mut s = stream("AIO", "Movie.2024");
+            s.audio_codec = Some(AudioCodec::Dts);
+            s.audio_tags = vec![tag.into()];
+            let b = version_badges(&s, "IT");
+            let audio: Vec<_> = b.iter().filter(|x| x.group() == BadgeGroup::Audio).collect();
+            assert_eq!(audio.len(), 1, "tag {tag}");
+            assert_eq!(audio[0].kind, kind);
+            assert_eq!(audio[0].text, text);
+        }
+
+        for (title, kind, text) in [
+            ("Movie.2024.DTS:X.1080p", BadgeKind::DtsX, "DTS:X"),
+            ("Movie.2024.DTSX.1080p", BadgeKind::DtsX, "DTS:X"),
+            ("Movie.2024.DTS-HD.MA.1080p", BadgeKind::DtsHdMa, "DTS-HD MA"),
+        ] {
+            let mut s = stream("AIO", title);
+            s.audio_codec = Some(AudioCodec::Dts);
+            let b = version_badges(&s, "IT");
+            let audio: Vec<_> = b.iter().filter(|x| x.group() == BadgeGroup::Audio).collect();
+            assert_eq!(audio.len(), 1, "title {title}");
+            assert_eq!(audio[0].kind, kind);
+            assert_eq!(audio[0].text, text);
+        }
+
+        let mut s = stream("AIO", "Movie.2024.DTS.x264.1080p");
+        s.audio_codec = Some(AudioCodec::Dts);
+        let b = version_badges(&s, "IT");
+        let audio: Vec<_> = b.iter().filter(|x| x.group() == BadgeGroup::Audio).collect();
+        assert_eq!(audio.len(), 1);
+        assert_eq!(audio[0].kind, BadgeKind::Dts);
+        assert_eq!(audio[0].text, "DTS");
+        assert!(all_of_kind(&b, BadgeKind::DtsX).is_empty());
+    }
+
+    #[test]
+    fn test_channels_badges() {
+        let mut probed = stream("AIO", "Movie.2024");
+        probed.from_aiostreams = true;
+        probed.media_info_quality = Some("probe".into());
+        probed.probed_audio_channels = Some(6);
+        let b = version_badges(&probed, "IT");
+        let ch = find_kind(&b, BadgeKind::Channels).expect("channels badge");
+        assert_eq!(ch.text, "5.1");
+        assert!(!ch.inferred);
+        assert_eq!(ch.group(), BadgeGroup::Channels);
+
+        let mut unprobed = stream("AIO", "Movie.2024");
+        unprobed.from_aiostreams = true;
+        unprobed.probed_audio_channels = Some(8);
+        let b = version_badges(&unprobed, "IT");
+        let ch = find_kind(&b, BadgeKind::Channels).expect("channels badge");
+        assert_eq!(ch.text, "7.1");
+        assert!(ch.inferred);
+
+        let title = stream("AIO", "Movie.2024.ITA.5.1.1080p");
+        let b = version_badges(&title, "IT");
+        let ch = find_kind(&b, BadgeKind::Channels).expect("channels badge");
+        assert_eq!(ch.text, "5.1");
+        assert!(ch.inferred);
+
+        let mut zero = stream("AIO", "Movie.2024");
+        zero.from_aiostreams = true;
+        zero.media_info_quality = Some("probe".into());
+        zero.probed_audio_channels = Some(0);
+        let b = version_badges(&zero, "IT");
+        assert!(find_kind(&b, BadgeKind::Channels).is_none());
+    }
+
+    #[test]
+    fn test_codec_badges() {
+        for (codec, text) in [
+            (VideoCodec::H264, "AVC"),
+            (VideoCodec::Hevc, "HEVC"),
+            (VideoCodec::Av1, "AV1"),
+            (VideoCodec::Vp9, "VP9"),
+            (VideoCodec::Unknown("H265\nMAIN10".into()), "H265 MAIN10"),
+        ] {
+            let mut s = stream("AIO", "Movie.2024");
+            s.video_codec = Some(codec);
+            let b = version_badges(&s, "IT");
+            let c = find_kind(&b, BadgeKind::Codec).expect("codec badge");
+            assert_eq!(c.text, text);
+            assert!(!c.inferred);
+            assert_eq!(c.group(), BadgeGroup::Codec);
+        }
+        let mut unknown = stream("AIO", "Movie.2024");
+        unknown.video_codec = Some(VideoCodec::Unknown("Unknown".into()));
+        let b = version_badges(&unknown, "IT");
+        assert!(find_kind(&b, BadgeKind::Codec).is_none());
+    }
+
+    #[test]
+    fn test_size_badges() {
+        let mut s = stream("AIO", "Movie.2024");
+        s.size_label = Some(" 10.5\nGB ".into());
+        let b = version_badges(&s, "IT");
+        let sz = find_kind(&b, BadgeKind::Size).expect("size badge");
+        assert_eq!(sz.text, "10.5 GB");
+        assert!(!sz.inferred);
+        assert_eq!(sz.group(), BadgeGroup::Size);
+
+        let mut unknown = stream("AIO", "Movie.2024");
+        unknown.size_label = Some("Unknown".into());
+        let b = version_badges(&unknown, "IT");
+        assert!(find_kind(&b, BadgeKind::Size).is_none());
+    }
+
+    #[test]
+    fn test_service_and_cache_badges() {
+        for (id, name) in [
+            ("torbox", "TorBox"),
+            ("realdebrid", "Real-Debrid"),
+            ("alldebrid", "AllDebrid"),
+            ("premiumize", "Premiumize"),
+            ("debridlink", "Debrid-Link"),
+            ("offcloud", "Offcloud"),
+            ("putio", "put.io"),
+            ("easynews", "Easynews"),
+            ("easydebrid", "EasyDebrid"),
+            ("debrider", "Debrider"),
+            ("pikpak", "PikPak"),
+            ("seedr", "Seedr"),
+        ] {
+            let mut s = stream("AIO", "Movie.2024");
+            s.service = Some(id.into());
+            let b = version_badges(&s, "IT");
+            let svc = find_kind(&b, BadgeKind::Service).expect("service badge");
+            assert_eq!(svc.text, name, "service {id}");
+            assert!(!svc.inferred);
+            assert_eq!(svc.group(), BadgeGroup::Service);
+        }
+        let mut other = stream("AIO", "Movie.2024");
+        other.service = Some("newsvc".into());
+        let b = version_badges(&other, "IT");
+        assert_eq!(find_kind(&b, BadgeKind::Service).unwrap().text, "newsvc");
+
+        for (server_cached, is_cached, expected) in [
+            (Some(true), false, true),
+            (Some(false), true, false),
+            (None, true, true),
+            (None, false, false),
+        ] {
+            let mut s = stream("AIO", "Movie.2024");
+            s.server_cached = server_cached;
+            s.is_cached = is_cached;
+            let b = version_badges(&s, "IT");
+            let cache = find_kind(&b, BadgeKind::Cache);
+            assert_eq!(
+                cache.is_some(),
+                expected,
+                "server_cached {server_cached:?} is_cached {is_cached}"
+            );
+            if let Some(c) = cache {
+                assert_eq!(c.text, "Cache");
+                assert!(!c.inferred);
+                assert_eq!(c.group(), BadgeGroup::Service);
+            }
+        }
+    }
+
+    #[test]
+    fn test_full_version_badge_order() {
+        let mut s = stream("AIO", "Film.2024");
+        s.from_aiostreams = true;
+        s.media_info_quality = Some("probe".into());
+        s.probed_audio_langs = vec!["IT".into()];
+        s.probed_sub_langs = vec!["EN".into()];
+        s.probed_audio_channels = Some(6);
+        s.resolution = Some("1080p".into());
+        s.quality = Some("WEB-DL".into());
+        s.editions = vec!["Extended".into()];
+        s.visual_tags = vec!["DV".into(), "HDR10".into()];
+        s.dolby_atmos = true;
+        s.audio_codec = Some(AudioCodec::Eac3);
+        s.video_codec = Some(VideoCodec::Hevc);
+        s.size_label = Some("10 GB".into());
+        s.service = Some("torbox".into());
+        s.server_cached = Some(true);
+        let b = version_badges(&s, "IT");
+        let got: Vec<_> = b
+            .iter()
+            .map(|x| (x.kind, x.text.as_str(), x.group(), x.inferred))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (BadgeKind::Language, "IT", BadgeGroup::Languages, false),
+                (BadgeKind::Subtitle, "SUB EN", BadgeGroup::Subtitles, false),
+                (BadgeKind::Resolution, "1080p", BadgeGroup::Resolution, false),
+                (BadgeKind::WebDl, "WEB-DL", BadgeGroup::Source, false),
+                (BadgeKind::Edition, "EXTENDED", BadgeGroup::Source, false),
+                (BadgeKind::DolbyVision, "DOLBY VISION", BadgeGroup::Hdr, false),
+                (BadgeKind::Hdr10, "HDR10", BadgeGroup::Hdr, false),
+                (BadgeKind::Atmos, "DOLBY ATMOS", BadgeGroup::Audio, false),
+                (BadgeKind::DolbyDigitalPlus, "DOLBY DIGITAL+", BadgeGroup::Audio, false),
+                (BadgeKind::Channels, "5.1", BadgeGroup::Channels, false),
+                (BadgeKind::Codec, "HEVC", BadgeGroup::Codec, false),
+                (BadgeKind::Size, "10 GB", BadgeGroup::Size, false),
+                (BadgeKind::Service, "TorBox", BadgeGroup::Service, false),
+                (BadgeKind::Cache, "Cache", BadgeGroup::Service, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_language_inferred_follows_probe_quality() {
+        for (quality, expected_inferred) in [
+            (Some("probe"), false),
+            (Some("indexer"), true),
+            (None, true),
+        ] {
+            let mut s = stream("AIO", "Film.2024");
+            s.from_aiostreams = true;
+            s.media_info_quality = quality.map(str::to_string);
+            s.probed_audio_langs = vec!["IT".into()];
+            s.probed_sub_langs = vec!["EN".into()];
+            s.probed_audio_channels = Some(6);
+            let b = version_badges(&s, "IT");
+            let lang = find_kind(&b, BadgeKind::Language).expect("language");
+            let sub = find_kind(&b, BadgeKind::Subtitle).expect("subtitle");
+            let ch = find_kind(&b, BadgeKind::Channels).expect("channels");
+            assert_eq!(lang.inferred, expected_inferred, "quality {quality:?}");
+            assert_eq!(sub.inferred, expected_inferred, "quality {quality:?}");
+            assert_eq!(ch.inferred, expected_inferred, "quality {quality:?}");
+        }
+        let mut s = stream("AIO", "Film.2024");
+        s.from_aiostreams = false;
+        s.has_probed_media_streams = true;
+        s.probed_audio_langs = vec!["IT".into()];
+        s.probed_sub_langs = vec!["EN".into()];
+        s.probed_audio_channels = Some(6);
+        let b = version_badges(&s, "IT");
+        assert!(!find_kind(&b, BadgeKind::Language).unwrap().inferred);
+        assert!(!find_kind(&b, BadgeKind::Subtitle).unwrap().inferred);
+        assert!(!find_kind(&b, BadgeKind::Channels).unwrap().inferred);
+    }
+
+    #[test]
+    fn test_badge_label_with_and_without_inferred() {
+        let plain = VersionBadge {
+            kind: BadgeKind::Language,
+            text: "IT".into(),
+            inferred: false,
+        };
+        assert_eq!(plain.label(), "IT");
+        let guessed = VersionBadge {
+            kind: BadgeKind::Language,
+            text: "IT".into(),
+            inferred: true,
+        };
+        assert_eq!(guessed.label(), "IT?");
+        let sub = VersionBadge {
+            kind: BadgeKind::Subtitle,
+            text: "SUB IT".into(),
+            inferred: true,
+        };
+        assert_eq!(sub.label(), "SUB IT?");
+        let ch = VersionBadge {
+            kind: BadgeKind::Channels,
+            text: "5.1".into(),
+            inferred: true,
+        };
+        assert_eq!(ch.label(), "5.1?");
+    }
+
+    #[test]
+    fn test_quality_wins_over_title_source() {
+        let mut s = stream("AIO", "Movie.2024.REMUX.1080p");
+        s.quality = Some("WEB-DL".into());
+        let b = version_badges(&s, "IT");
+        let src: Vec<_> = b.iter().filter(|x| x.group() == BadgeGroup::Source).collect();
+        assert_eq!(src.len(), 1);
+        assert_eq!(src[0].kind, BadgeKind::WebDl);
+        assert_eq!(src[0].text, "WEB-DL");
+        assert!(find_kind(&b, BadgeKind::Remux).is_none());
+    }
+
+    #[test]
+    fn test_ignored_words_make_no_badges() {
+        let mut s = stream("AIO", "Movie.2024");
+        s.resolution = Some("Unknown".into());
+        s.quality = Some("Unknown".into());
+        s.audio_codec = Some(AudioCodec::Unknown("Unknown".into()));
+        s.video_codec = Some(VideoCodec::Unknown("Unknown".into()));
+        s.size_label = Some("Unknown".into());
+        s.dynamic_range = DynamicRange::Sdr;
+        s.visual_tags = vec!["SDR".into(), "10bit".into(), "AI".into(), "Upscaled".into()];
+        s.audio_tags = vec!["SDR".into(), "10bit".into(), "AI".into(), "Upscaled".into()];
+        s.editions = vec!["SDR".into(), "10bit".into(), "AI".into(), "Upscaled".into()];
+        let b = version_badges(&s, "IT");
+        assert!(b.is_empty(), "unexpected badges: {:?}", labels(&b));
+
+        let title = stream("AIO", "Movie.2024.SDR.10bit.AI.Upscaled.Unknown.1080p");
+        let b = version_badges(&title, "IT");
+        assert_eq!(labels(&b), ["1080p"]);
+    }
+
+    #[test]
+    fn test_two_line_title_gives_inferred_badges() {
+        let s = stream("AIO", "Film 2024 1080p\nITA ENG SUB ITA 5.1");
+        let b = version_badges(&s, "IT");
+        assert_eq!(labels(&b), ["IT?", "EN?", "SUB IT?", "1080p", "5.1?"]);
+    }
+
+    #[test]
+    fn test_ten_probed_subtitles_preferred_it() {
+        let mut s = stream("AIO", "Movie.2024");
+        s.from_aiostreams = true;
+        s.media_info_quality = Some("probe".into());
+        s.probed_sub_langs = vec![
+            "FR".into(),
+            "ES".into(),
+            "DE".into(),
+            "PT".into(),
+            "RU".into(),
+            "PL".into(),
+            "NL".into(),
+            "JA".into(),
+            "IT".into(),
+            "ZH".into(),
+        ];
+        let b = version_badges(&s, "IT");
+        assert_eq!(
+            labels(&b),
+            ["SUB IT", "SUB FR", "SUB ES", "SUB DE", "+6"]
+        );
+        assert_eq!(b[0].kind, BadgeKind::Subtitle);
+        assert_eq!(b[4].kind, BadgeKind::MoreSubtitles);
+        assert!(b.iter().all(|x| !x.inferred && x.group() == BadgeGroup::Subtitles));
+    }
+}
