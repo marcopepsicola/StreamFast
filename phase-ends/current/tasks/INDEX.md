@@ -3,3 +3,4 @@
 T1 | done | Tutte le lingue: riconoscere le 53 voci di AIOStreams con un codice e un testo per il badge | - | tasks/T1.md | logs/T1.md | R2.6-005,R2.6-003,R0-006,R2.6-006
 T2 | done | Dati delle versioni: leggere sorgente, edizione, servizio, tag video e audio, e se il file è stato letto davvero | - | tasks/T2.md | logs/T2.md | R2.6-001,R2.6-002,R2.6-005
 T3 | done | Elenco dei badge: decidere in un solo posto quali badge ha una versione, separato dal disegno | - | tasks/T3.md | logs/T3.md | R2.6-001,R2.6-004,R2.6-005
+T4 | done | Disegno dei badge: rifare con forme e testo lo stile del gist, leggibile su un monitor | - | tasks/T4.md | logs/T4.md | R2.6-006,R2.6-003

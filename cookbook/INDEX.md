@@ -64,3 +64,4 @@ C0061 | Sizes that follow the window; album pictures at 1920x1080 and 2560x1440 
 C0062 | Right-click menu whose entries depend on a server answer; card lit under its own menu | ui,egui,menu,aiostreams,profile,test | 2026-12-31 | 2.5/T19 | -
 C0063 | What preparing a stream really saves: mpv openings, seeks and address kinds | streams,mpv,aiostreams,timing,playback,debrid | 2026-12-31 | 2.5/T20 | -
 C0064 | Titles found on TMDB while typing, opened by a computed AIOStreams id | search,tmdb,aiostreams,jellyfin,ids,filters,concurrency | 2026-12-31 | 2.5/T22 | -
+C0065 | Decide sizes of badges and icons with an HTML sheet beside the reference SVGs, before the brief | ui,svg,badge,screenshot,brief | 2026-12-31 | 2.6/T4 | -
