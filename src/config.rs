@@ -101,6 +101,7 @@ mod tests {
             poster_labels_enabled: None,
             prepare_ahead: None,
             tmdb_filters: Default::default(),
+            search_source: Default::default(),
         };
         save_config_at(&path, &cfg).unwrap();
         assert_eq!(load_config_at(&path), Some(cfg.clone()));

@@ -8,6 +8,7 @@ use crate::cache;
 use crate::config;
 use crate::theme;
 use crate::title_index::TitleIndex;
+use crate::types::SearchSource;
 use crate::tmdb::{
     state_text, TmdbKeyState, ATTRIBUTION, ATTRIBUTION_IT, KEY_MEMORY, KEY_PURPOSE, KEY_WHERE,
 };
@@ -427,33 +428,95 @@ impl StreamFastApp {
                 }
             }
             4 => {
-                body_text(ui, "Ricerca su TMDB", theme::TEXT_PRIMARY);
-                body_text(
+                let source_labels = ["Entrambi", "Solo TMDB", "Solo AIOStreams"];
+                let source_current = match self.search_source {
+                    SearchSource::Both => "Entrambi",
+                    SearchSource::Tmdb => "Solo TMDB",
+                    SearchSource::AioStreams => "Solo AIOStreams",
+                };
+                let source_selected = match self.search_source {
+                    SearchSource::Both => Some(0),
+                    SearchSource::Tmdb => Some(1),
+                    SearchSource::AioStreams => Some(2),
+                };
+                let mut source_picked = None;
+                option_row(
                     ui,
-                    "Mentre scrivi, StreamFast cerca anche su TMDB. Questi filtri valgono solo per i titoli trovati lì, non per quelli dei tuoi cataloghi.",
-                    theme::TEXT_MUTED,
+                    "Fonte della ricerca",
+                    Vec2::new(theme::SETTINGS_CONTROL_W, theme::FIELD_HEIGHT),
+                    |row_ui| {
+                        source_picked = select(
+                            row_ui,
+                            "search_source_combo",
+                            source_current,
+                            &source_labels,
+                            source_selected,
+                            theme::SETTINGS_CONTROL_W,
+                        )
+                        .picked;
+                    },
                 );
-                if matches!(
-                    self.tmdb_key,
-                    TmdbKeyState::Missing | TmdbKeyState::Rejected
-                ) {
-                    body_text(
-                        ui,
-                        "Serve la chiave TMDB: vedi Informazioni.",
-                        theme::TEXT_MUTED,
-                    );
+                if let Some(i) = source_picked {
+                    let value =
+                        [SearchSource::Both, SearchSource::Tmdb, SearchSource::AioStreams][i];
+                    if self.search_source != value {
+                        self.search_source = value;
+                        *changed = true;
+                        self.refresh_open_search(ctx);
+                    }
                 }
-                let filters_changed = self.render_tmdb_filters(ui);
-                if filters_changed {
-                    *changed = true;
-                    self.tmdb_index = TitleIndex::default();
-                    if !self.search_submitted.is_empty() {
-                        let q = self.search_submitted.clone();
-                        self.show_local_results(&q);
-                        self.trigger_search(ctx, true);
+                let description = match self.search_source {
+                    SearchSource::Both => {
+                        "Mentre scrivi, StreamFast cerca nei tuoi cataloghi AIOStreams e su TMDB."
+                    }
+                    SearchSource::Tmdb => {
+                        "Mentre scrivi, StreamFast cerca solo su TMDB. I titoli si aprono comunque con AIOStreams."
+                    }
+                    SearchSource::AioStreams => {
+                        "Mentre scrivi, StreamFast cerca solo nei tuoi cataloghi AIOStreams."
+                    }
+                };
+                body_text(ui, description, theme::TEXT_MUTED);
+                if matches!(
+                    self.search_source,
+                    SearchSource::Both | SearchSource::Tmdb
+                ) {
+                    let key_note = match self.tmdb_key {
+                        TmdbKeyState::Missing => Some(
+                            "Manca la chiave TMDB: per ora la ricerca usa solo AIOStreams. Vedi Informazioni.",
+                        ),
+                        TmdbKeyState::Unreadable => Some(
+                            "La chiave TMDB non si è potuta leggere: per ora la ricerca usa solo AIOStreams. Vedi Informazioni.",
+                        ),
+                        TmdbKeyState::Rejected => Some(
+                            "TMDB ha rifiutato la chiave: per ora la ricerca usa solo AIOStreams. Vedi Informazioni.",
+                        ),
+                        _ => None,
+                    };
+                    if let Some(note) = key_note {
+                        body_text(ui, note, theme::TEXT_MUTED);
                     }
                 }
                 ui.add_space(theme::SETTINGS_BLOCK_GAP);
+                if self.search_source != SearchSource::AioStreams {
+                    body_text(ui, "Ricerca su TMDB", theme::TEXT_PRIMARY);
+                    body_text(
+                        ui,
+                        "Questi filtri valgono solo per i titoli trovati su TMDB, non per quelli dei tuoi cataloghi.",
+                        theme::TEXT_MUTED,
+                    );
+                    let filters_changed = self.render_tmdb_filters(ui);
+                    if filters_changed {
+                        *changed = true;
+                        self.tmdb_index = TitleIndex::default();
+                        if !self.search_submitted.is_empty() {
+                            let q = self.search_submitted.clone();
+                            self.show_local_results(&q);
+                            self.trigger_search(ctx, true);
+                        }
+                    }
+                    ui.add_space(theme::SETTINGS_BLOCK_GAP);
+                }
                 let current = match self.top10_mode.as_str() {
                     "auto" => "Automatico",
                     "manual" => "Manuale",

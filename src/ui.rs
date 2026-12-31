@@ -47,7 +47,8 @@ use crate::title_logo::TitleLogoWaits;
 use crate::title_index::{self, TitleIndex};
 use crate::types::{
     AioConfig, AudioCodec, CatalogItem, DynamicRange, Episode, ImageRgba, LastVersion, Manifest,
-    NextUp, PlaybackState, PlayerStatus, Profile, Season, StreamVersion, TmdbFilters, VideoCodec,
+    NextUp, PlaybackState, PlayerStatus, Profile, SearchSource, Season, StreamVersion, TmdbFilters,
+    VideoCodec,
 };
 use crate::tmdb::{TmdbKeyState, MISSING_NOTICE};
 use crate::tmdb_search::{
@@ -83,6 +84,19 @@ const FIRST_CATALOGS: usize = 4;
 const LOCAL_RESULTS: usize = 120;
 const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(90);
 const NOTICE_DURATION: Duration = Duration::from_secs(6);
+const TMDB_FAILED_MSG: &str = "TMDB non risponde. Riprova tra poco.";
+const TMDB_LIMITED_MSG: &str = "TMDB ha ricevuto troppe richieste. Riprova tra poco.";
+const TMDB_CANNOT_OPEN_MSG: &str = "I titoli di TMDB non si possono ancora aprire: StreamFast aspetta i primi titoli dei tuoi cataloghi. Per cercare subito scegli Entrambi in Impostazioni, Esplorazione.";
+const TMDB_SHORT_MSG: &str = "Scrivi almeno due lettere per cercare su TMDB.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SearchRoute {
+    Both,
+    Instance,
+    Tmdb,
+    WaitKey,
+    CannotOpen,
+}
 
 fn note_earliest_retry(slot: &mut Option<Instant>, at: Option<Instant>, now: Instant) {
     if let Some(at) = at {
@@ -379,6 +393,7 @@ pub struct StreamFastApp {
     search_results: Vec<CatalogItem>,
     search_error: Option<String>,
     search_gen: u64,
+    search_route: SearchRoute,
     latest_search: Arc<AtomicU64>,
     title_index: TitleIndex,
     tmdb_index: TitleIndex,
@@ -409,6 +424,7 @@ pub struct StreamFastApp {
     poster_labels_enabled: bool,
     prepare_ahead: bool,
     tmdb_filters: TmdbFilters,
+    search_source: SearchSource,
     tmdb_languages_open: bool,
     tmdb_genres_open: bool,
     settings_tab: usize,
@@ -664,6 +680,7 @@ impl StreamFastApp {
         let mut poster_labels_enabled = true;
         let mut prepare_ahead = true;
         let mut tmdb_filters = TmdbFilters::default();
+        let mut search_source = SearchSource::default();
 
         let (base_url, uuid, password, active_profile_id) = if let Some(ref srv) = mock_server {
             let cfg = srv.default_config();
@@ -700,6 +717,7 @@ impl StreamFastApp {
                     prepare_ahead = p;
                 }
                 tmdb_filters = saved.tmdb_filters;
+                search_source = saved.search_source;
                 auto_login_pending = true;
                 (saved.base_url, saved.uuid, saved.password, saved.active_profile_id)
             } else {
@@ -779,6 +797,7 @@ impl StreamFastApp {
             search_results: Vec::new(),
             search_error: None,
             search_gen: 0,
+            search_route: SearchRoute::Both,
             latest_search: Arc::new(AtomicU64::new(0)),
             title_index: TitleIndex::default(),
             tmdb_index: TitleIndex::default(),
@@ -805,6 +824,7 @@ impl StreamFastApp {
             poster_labels_enabled,
             prepare_ahead,
             tmdb_filters,
+            search_source,
             tmdb_languages_open: false,
             tmdb_genres_open: false,
             settings_tab: 0,
@@ -1005,6 +1025,7 @@ impl StreamFastApp {
             poster_labels_enabled: Some(self.poster_labels_enabled),
             prepare_ahead: Some(self.prepare_ahead),
             tmdb_filters: self.tmdb_filters.clone(),
+            search_source: self.search_source,
         }
     }
 
@@ -1711,18 +1732,51 @@ impl StreamFastApp {
         });
     }
 
+    fn search_route(&self) -> SearchRoute {
+        match self.search_source {
+            SearchSource::Both => SearchRoute::Both,
+            SearchSource::AioStreams => SearchRoute::Instance,
+            SearchSource::Tmdb => match &self.tmdb_key {
+                TmdbKeyState::Missing | TmdbKeyState::Unreadable | TmdbKeyState::Rejected => {
+                    SearchRoute::Instance
+                }
+                TmdbKeyState::NotRead => {
+                    if self.client.is_some() {
+                        SearchRoute::WaitKey
+                    } else {
+                        SearchRoute::Tmdb
+                    }
+                }
+                TmdbKeyState::Present(_) => {
+                    let jellyfin = self.client.as_ref().is_some_and(|c| c.is_jellyfin());
+                    if jellyfin && !self.title_index.has_packed_id() {
+                        SearchRoute::CannotOpen
+                    } else {
+                        SearchRoute::Tmdb
+                    }
+                }
+            },
+        }
+    }
+
     fn show_local_results(&mut self, q: &str) {
         self.search_submitted = q.trim().to_string();
         self.search_error = None;
-        let mut results = self.title_index.matches(q, LOCAL_RESULTS);
-        let mut seen: HashSet<String> = results.iter().map(|it| it.id.clone()).collect();
-        if let Some(past) = self.title_index.past(q) {
-            for item in past {
-                if seen.insert(item.id.clone()) {
-                    results.push(item);
+        let route = self.search_route();
+        let mut results = if matches!(route, SearchRoute::Both | SearchRoute::Instance) {
+            let mut results = self.title_index.matches(q, LOCAL_RESULTS);
+            let mut seen: HashSet<String> = results.iter().map(|it| it.id.clone()).collect();
+            if let Some(past) = self.title_index.past(q) {
+                for item in past {
+                    if seen.insert(item.id.clone()) {
+                        results.push(item);
+                    }
                 }
             }
-        }
+            results
+        } else {
+            Vec::new()
+        };
         let add_known = |items: Vec<CatalogItem>, results: &mut Vec<CatalogItem>| {
             for item in items {
                 if results.iter().any(|r| same_title(r, &item)) {
@@ -1731,9 +1785,11 @@ impl StreamFastApp {
                 results.push(item);
             }
         };
-        add_known(self.tmdb_index.matches(q, LOCAL_RESULTS), &mut results);
-        if let Some(past) = self.tmdb_index.past(q) {
-            add_known(past, &mut results);
+        if matches!(route, SearchRoute::Both | SearchRoute::Tmdb) {
+            add_known(self.tmdb_index.matches(q, LOCAL_RESULTS), &mut results);
+            if let Some(past) = self.tmdb_index.past(q) {
+                add_known(past, &mut results);
+            }
         }
         for it in &results {
             self.items_by_id
@@ -1769,8 +1825,31 @@ impl StreamFastApp {
         }
     }
 
+    /// Entry point for the user's own typing or Enter: open sheets close and the
+    /// search page opens. A route change calls `refresh_open_search` instead.
     fn trigger_search(&mut self, ctx: &egui::Context, force: bool) {
+        if !self.search_query.trim().is_empty() {
+            self.show_detail_modal = false;
+            self.show_versions_modal = false;
+            if self.view != View::Browse {
+                self.view = View::Browse;
+            }
+        }
         let q = self.search_query.trim().to_string();
+        self.run_search(ctx, &q, force);
+    }
+
+    fn refresh_open_search(&mut self, ctx: &egui::Context) {
+        if self.search_submitted.is_empty() {
+            return;
+        }
+        let q = self.search_submitted.clone();
+        self.show_local_results(&q);
+        self.run_search(ctx, &q, false);
+    }
+
+    fn run_search(&mut self, ctx: &egui::Context, q: &str, force: bool) {
+        let q = q.trim().to_string();
         if q.is_empty() {
             self.search_submitted.clear();
             self.search_results.clear();
@@ -1781,6 +1860,8 @@ impl StreamFastApp {
             self.latest_search.store(self.search_gen, Ordering::Relaxed);
             return;
         }
+        let route = self.search_route();
+        self.search_route = route;
         if self.search_submitted != q {
             self.show_local_results(&q);
         }
@@ -1788,30 +1869,85 @@ impl StreamFastApp {
         let sgen = self.search_gen;
         self.latest_search.store(sgen, Ordering::Relaxed);
         self.tmdb_searching = false;
-        if !force && self.title_index.is_fresh(&q, Instant::now()) {
-            self.search_loading = false;
-            self.search_tmdb_titles(&q, sgen, ctx);
-            return;
+        match route {
+            SearchRoute::Both => {
+                if !force && self.title_index.is_fresh(&q, Instant::now()) {
+                    self.search_loading = false;
+                    self.search_tmdb_titles(&q, sgen, ctx);
+                    return;
+                }
+                let Some(client) = self.client.clone() else {
+                    self.search_tmdb_titles(&q, sgen, ctx);
+                    return;
+                };
+                let catalogs = self
+                    .manifest
+                    .as_ref()
+                    .map(|m| m.search_catalogs.clone())
+                    .unwrap_or_default();
+                self.search_submitted = q.clone();
+                self.search_loading = true;
+                self.search_error = None;
+                self.search_tmdb_titles(&q, sgen, ctx);
+                self.spawn_instance_search(ctx, client, q, sgen, catalogs);
+            }
+            SearchRoute::Instance => {
+                if !force && self.title_index.is_fresh(&q, Instant::now()) {
+                    self.search_loading = false;
+                    return;
+                }
+                let Some(client) = self.client.clone() else {
+                    return;
+                };
+                let catalogs = self
+                    .manifest
+                    .as_ref()
+                    .map(|m| m.search_catalogs.clone())
+                    .unwrap_or_default();
+                self.search_submitted = q.clone();
+                self.search_loading = true;
+                self.search_error = None;
+                self.spawn_instance_search(ctx, client, q, sgen, catalogs);
+            }
+            SearchRoute::Tmdb => {
+                self.search_submitted = q.clone();
+                self.search_loading = false;
+                self.search_error = None;
+                let now = Instant::now();
+                // Known results come before a pause: a refused start must not hide them.
+                if self.tmdb_index.is_fresh(&q, now) {
+                    return;
+                }
+                if q.chars().count() < 2 {
+                    return;
+                }
+                if self.tmdb_searches.paused_for(now).is_some() {
+                    self.search_error = Some(TMDB_LIMITED_MSG.to_string());
+                    return;
+                }
+                self.search_tmdb_titles(&q, sgen, ctx);
+            }
+            SearchRoute::WaitKey => {
+                self.search_submitted = q.clone();
+                self.search_loading = false;
+                self.search_error = None;
+            }
+            SearchRoute::CannotOpen => {
+                self.search_submitted = q.clone();
+                self.search_loading = false;
+                self.search_error = Some(TMDB_CANNOT_OPEN_MSG.to_string());
+            }
         }
-        let Some(client) = self.client.clone() else {
-            self.search_tmdb_titles(&q, sgen, ctx);
-            return;
-        };
-        let catalogs = self
-            .manifest
-            .as_ref()
-            .map(|m| m.search_catalogs.clone())
-            .unwrap_or_default();
+    }
 
-        self.search_submitted = q.clone();
-        self.search_loading = true;
-        self.search_error = None;
-        self.show_detail_modal = false;
-        self.show_versions_modal = false;
-        if self.view != View::Browse {
-            self.view = View::Browse;
-        }
-
+    fn spawn_instance_search(
+        &mut self,
+        ctx: &egui::Context,
+        client: Arc<AioStreamsClient>,
+        q: String,
+        sgen: u64,
+        catalogs: Vec<crate::types::CatalogRef>,
+    ) {
         let tx = self.tx.clone();
         let thread_ctx = ctx.clone();
         let latest = Arc::clone(&self.latest_search);
@@ -1820,7 +1956,6 @@ impl StreamFastApp {
         let owner_part = owner.clone();
         let tx_part = tx.clone();
         let ctx_part = thread_ctx.clone();
-        self.search_tmdb_titles(&q, sgen, ctx);
         thread::spawn(move || {
             // Typing starts a new search after every 180 ms pause, and a replaced
             // search must stop asking catalogs.
@@ -3176,6 +3311,9 @@ impl StreamFastApp {
                         }
                         SearchEnd::Limited(d) => {
                             self.tmdb_searches.pause(d, Instant::now());
+                            if self.search_route() == SearchRoute::Tmdb && gen == self.search_gen {
+                                self.search_error = Some(TMDB_LIMITED_MSG.to_string());
+                            }
                         }
                         SearchEnd::Rejected => {
                             if read == self.tmdb_read {
@@ -3183,7 +3321,12 @@ impl StreamFastApp {
                                 self.tmdb_client = None;
                             }
                         }
-                        SearchEnd::Failed | SearchEnd::Replaced => {}
+                        SearchEnd::Failed => {
+                            if self.search_route() == SearchRoute::Tmdb && gen == self.search_gen {
+                                self.search_error = Some(TMDB_FAILED_MSG.to_string());
+                            }
+                        }
+                        SearchEnd::Replaced => {}
                     }
                 }
                 _ => {}
@@ -3194,6 +3337,13 @@ impl StreamFastApp {
         self.save_series_if_idle(ctx);
         self.release_held_series_if_clear(ctx);
         self.update_search_ready();
+        let route = self.search_route();
+        if route != self.search_route {
+            self.search_route = route;
+            if !self.search_submitted.is_empty() {
+                self.refresh_open_search(ctx);
+            }
+        }
     }
 
     fn poll_player(&mut self, ctx: &egui::Context) -> PlayerStatus {
@@ -3525,7 +3675,11 @@ impl StreamFastApp {
         };
         let settings = self.view != View::Login;
         let loading = self.view != View::Profiles
-            && (self.is_loading() || self.search_loading || self.tmdb_searching);
+            && (self.is_loading()
+                || self.search_loading
+                || self.tmdb_searching
+                || (self.search_route() == SearchRoute::WaitKey
+                    && !self.search_submitted.is_empty()));
         let search = if show_nav {
             Some(&mut self.search_query)
         } else {
@@ -3881,6 +4035,7 @@ impl StreamFastApp {
                     } else if self.search_loading
                         || self.search_last_change.is_some()
                         || self.tmdb_searching
+                        || self.search_route() == SearchRoute::WaitKey
                     {
                         page_message(
                             ui,
@@ -3891,10 +4046,17 @@ impl StreamFastApp {
                     } else if let Some(ref err) = self.search_error {
                         page_message(ui, PageMessage::Error, err, pad);
                     } else {
+                        let empty_text = if self.search_route() == SearchRoute::Tmdb
+                            && self.search_submitted.chars().count() < 2
+                        {
+                            TMDB_SHORT_MSG
+                        } else {
+                            "Nessun risultato trovato."
+                        };
                         page_message(
                             ui,
                             PageMessage::Empty,
-                            "Nessun risultato trovato.",
+                            empty_text,
                             pad,
                         );
                     }
@@ -6921,6 +7083,7 @@ mod tests {
             search_results: Vec::new(),
             search_error: None,
             search_gen: 0,
+            search_route: SearchRoute::Both,
             latest_search: Arc::new(AtomicU64::new(0)),
             title_index: TitleIndex::default(),
             tmdb_index: TitleIndex::default(),
@@ -6947,6 +7110,7 @@ mod tests {
             poster_labels_enabled: true,
             prepare_ahead: true,
             tmdb_filters: TmdbFilters::default(),
+            search_source: SearchSource::default(),
             tmdb_languages_open: false,
             tmdb_genres_open: false,
             settings_tab: 0,
@@ -12192,6 +12356,7 @@ mod tests {
             poster_labels_enabled: None,
             prepare_ahead: None,
             tmdb_filters: Default::default(),
+            search_source: Default::default(),
         }
     }
 

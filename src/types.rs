@@ -81,6 +81,27 @@ impl From<TmdbFiltersRepr> for TmdbFilters {
     }
 }
 
+/// Where typing a search looks: both sources, only TMDB, or only the AIOStreams instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(from = "String", rename_all = "lowercase")]
+pub enum SearchSource {
+    #[default]
+    Both,
+    Tmdb,
+    AioStreams,
+}
+
+impl From<String> for SearchSource {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "both" => SearchSource::Both,
+            "tmdb" => SearchSource::Tmdb,
+            "aiostreams" => SearchSource::AioStreams,
+            _ => SearchSource::Both,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AioConfig {
     pub base_url: String,
@@ -105,6 +126,8 @@ pub struct AioConfig {
     pub prepare_ahead: Option<bool>,
     #[serde(default)]
     pub tmdb_filters: TmdbFilters,
+    #[serde(default)]
+    pub search_source: SearchSource,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

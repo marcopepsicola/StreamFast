@@ -77,6 +77,7 @@ impl MockJellyfinServer {
             poster_labels_enabled: None,
             prepare_ahead: None,
             tmdb_filters: Default::default(),
+            search_source: Default::default(),
         })
     }
 }
@@ -212,6 +213,7 @@ fn jellyfin_test_client(base_url: String) -> AioStreamsClient {
         poster_labels_enabled: None,
         prepare_ahead: None,
         tmdb_filters: Default::default(),
+        search_source: Default::default(),
     })
 }
 
@@ -281,6 +283,7 @@ impl ScriptedJellyfinServer {
             poster_labels_enabled: None,
             prepare_ahead: None,
             tmdb_filters: Default::default(),
+            search_source: Default::default(),
         })
     }
 }
@@ -778,6 +781,7 @@ fn test_stremio_behavior_hints_and_description() {
             poster_labels_enabled: None,
             prepare_ahead: None,
             tmdb_filters: Default::default(),
+            search_source: Default::default(),
     });
     let streams = client.fetch_streams("movie", "tt123").expect("stremio streams");
     handle.join().unwrap();
@@ -913,6 +917,7 @@ fn test_m2_cover_art_only_m3_ddp_boundaries_and_m4_audio_codec_channel_pairing()
             poster_labels_enabled: None,
             prepare_ahead: None,
             tmdb_filters: Default::default(),
+            search_source: Default::default(),
     });
     let streams = client.fetch_streams("movie", "m_edge").expect("PlaybackInfo");
     stop.store(true, Ordering::Relaxed);
@@ -1007,6 +1012,7 @@ fn test_jellyfin_resume_position_ticks_for_movie_and_episode() {
         poster_labels_enabled: None,
         prepare_ahead: None,
         tmdb_filters: Default::default(),
+        search_source: Default::default(),
     });
     let resume = client
         .fetch_continue_watching(None)
@@ -1109,6 +1115,7 @@ fn test_fetch_resume_list_keeps_all_positive_positions() {
         poster_labels_enabled: None,
         prepare_ahead: None,
         tmdb_filters: Default::default(),
+        search_source: Default::default(),
     });
     let list = client.fetch_resume_list(None).expect("resume list");
     assert_eq!(list.items.len(), 2);
@@ -1431,6 +1438,7 @@ fn test_strict_profile_sessions_refuse_leak_and_keep_lenient_fallback() {
             poster_labels_enabled: None,
             prepare_ahead: None,
             tmdb_filters: Default::default(),
+            search_source: Default::default(),
         })
     };
 
@@ -1493,6 +1501,7 @@ fn test_playback_reports_on_stremio_address_connect_nowhere() {
         poster_labels_enabled: None,
         prepare_ahead: None,
         tmdb_filters: Default::default(),
+        search_source: Default::default(),
     });
     assert!(client.report_playback_started("m1", 10.0, 100.0).is_ok());
     assert!(client.report_playback_progress("m1", 20.0, 100.0, false).is_ok());
