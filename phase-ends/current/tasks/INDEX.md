@@ -14,3 +14,4 @@ T17 | done | Ricerca istantanea sui cataloghi: risultati a ogni lettera, senza s
 T16 | done | Avvio istantaneo: profili e Home subito da ciò che è salvato sul PC, poi aggiornati | - | tasks/T16.md | logs/T16.md | -
 T15 | done | Scheda delle serie: aprirsi sulla stagione e sull'episodio a cui si è arrivati, con gli episodi subito | - | tasks/T15.md | logs/T15.md | R2.5-007
 T14 | done | Flussi pronti dalla scheda: versioni cercate e primo flusso preparato prima di premere Riproduci | - | tasks/T14.md | logs/T14.md | R2.5-008,R2.5-009
+T10 | review | Confronto prima e dopo: guardare ogni schermata e mostrarle allo sviluppatore | - | tasks/T10.md | logs/T10.md | -
