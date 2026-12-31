@@ -206,7 +206,7 @@ impl TitleSearch {
             Fetched::Body(body) => body,
             Fetched::Limited(d) => return SearchEnd::Limited(d),
             Fetched::Rejected => return SearchEnd::Rejected,
-            Fetched::Failed => return SearchEnd::Failed,
+            Fetched::Failed | Fetched::Missing => return SearchEnd::Failed,
         };
         if !wanted() {
             return SearchEnd::Replaced;
@@ -698,7 +698,7 @@ fn run_ask(
         }
         Fetched::Limited(d) => AskOutcome::Limited(d),
         Fetched::Rejected => AskOutcome::Rejected,
-        Fetched::Failed => AskOutcome::Skipped,
+        Fetched::Failed | Fetched::Missing => AskOutcome::Skipped,
     };
     {
         let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());

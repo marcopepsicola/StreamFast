@@ -3,6 +3,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ureq::Agent;
 
@@ -64,6 +65,41 @@ pub enum Outcome {
     Answer(Answer),
     Limited(Duration),
     Rejected,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum FactsQuery {
+    Find { series: bool, imdb_id: String },
+    Title { series: bool, tmdb_id: String },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TitleDates {
+    #[serde(default)]
+    pub release_date: Option<String>,
+    #[serde(default)]
+    pub last_episode_date: Option<String>,
+    #[serde(default)]
+    pub directors: Vec<String>,
+    #[serde(default)]
+    pub cast: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FactsAnswer {
+    TmdbId(Option<String>),
+    Dates(TitleDates),
+}
+
+/// Outcomes for poster facts. Unlike `Outcome`, where a network error counts
+/// as "nothing" for the session, the facts answer is kept on disk for days,
+/// so `Failed` must stay apart from "nothing".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FactsOutcome {
+    Answer(FactsAnswer),
+    Limited(Duration),
+    Rejected,
+    Failed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -274,6 +310,83 @@ pub fn choose_find(series: bool, body: &Value) -> Option<String> {
         .find_map(|element| element.get("id").and_then(parse_id_value))
 }
 
+/// Keeps a date only when it is a real `YYYY-MM-DD` calendar date.
+fn facts_date(value: Option<&Value>) -> Option<String> {
+    let text = value?.as_str()?;
+    if text.len() == 10 && crate::tmdb_titles::days_between(text, text).is_some() {
+        Some(text.to_string())
+    } else {
+        None
+    }
+}
+
+fn clean_names<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for name in names {
+        let name = name.trim();
+        if name.is_empty() || name.contains("://") || out.iter().any(|n| n == name) {
+            continue;
+        }
+        out.push(name.to_string());
+    }
+    out
+}
+
+fn facts_directors(body: &Value) -> Vec<String> {
+    let Some(crew) = body
+        .get("credits")
+        .and_then(|credits| credits.get("crew"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let names = crew
+        .iter()
+        .filter(|entry| entry.get("job").and_then(Value::as_str) == Some("Director"))
+        .filter_map(|entry| entry.get("name").and_then(Value::as_str));
+    clean_names(names)
+}
+
+fn facts_cast(body: &Value) -> Vec<String> {
+    let Some(cast) = body
+        .get("credits")
+        .and_then(|credits| credits.get("cast"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let mut ordered: Vec<(Option<i64>, &Value)> = cast
+        .iter()
+        .map(|entry| (entry.get("order").and_then(Value::as_i64), entry))
+        .collect();
+    ordered.sort_by_key(|(order, _)| (order.is_none(), order.unwrap_or(0)));
+    let names = ordered
+        .iter()
+        .filter_map(|(_, entry)| entry.get("name").and_then(Value::as_str));
+    clean_names(names).into_iter().take(5).collect()
+}
+
+fn facts_from_body(series: bool, body: &Value) -> TitleDates {
+    if series {
+        TitleDates {
+            release_date: facts_date(body.get("first_air_date")),
+            last_episode_date: facts_date(
+                body.get("last_episode_to_air")
+                    .and_then(|last| last.get("air_date")),
+            ),
+            directors: Vec::new(),
+            cast: Vec::new(),
+        }
+    } else {
+        TitleDates {
+            release_date: facts_date(body.get("release_date")),
+            last_episode_date: None,
+            directors: facts_directors(body),
+            cast: facts_cast(body),
+        }
+    }
+}
+
 fn retry_after(value: Option<&str>) -> Duration {
     let secs = match value.map(str::trim).and_then(|s| s.parse::<i128>().ok()) {
         Some(n) => n.clamp(5, 300) as u64,
@@ -290,6 +403,7 @@ enum Raw {
 
 pub(crate) enum Fetched {
     Body(Value),
+    Missing,
     Limited(Duration),
     Rejected,
     Failed,
@@ -326,7 +440,9 @@ impl TmdbClient {
                     }
                     Fetched::Limited(d) => Outcome::Limited(d),
                     Fetched::Rejected => Outcome::Rejected,
-                    Fetched::Failed => Outcome::Answer(Answer::FoundTmdbId(None)),
+                    Fetched::Failed | Fetched::Missing => {
+                        Outcome::Answer(Answer::FoundTmdbId(None))
+                    }
                 }
             }
             Query::Title { series, tmdb_id } => {
@@ -346,7 +462,7 @@ impl TmdbClient {
                     }),
                     Fetched::Limited(d) => Outcome::Limited(d),
                     Fetched::Rejected => Outcome::Rejected,
-                    Fetched::Failed => Outcome::Answer(Answer::Images {
+                    Fetched::Failed | Fetched::Missing => Outcome::Answer(Answer::Images {
                         logo: None,
                         backdrop: None,
                     }),
@@ -369,7 +485,54 @@ impl TmdbClient {
                     }
                     Fetched::Limited(d) => Outcome::Limited(d),
                     Fetched::Rejected => Outcome::Rejected,
-                    Fetched::Failed => Outcome::Answer(Answer::Still(None)),
+                    Fetched::Failed | Fetched::Missing => Outcome::Answer(Answer::Still(None)),
+                }
+            }
+        }
+    }
+
+    pub fn ask_facts(&self, query: &FactsQuery) -> FactsOutcome {
+        match query {
+            FactsQuery::Find { series, imdb_id } => {
+                if !valid_imdb_id(imdb_id) {
+                    return FactsOutcome::Answer(FactsAnswer::TmdbId(None));
+                }
+                let path = format!("/3/find/{imdb_id}?external_source=imdb_id");
+                match self.get_json(&path) {
+                    Fetched::Body(body) => {
+                        if !body.is_object() {
+                            return FactsOutcome::Failed;
+                        }
+                        FactsOutcome::Answer(FactsAnswer::TmdbId(choose_find(*series, &body)))
+                    }
+                    Fetched::Missing => FactsOutcome::Answer(FactsAnswer::TmdbId(None)),
+                    Fetched::Limited(d) => FactsOutcome::Limited(d),
+                    Fetched::Rejected => FactsOutcome::Rejected,
+                    Fetched::Failed => FactsOutcome::Failed,
+                }
+            }
+            FactsQuery::Title { series, tmdb_id } => {
+                if !valid_tmdb_id(tmdb_id) {
+                    return FactsOutcome::Answer(FactsAnswer::Dates(TitleDates::default()));
+                }
+                let path = if *series {
+                    format!("/3/tv/{tmdb_id}")
+                } else {
+                    format!("/3/movie/{tmdb_id}?append_to_response=credits")
+                };
+                match self.get_json(&path) {
+                    Fetched::Body(body) => {
+                        if !body.is_object() {
+                            return FactsOutcome::Failed;
+                        }
+                        FactsOutcome::Answer(FactsAnswer::Dates(facts_from_body(*series, &body)))
+                    }
+                    Fetched::Missing => {
+                        FactsOutcome::Answer(FactsAnswer::Dates(TitleDates::default()))
+                    }
+                    Fetched::Limited(d) => FactsOutcome::Limited(d),
+                    Fetched::Rejected => FactsOutcome::Rejected,
+                    Fetched::Failed => FactsOutcome::Failed,
                 }
             }
         }
@@ -444,6 +607,7 @@ fn finish_raw(raw: Raw) -> Fetched {
         Raw::Body(value) => Fetched::Body(value),
         Raw::Status(429, retry) => Fetched::Limited(retry_after(retry.as_deref())),
         Raw::Status(401, _) => Fetched::Rejected,
+        Raw::Status(404, _) => Fetched::Missing,
         _ => Fetched::Failed,
     }
 }

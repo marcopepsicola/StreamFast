@@ -951,6 +951,14 @@ struct ServerState {
     tmdb_keys: Mutex<TmdbKeys>,
     tmdb_limited: AtomicBool,
     tmdb_rejects: AtomicBool,
+    /// Bodies answering `/3/tv/{id}` or `/3/movie/{id}` instead of the default.
+    tmdb_titles: Mutex<HashMap<(bool, String), Value>>,
+    /// Answers for `/3/find/{imdb_id}` ids not in the dataset.
+    tmdb_found: Mutex<HashMap<(bool, String), Option<String>>>,
+    open_tmdb_facts: AtomicUsize,
+    max_open_tmdb_facts: AtomicUsize,
+    tmdb_facts_delay_nanos: AtomicU64,
+    fail_tmdb_facts_requests: AtomicUsize,
     rotate_tokens: AtomicBool,
     login_seq: AtomicU64,
     issued_tokens: Mutex<HashMap<String, String>>,
@@ -1020,6 +1028,10 @@ impl ServerState {
 
     fn watched_delay(&self) -> Duration {
         Duration::from_nanos(self.watched_delay_nanos.load(Ordering::Acquire))
+    }
+
+    fn tmdb_facts_delay(&self) -> Duration {
+        Duration::from_nanos(self.tmdb_facts_delay_nanos.load(Ordering::Acquire))
     }
 
     fn catalog_size(&self) -> usize {
@@ -1092,6 +1104,23 @@ impl ServerState {
             }
         }
     }
+
+    /// True when a TMDB title facts request must answer 500; counts down the configured failures.
+    fn take_tmdb_facts_failure(&self) -> bool {
+        loop {
+            let current = self.fail_tmdb_facts_requests.load(Ordering::Acquire);
+            if current == 0 {
+                return false;
+            }
+            if self
+                .fail_tmdb_facts_requests
+                .compare_exchange(current, current - 1, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return true;
+            }
+        }
+    }
 }
 
 pub struct MockJellyfinServer {
@@ -1134,6 +1163,12 @@ impl MockJellyfinServer {
             tmdb_keys: Mutex::new(TmdbKeys::Both),
             tmdb_limited: AtomicBool::new(false),
             tmdb_rejects: AtomicBool::new(false),
+            tmdb_titles: Mutex::new(HashMap::new()),
+            tmdb_found: Mutex::new(HashMap::new()),
+            open_tmdb_facts: AtomicUsize::new(0),
+            max_open_tmdb_facts: AtomicUsize::new(0),
+            tmdb_facts_delay_nanos: AtomicU64::new(0),
+            fail_tmdb_facts_requests: AtomicUsize::new(0),
             rotate_tokens: AtomicBool::new(false),
             login_seq: AtomicU64::new(0),
             issued_tokens: Mutex::new(HashMap::new()),
@@ -1244,6 +1279,9 @@ impl MockJellyfinServer {
         self.state
             .max_open_image_requests
             .store(0, Ordering::SeqCst);
+        self.state
+            .max_open_tmdb_facts
+            .store(0, Ordering::SeqCst);
     }
 
     pub fn max_open_image_requests(&self) -> usize {
@@ -1269,6 +1307,42 @@ impl MockJellyfinServer {
 
     pub fn set_tmdb_rejects(&self, on: bool) {
         self.state.tmdb_rejects.store(on, Ordering::Release);
+    }
+
+    /// Answers `/3/tv/{id}` or `/3/movie/{id}` with `body` instead of the default,
+    /// also for an id not in the dataset.
+    pub fn set_tmdb_title(&self, series: bool, tmdb_id: &str, body: Value) {
+        self.state
+            .tmdb_titles
+            .lock()
+            .unwrap()
+            .insert((series, tmdb_id.to_string()), body);
+    }
+
+    /// Answers `/3/find/{imdb_id}` for an id not in the dataset; `None` gives empty lists.
+    pub fn set_tmdb_found(&self, series: bool, imdb_id: &str, tmdb_id: Option<&str>) {
+        self.state
+            .tmdb_found
+            .lock()
+            .unwrap()
+            .insert((series, imdb_id.to_string()), tmdb_id.map(str::to_string));
+    }
+
+    /// While set, `/3/tv/{id}` and `/3/movie/{id}` wait before answering.
+    pub fn set_tmdb_facts_delay(&self, delay: Duration) {
+        let nanos = delay.as_nanos().min(u64::MAX as u128) as u64;
+        self.state.tmdb_facts_delay_nanos.store(nanos, Ordering::Release);
+    }
+
+    /// The next `n` `/3/tv/{id}` and `/3/movie/{id}` requests answer 500.
+    pub fn fail_next_tmdb_facts(&self, n: usize) {
+        self.state.fail_tmdb_facts_requests.store(n, Ordering::Release);
+    }
+
+    pub fn max_open_tmdb_facts(&self) -> usize {
+        self.state
+            .max_open_tmdb_facts
+            .load(Ordering::SeqCst)
     }
 
     pub fn set_rotate_tokens(&self, rotate: bool) {
@@ -3089,6 +3163,15 @@ fn dispatch_tmdb(state: &ServerState, target: &str, path: &str) -> Action {
         };
     }
 
+    if parts.len() == 3 && parts[0] == "3" && (parts[1] == "movie" || parts[1] == "tv") {
+        let series = parts[1] == "tv";
+        let open = state.open_tmdb_facts.fetch_add(1, Ordering::SeqCst) + 1;
+        state.max_open_tmdb_facts.fetch_max(open, Ordering::SeqCst);
+        let action = tmdb_title_facts(state, target, series, parts[2]);
+        state.open_tmdb_facts.fetch_sub(1, Ordering::SeqCst);
+        return action;
+    }
+
     if parts.len() == 8
         && parts[0] == "3"
         && parts[1] == "tv"
@@ -3156,10 +3239,100 @@ fn dispatch_tmdb(state: &ServerState, target: &str, path: &str) -> Action {
             };
             return Action::Response(HttpResponse::json("200 OK", body));
         }
+        let found = state.tmdb_found.lock().unwrap();
+        let movie_entry = found.get(&(false, parts[2].to_string()));
+        let tv_entry = found.get(&(true, parts[2].to_string()));
+        if movie_entry.is_some() || tv_entry.is_some() {
+            let results = |entry: Option<&Option<String>>| -> Value {
+                match entry {
+                    Some(Some(id)) => json!([{"id": tmdb_id_value(id)}]),
+                    _ => json!([]),
+                }
+            };
+            let body = json!({
+                "movie_results": results(movie_entry),
+                "tv_results": results(tv_entry),
+            });
+            return Action::Response(HttpResponse::json("200 OK", body));
+        }
         return Action::Response(tmdb_not_found());
     }
 
     Action::Response(tmdb_not_found())
+}
+
+fn tmdb_title_facts(state: &ServerState, target: &str, series: bool, tmdb_id: &str) -> Action {
+    let delay = state.tmdb_facts_delay();
+    if !delay.is_zero() {
+        thread::sleep(delay);
+    }
+    if state.take_tmdb_facts_failure() {
+        return Action::Response(HttpResponse::json(
+            "500 Internal Server Error",
+            json!({"error": "mock tmdb facts failure"}),
+        ));
+    }
+    let wants_credits =
+        query_param(target, "append_to_response").is_some_and(|v| v.contains("credits"));
+    let override_body = state
+        .tmdb_titles
+        .lock()
+        .unwrap()
+        .get(&(series, tmdb_id.to_string()))
+        .cloned();
+    if let Some(mut body) = override_body {
+        if !series && !wants_credits {
+            if let Value::Object(map) = &mut body {
+                map.remove("credits");
+            }
+        }
+        return Action::Response(HttpResponse::json("200 OK", body));
+    }
+    let dataset = &state.assets.dataset;
+    let wanted = if series {
+        ItemKind::Series
+    } else {
+        ItemKind::Movie
+    };
+    let Some(item) = dataset
+        .by_tmdb
+        .get(tmdb_id)
+        .and_then(|item_id| dataset.items.get(item_id))
+        .filter(|it| it.kind == wanted)
+    else {
+        return Action::Response(tmdb_not_found());
+    };
+    let body = if series {
+        if item.id == SERIES_WITH_LOGO {
+            let first_air_date = item
+                .premiere_date
+                .as_deref()
+                .and_then(|date| date.get(..10))
+                .unwrap_or("");
+            let last_episode = crate::tmdb_titles::date_from_days(utc_today_days() - 3);
+            json!({
+                "id": tmdb_id_value(&item.tmdb_id),
+                "first_air_date": first_air_date,
+                "last_episode_to_air": {"air_date": last_episode},
+            })
+        } else {
+            json!({
+                "id": tmdb_id_value(&item.tmdb_id),
+                "first_air_date": "",
+                "last_episode_to_air": null,
+            })
+        }
+    } else {
+        let mut body = json!({
+            "id": tmdb_id_value(&item.tmdb_id),
+            "release_date": "",
+        });
+        if wants_credits {
+            body["credits"] = json!({"cast": [], "crew": []});
+        }
+        body
+    };
+    Action::Response(HttpResponse::json("200 OK", body))
 }
 
 #[cfg(test)]
