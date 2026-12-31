@@ -243,6 +243,7 @@ pub fn loading_line(ui: &mut egui::Ui, text: &str) -> Response {
             Pos2::new(rect.left(), rect.center().y - SPINNER * 0.5),
             Vec2::splat(SPINNER),
         );
+        // style-ok: loading line uses the restyled egui Spinner at SPINNER size
         egui::Spinner::new()
             .size(SPINNER)
             .color(TEXT_MUTED)

@@ -219,12 +219,11 @@ fn continue_card_renders_progress_title_and_subtitle() {
 }
 
 #[test]
-fn gradient_helpers_paint_horizontal_and_vertical_meshes() {
+fn gradient_helper_paints_vertical_mesh() {
     let (_, output) = run_frame(|ctx| {
         let painter = ctx.layer_painter(LayerId::new(Order::Background, Id::new("grad")));
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 50.0));
         paint_vertical_gradient(&painter, rect, ACCENT, BG);
-        paint_horizontal_gradient(&painter, rect, SURFACE, BG);
     });
     let shapes = shapes_of(&output);
     let meshes = shapes
@@ -234,16 +233,13 @@ fn gradient_helpers_paint_horizontal_and_vertical_meshes() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(meshes.len(), 2);
+    assert_eq!(meshes.len(), 1);
     assert_eq!(meshes[0].vertices.len(), 4);
     assert_eq!(meshes[0].indices.len(), 6);
     // Vertical: top row has top color, bottom row has bottom color.
     assert_eq!(meshes[0].vertices[0].pos.y, 0.0);
     assert_eq!(meshes[0].vertices[0].color, ACCENT);
     assert_eq!(meshes[0].vertices[3].color, BG);
-    // Horizontal: left vertices get left color, right get right color.
-    assert_eq!(meshes[1].vertices[0].color, SURFACE);
-    assert_eq!(meshes[1].vertices[1].color, BG);
 }
 
 #[test]

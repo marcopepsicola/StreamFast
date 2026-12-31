@@ -9,6 +9,7 @@ use crate::theme::*;
 use super::paint::{one_line, paint_focus, paint_focus_outside, paint_inset_stroke};
 
 fn font(size: f32) -> FontId {
+    // style-ok: font helper receives the text size from its caller
     FontId::new(size, egui::FontFamily::Proportional)
 }
 
@@ -73,6 +74,7 @@ pub fn check_box(ui: &mut egui::Ui, checked: &mut bool, label: &str) -> Response
             let text = egui::RichText::new(label)
                 .font(font(FONT_BODY))
                 .color(TEXT_PRIMARY);
+            // style-ok: check_box wraps egui Checkbox with the restyled box
             ui.add(egui::Checkbox::new(checked, text))
         })
         .inner;
@@ -100,6 +102,7 @@ fn style_slider(ui: &mut egui::Ui) {
     v.slider_trailing_fill = true;
     v.handle_shape = egui::style::HandleShape::Circle;
     v.selection.bg_fill = BUTTON_LIGHT;
+    // style-ok: slider rail radius is half the rail height
     let rounding = Rounding::same(SLIDER_RAIL * 0.5);
     for w in [
         &mut v.widgets.inactive,
@@ -122,6 +125,7 @@ fn style_slider(ui: &mut egui::Ui) {
 fn style_drag(ui: &mut egui::Ui) {
     ui.style_mut()
         .text_styles
+        // style-ok: drag value restyles the Button text style slot
         .insert(egui::TextStyle::Button, font(FONT_BODY));
     let rounding = Rounding::same(RADIUS_CONTROL);
     let v = ui.visuals_mut();
@@ -152,6 +156,7 @@ fn paint_slider<N: egui::emath::Numeric>(
     enabled: bool,
 ) -> Response {
     ui.spacing_mut().slider_width = width;
+    // style-ok: slider wraps egui Slider with our restyled rail
     let response = ui.add(egui::Slider::new(&mut *value, range).show_value(false));
     let v = value.to_f64();
     let t = if end == start {
@@ -223,6 +228,7 @@ pub fn slider<N: egui::emath::Numeric>(
                 .scope(|ui| {
                     ui.visuals_mut().selection = selection;
                     style_drag(ui);
+                    // style-ok: drag control wraps egui DragValue with our restyle
                     ui.add(egui::DragValue::new(&mut *value).range(range.clone()))
                 })
                 .inner;
@@ -319,6 +325,7 @@ pub fn text_field(ui: &mut egui::Ui, field: TextField, text: &mut String) -> Res
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
             );
             text_ui.shrink_clip_rect(inner);
+            // style-ok: text field wraps egui TextEdit with its own look
             let mut edit = egui::TextEdit::singleline(text)
                 .frame(false)
                 .margin(Margin::ZERO)
@@ -553,6 +560,7 @@ pub(super) fn select_body<S: AsRef<str>>(
                 Vec2::new(total, FIELD_HEIGHT),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
+                    // style-ok: select wraps egui ComboBox with the shared body
                     egui::ComboBox::from_id_salt(id_salt)
                         .width(total)
                         .selected_text(
@@ -594,6 +602,7 @@ pub(super) fn select_body<S: AsRef<str>>(
     } else {
         response
     };
+    // style-ok: ComboBox open state drives the select focus ring
     let open = egui::ComboBox::is_open(ui.ctx(), response.id);
     if enabled && !open && response.has_focus() && ui.is_rect_visible(response.rect) {
         paint_focus(ui.painter(), response.rect, RADIUS_BTN);

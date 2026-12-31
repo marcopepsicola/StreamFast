@@ -123,8 +123,7 @@ pub(super) fn paint_button_styled(
         let hovered = ui.is_enabled() && response.hovered();
         let fill = if hovered { bg_hover } else { bg };
 
-        let rounding = Rounding::same(RADIUS_BTN);
-        painter.rect_filled(rect, rounding, fill);
+        painter.rect_filled(rect, Rounding::same(RADIUS_BTN), fill);
 
         let label_max_w = (width - icon_extra - pad_x * 2.0).max(0.0);
         let galley = if natural.size().x <= label_max_w {

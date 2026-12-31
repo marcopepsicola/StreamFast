@@ -35,7 +35,7 @@ pub fn hero(
         return rect;
     }
     let painter = ui.painter().clone();
-    painter.rect_filled(rect, Rounding::ZERO, BG);
+    painter.rect_filled(rect, Rounding::same(SQUARE), BG);
 
     let text_x = rect.left() + pad;
     let max_text_w = (rect.width() * 0.42).min(540.0).max(320.0);
@@ -138,12 +138,14 @@ pub fn sheet_picture(
     if vis.width() <= 0.0 || vis.height() < 2.0 * RADIUS_WINDOW {
         return;
     }
+    // style-ok: header needs rounded top corners and square bottom corners
     let rounding = Rounding {
         nw: RADIUS_WINDOW,
         ne: RADIUS_WINDOW,
-        sw: 0.0,
-        se: 0.0,
+        sw: SQUARE,
+        se: SQUARE,
     };
+    // style-ok: rect_filled applies the per-corner header rounding computed above
     painter.rect_filled(vis, rounding, SURFACE_HOVER);
     if let Some(tex) = tex {
         let mut uv = cover_uv(tex.size_vec2(), full.size(), 0.20);
@@ -169,7 +171,7 @@ pub fn sheet_picture(
             Pos2::new(full.left(), full.bottom() - 1.5),
             Pos2::new(full.right(), full.bottom() + 1.5),
         ),
-        Rounding::ZERO,
+        Rounding::same(SQUARE),
         SURFACE,
     );
 }

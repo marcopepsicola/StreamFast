@@ -49,7 +49,7 @@ pub use items::{
     sidebar_item, tag, tag_strong, ListRow,
 };
 pub use notice::{notice, NoticeKind, NoticeResponse};
-pub use paint::{cover_uv, paint_horizontal_gradient, paint_texture_cover, paint_vertical_gradient};
+pub use paint::{cover_uv, paint_texture_cover, paint_vertical_gradient};
 pub use player::{
     overlay_button, overlay_icon_button, overlay_loading, overlay_select, paint_seek_bar,
     paint_steady_time, player_message,

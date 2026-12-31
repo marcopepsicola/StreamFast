@@ -25,22 +25,21 @@ pub(super) fn poster_card_impl(
     if ui.is_rect_visible(rect) {
         let hovered = ui.is_enabled() && response.hovered();
         let focused = ui.is_enabled() && response.has_focus();
-        let rounding = RADIUS_CARD;
         let painter = ui.painter();
         match art {
             Art::Gradient(top, bottom) => {
                 // Opaque two-colour placeholder: top fill, then a transparent->bottom fade over it.
-                painter.rect_filled(rect, Rounding::same(rounding), top);
-                paint_rounded_fade(painter, rect, rounding, bottom, 0.0);
+                painter.rect_filled(rect, Rounding::same(RADIUS_CARD), top);
+                paint_rounded_fade(painter, rect, RADIUS_CARD, bottom, 0.0);
             }
             Art::Texture(tex, align_y) => {
-                paint_texture_cover(painter, rect, tex, rounding, align_y);
+                paint_texture_cover(painter, rect, tex, RADIUS_CARD, align_y);
             }
             Art::Missing => {}
         }
         if hovered || focused {
             // Name scrim: covers only the lower 55% of the picture, clear above.
-            paint_rounded_fade(painter, rect, rounding, SCRIM_NAME, 1.0 - 0.55);
+            paint_rounded_fade(painter, rect, RADIUS_CARD, SCRIM_NAME, 1.0 - 0.55);
             if !name.is_empty() {
                 let font = FontId::new(FONT_CARD_TITLE, semi_family(ui.ctx()));
                 let max_w = (size.x - 2.0 * CARD_NAME_PAD).max(0.0);
@@ -68,13 +67,13 @@ pub(super) fn poster_card_impl(
             }
         }
         if let Some(p) = progress {
-            paint_progress(painter, rect, rounding, p);
+            paint_progress(painter, rect, RADIUS_CARD, p);
         }
         if hovered {
-            paint_inset_stroke(painter, rect, rounding, 2.0, TEXT_PRIMARY);
+            paint_inset_stroke(painter, rect, RADIUS_CARD, 2.0, TEXT_PRIMARY);
         }
         if focused {
-            paint_focus(painter, rect, rounding);
+            paint_focus(painter, rect, RADIUS_CARD);
         }
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -108,24 +107,23 @@ pub(super) fn continue_card_impl(
         let hovered = ui.is_enabled() && response.hovered();
         let focused = ui.is_enabled() && response.has_focus();
         let img_rect = Rect::from_min_size(rect.min, Vec2::new(width, img_h));
-        let rounding = RADIUS_CARD;
         let painter = ui.painter();
         match art {
             Art::Gradient(top, bottom) => {
                 // Opaque two-colour placeholder: top fill, then a transparent->bottom fade over it.
-                painter.rect_filled(img_rect, Rounding::same(rounding), top);
-                paint_rounded_fade(painter, img_rect, rounding, bottom, 0.0);
+                painter.rect_filled(img_rect, Rounding::same(RADIUS_CARD), top);
+                paint_rounded_fade(painter, img_rect, RADIUS_CARD, bottom, 0.0);
             }
             Art::Texture(tex, align_y) => {
-                paint_texture_cover(painter, img_rect, tex, rounding, align_y);
+                paint_texture_cover(painter, img_rect, tex, RADIUS_CARD, align_y);
             }
             Art::Missing => {
                 let bg = if hovered { SURFACE_HOVER } else { SURFACE };
-                painter.rect_filled(img_rect, Rounding::same(rounding), bg);
+                painter.rect_filled(img_rect, Rounding::same(RADIUS_CARD), bg);
             }
         }
         if let Some(p) = progress {
-            paint_progress(painter, img_rect, rounding, p);
+            paint_progress(painter, img_rect, RADIUS_CARD, p);
         }
         if hovered || focused {
             let center = img_rect.center();
@@ -138,7 +136,7 @@ pub(super) fn continue_card_impl(
             );
         }
         if hovered {
-            paint_inset_stroke(painter, img_rect, rounding, 2.0, TEXT_PRIMARY);
+            paint_inset_stroke(painter, img_rect, RADIUS_CARD, 2.0, TEXT_PRIMARY);
         }
         // Title + subtitle lines below the image, elided to the card width.
         let title_galley = one_line(painter, title, title_font, TEXT_PRIMARY, width);
@@ -148,7 +146,7 @@ pub(super) fn continue_card_impl(
         let sub_pos = Pos2::new(rect.left(), title_pos.y + title_h + CARD_LINE_GAP);
         painter.galley(sub_pos, sub_galley, TEXT_MUTED);
         if focused {
-            paint_focus(painter, img_rect, rounding);
+            paint_focus(painter, img_rect, RADIUS_CARD);
         }
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -242,13 +240,12 @@ fn missing_image_impl(
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     if ui.is_rect_visible(rect) {
         let hovered = ui.is_enabled() && response.hovered();
-        let rounding = RADIUS_CARD;
         let bg = if hovered { bg_hover } else { bg };
         let fg = if hovered { TEXT_PRIMARY } else { TEXT_MUTED };
         let painter = ui.painter();
-        painter.rect_filled(rect, Rounding::same(rounding), bg);
+        painter.rect_filled(rect, Rounding::same(RADIUS_CARD), bg);
         if hovered {
-            paint_inset_stroke(painter, rect, rounding, 2.0, TEXT_PRIMARY);
+            paint_inset_stroke(painter, rect, RADIUS_CARD, 2.0, TEXT_PRIMARY);
         }
         if !name.is_empty() {
             let font = FontId::new(FONT_CARD_TITLE, semi_family(ui.ctx()));
@@ -287,10 +284,10 @@ fn missing_image_impl(
             }
         }
         if let Some(p) = progress {
-            paint_progress(painter, rect, rounding, p);
+            paint_progress(painter, rect, RADIUS_CARD, p);
         }
         if ui.is_enabled() && response.has_focus() {
-            paint_focus(painter, rect, rounding);
+            paint_focus(painter, rect, RADIUS_CARD);
         }
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -349,6 +346,7 @@ pub fn rank_number(ui: &mut egui::Ui, rank: usize, height: f32) -> Response {
                 &text,
                 0.0,
                 egui::text::TextFormat {
+                    // style-ok: rank number font shrinks to fit the card bounds
                     font_id: FontId::new(font_size, bold_family(ui.ctx())),
                     extra_letter_spacing: spacing,
                     color: RANK_COLOR,

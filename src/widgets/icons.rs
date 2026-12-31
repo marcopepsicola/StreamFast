@@ -1,5 +1,7 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 
+use crate::theme::SQUARE;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
     Play,
@@ -36,23 +38,21 @@ pub fn draw_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32
             ));
         }
         Icon::Pause => {
-            let rounding = egui::Rounding::ZERO;
             painter.rect_filled(
                 Rect::from_min_max(p(0.25, 0.17), p(0.42, 0.83)),
-                rounding,
+                egui::Rounding::same(SQUARE),
                 color,
             );
             painter.rect_filled(
                 Rect::from_min_max(p(0.58, 0.17), p(0.75, 0.83)),
-                rounding,
+                egui::Rounding::same(SQUARE),
                 color,
             );
         }
         Icon::Volume | Icon::VolumeMuted => {
-            let rounding = egui::Rounding::ZERO;
             painter.rect_filled(
                 Rect::from_min_max(p(0.21, 0.37), p(0.38, 0.63)),
-                rounding,
+                egui::Rounding::same(SQUARE),
                 color,
             );
             painter.add(egui::Shape::convex_polygon(

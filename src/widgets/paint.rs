@@ -31,33 +31,6 @@ pub fn paint_vertical_gradient(
     painter.add(egui::Shape::mesh(mesh));
 }
 
-/// Paints a horizontal linear gradient over `rect` using a single egui mesh quad.
-pub fn paint_horizontal_gradient(
-    painter: &egui::Painter,
-    rect: Rect,
-    left: Color32,
-    right: Color32,
-) {
-    let mut mesh = egui::Mesh::default();
-    let white_uv = egui::epaint::WHITE_UV;
-    let corners = [
-        (rect.left_top(), left),
-        (rect.right_top(), right),
-        (rect.right_bottom(), right),
-        (rect.left_bottom(), left),
-    ];
-    for (pos, color) in corners {
-        mesh.vertices.push(egui::epaint::Vertex {
-            pos,
-            uv: white_uv,
-            color,
-        });
-    }
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    painter.add(egui::Shape::mesh(mesh));
-}
-
 /// UV rectangle used to cover-crop a texture into `rect_size`, preserving aspect ratio.
 /// `align_y` moves the vertical crop window: `0.5` is centered, `0.22` keeps more of the top.
 pub fn cover_uv(tex_size: Vec2, rect_size: Vec2, align_y: f32) -> Rect {
@@ -89,6 +62,7 @@ pub fn paint_texture_cover(
     let uv = cover_uv(tex.size_vec2(), rect.size(), align_y);
     painter.add(egui::epaint::RectShape {
         rect,
+        // style-ok: texture cover uses the caller's corner radius
         rounding: Rounding::same(rounding),
         fill: IMAGE_TINT,
         stroke: Stroke::NONE,
@@ -169,8 +143,10 @@ pub(super) fn paint_inset_stroke(
     width: f32,
     color: Color32,
 ) {
+    // style-ok: inset stroke shrinks the caller's corner radius
     painter.rect_stroke(
         rect.shrink(width * 0.5),
+        // style-ok: inset stroke radius subtracts half the stroke width
         Rounding::same((radius - width * 0.5).max(0.0)),
         Stroke::new(width, color),
     );
@@ -179,15 +155,19 @@ pub(super) fn paint_inset_stroke(
 /// Keyboard focus ring: `FOCUS_WIDTH` of TEXT_PRIMARY inside `rect`, then 1 px of BG inside it.
 pub(super) fn paint_focus(painter: &egui::Painter, rect: Rect, radius: f32) {
     let outer_w = FOCUS_WIDTH;
+    // style-ok: focus ring shrinks the caller's corner radius
     painter.rect_stroke(
         rect.shrink(outer_w * 0.5),
+        // style-ok: focus ring radius subtracts half the focus width
         Rounding::same((radius - outer_w * 0.5).max(0.0)),
         Stroke::new(outer_w, TEXT_PRIMARY),
     );
     let inner_w = 1.0_f32;
     let inner_inset = outer_w + inner_w * 0.5;
+    // style-ok: inner focus line shrinks the caller's corner radius
     painter.rect_stroke(
         rect.shrink(inner_inset),
+        // style-ok: inner focus radius subtracts the inner inset
         Rounding::same((radius - inner_inset).max(0.0)),
         Stroke::new(inner_w, BG),
     );
@@ -196,8 +176,10 @@ pub(super) fn paint_focus(painter: &egui::Painter, rect: Rect, radius: f32) {
 /// Keyboard focus ring just outside `rect`: `FOCUS_WIDTH` of TEXT_PRIMARY hugging its edge.
 pub(super) fn paint_focus_outside(painter: &egui::Painter, rect: Rect, radius: f32) {
     let half = FOCUS_WIDTH * 0.5;
+    // style-ok: outer focus ring expands the caller's corner radius
     painter.rect_stroke(
         rect.expand(half),
+        // style-ok: outer focus radius adds half the focus width
         Rounding::same(radius + half),
         Stroke::new(FOCUS_WIDTH, TEXT_PRIMARY),
     );
@@ -311,9 +293,11 @@ pub(super) fn paint_progress(painter: &egui::Painter, img_rect: Rect, radius: f3
         Pos2::new(img_rect.left(), img_rect.bottom() - PROGRESS_HEIGHT),
         img_rect.right_bottom(),
     );
+    // style-ok: progress corners follow the calling card's radius
     let rounding = Rounding::same(radius);
     painter
         .with_clip_rect(strip)
+        // style-ok: progress track uses the calling card's radius
         .rect_filled(img_rect, rounding, BAR_TRACK);
     if p > 0.0 {
         let fill_w = (img_rect.width() * p)
@@ -322,6 +306,7 @@ pub(super) fn paint_progress(painter: &egui::Painter, img_rect: Rect, radius: f3
         let fill_strip = Rect::from_min_size(strip.min, Vec2::new(fill_w, strip.height()));
         painter
             .with_clip_rect(fill_strip)
+            // style-ok: progress fill uses the calling card's radius
             .rect_filled(img_rect, rounding, ACCENT);
     }
 }

@@ -97,7 +97,6 @@ pub const SECTION_GAP: f32 = 32.0; // was 28.0
 pub const ROW_TITLE_GAP: f32 = 8.0; // was 14.0
 pub const CW_GAP: f32 = 16.0;
 pub const POSTER_GAP_DESKTOP: f32 = 14.0;
-pub const POSTER_GAP_COMPACT: f32 = 12.0;
 pub const POSTER_W: f32 = 188.0;
 pub const POSTER_H: f32 = 282.0;
 pub const LANDSCAPE_W: f32 = 304.0;

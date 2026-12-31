@@ -265,55 +265,54 @@ fn test_scanner_finds_icon_literals() {
 }
 
 #[test]
-fn test_no_character_used_as_icon_in_ui_and_home_view() {
-    let ui_src = include_str!("../../ui.rs");
-    let test_line = ui_src
-        .lines()
-        .position(|l| l.trim() == "mod tests {")
-        .expect("src/ui.rs must contain `mod tests {`");
-    let ui_head: String = ui_src
-        .lines()
-        .take(test_line)
-        .collect::<Vec<_>>()
-        .join("\n");
-    for (name, src) in [
-        ("src/ui.rs", ui_head.as_str()),
-        ("src/home_view.rs", include_str!("../../home_view.rs")),
-        (
-            "src/ui/settings_view.rs",
-            include_str!("../../ui/settings_view.rs"),
-        ),
-        (
-            "src/ui/detail_view.rs",
-            include_str!("../../ui/detail_view.rs"),
-        ),
-        (
-            "src/ui/versions_view.rs",
-            include_str!("../../ui/versions_view.rs"),
-        ),
-        (
-            "src/ui/catalog_view.rs",
-            include_str!("../../ui/catalog_view.rs"),
-        ),
-        (
-            "src/ui/login_view.rs",
-            include_str!("../../ui/login_view.rs"),
-        ),
-        (
-            "src/ui/profiles_view.rs",
-            include_str!("../../ui/profiles_view.rs"),
-        ),
+fn test_no_character_used_as_icon_anywhere_in_src() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    super::style_check::collect_rs_files(&root.join("src"), &mut files);
+    let test_mods = super::style_check::widget_test_mods(root);
+    let mut scanned: Vec<String> = Vec::new();
+    let mut report: Vec<String> = Vec::new();
+    for path in files {
+        let rel = path
+            .strip_prefix(root)
+            .expect("source file under the project root")
+            .to_string_lossy()
+            .replace('\\', "/");
+        if super::style_check::is_skipped(&rel, &test_mods) {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let tokens = super::style_check::tokenize(&source);
+        let cfg_test_ranges = super::style_check::cfg_test_line_ranges(&tokens);
+        let hits: Vec<(usize, String)> = scan_icon_literals(&source)
+            .into_iter()
+            .filter(|(line, _)| {
+                !cfg_test_ranges
+                    .iter()
+                    .any(|&(start, end)| *line >= start && *line <= end)
+            })
+            .collect();
+        scanned.push(rel.clone());
+        for (line, lit) in hits {
+            report.push(format!("{rel}:{line}: {lit:?}"));
+        }
+    }
+    for known in [
+        "src/ui/settings_view.rs",
+        "src/start_screen.rs",
+        "src/widgets/player.rs",
     ] {
-        let hits = scan_icon_literals(src);
         assert!(
-            hits.is_empty(),
-            "{name} uses a character as an icon: {}",
-            hits.iter()
-                .map(|(line, lit)| format!("line {line}: {lit:?}"))
-                .collect::<Vec<_>>()
-                .join(", ")
+            scanned.iter().any(|rel| rel == known),
+            "expected to read {known}, scanned {scanned:?}"
         );
     }
+    assert!(
+        report.is_empty(),
+        "a character is used as an icon:\n{}",
+        report.join("\n")
+    );
 }
 
 #[derive(Clone)]

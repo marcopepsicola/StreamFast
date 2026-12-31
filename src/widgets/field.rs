@@ -76,6 +76,7 @@ fn search_field_with_fill(
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         text_ui.shrink_clip_rect(inner);
+        // style-ok: search field wraps egui TextEdit with its own look
         egui::TextEdit::singleline(text)
             .frame(false)
             .margin(Margin::ZERO)

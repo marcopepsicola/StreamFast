@@ -144,7 +144,9 @@ pub fn paint_seek_bar(painter: &egui::Painter, bar: Rect, progress: f32, active:
         Pos2::new(bar.left(), bar.center().y - height * 0.5),
         Pos2::new(bar.right(), bar.center().y + height * 0.5),
     );
+    // style-ok: seek bar radius is half its own bar height
     let rounding = Rounding::same(height * 0.5);
+    // style-ok: seek bar track uses the bar's rounded radius
     painter.rect_filled(track, rounding, PLAYER_TRACK);
     let filled_w = track.width() * p;
     if filled_w > 0.0 {
@@ -152,6 +154,7 @@ pub fn paint_seek_bar(painter: &egui::Painter, bar: Rect, progress: f32, active:
             track.min,
             Pos2::new(track.left() + filled_w, track.bottom()),
         );
+        // style-ok: seek bar fill uses the bar's rounded radius
         painter.rect_filled(filled, rounding, ACCENT);
     }
     painter.circle_filled(

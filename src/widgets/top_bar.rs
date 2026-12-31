@@ -99,7 +99,7 @@ pub fn top_bar(ui: &mut egui::Ui, bar: TopBar<'_>) -> TopBarResponse {
         loading,
     } = bar;
     let painter = ui.painter().clone();
-    painter.rect_filled(rect, Rounding::ZERO, BG);
+    painter.rect_filled(rect, Rounding::same(SQUARE), BG);
     let pad = page_padding(width);
     let center_y = rect.center().y;
     let has_search = search.is_some();
@@ -318,11 +318,12 @@ pub fn top_bar(ui: &mut egui::Ui, bar: TopBar<'_>) -> TopBarResponse {
     }
     if loading {
         let spinner_rect = Rect::from_min_size(
-            Pos2::new(spinner_slot_right - 24.0, center_y - 8.0),
-            Vec2::splat(16.0),
+            Pos2::new(spinner_slot_right - 24.0, center_y - SPINNER * 0.5),
+            Vec2::splat(SPINNER),
         );
+        // style-ok: top bar loading indicator restyles egui Spinner at SPINNER size
         egui::Spinner::new()
-            .size(16.0)
+            .size(SPINNER)
             .color(TEXT_MUTED)
             .paint_at(ui, spinner_rect);
     }
@@ -366,11 +367,12 @@ pub fn top_bar(ui: &mut egui::Ui, bar: TopBar<'_>) -> TopBarResponse {
             resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         } else if ui.is_rect_visible(update_rect) {
             let spinner_rect = Rect::from_min_size(
-                Pos2::new(update_rect.left(), center_y - 8.0),
-                Vec2::splat(16.0),
+                Pos2::new(update_rect.left(), center_y - SPINNER * 0.5),
+                Vec2::splat(SPINNER),
             );
+            // style-ok: top bar update spinner restyles egui Spinner at SPINNER size
             egui::Spinner::new()
-                .size(16.0)
+                .size(SPINNER)
                 .color(TEXT_MUTED)
                 .paint_at(ui, spinner_rect);
             let galley = one_line(
