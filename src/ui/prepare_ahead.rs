@@ -34,8 +34,11 @@ impl StreamFastApp {
             return;
         };
         let item_id = target.item_id.clone();
-        if let Some(list) = self.streams_cache.get(&item_id).cloned() {
-            self.prepare_from_list(&target, &list, now, ctx);
+        // Runs every frame while the video plays: only the chosen address is copied.
+        if let Some(list) = self.streams_cache.get(&item_id) {
+            if let Some(url) = self.version_to_prepare(&item_id, list) {
+                self.prepare_url(url, now, ctx);
+            }
             return;
         }
         if self.prep_list_asked.as_deref() == Some(item_id.as_str())
@@ -105,30 +108,18 @@ impl StreamFastApp {
         None
     }
 
-    fn prepare_from_list(
-        &mut self,
-        target: &Wanted,
-        list: &[StreamVersion],
-        now: Instant,
-        ctx: &egui::Context,
-    ) {
-        if list.is_empty() {
-            return;
-        }
-        let idx = match self.last_version_for(&target.item_id) {
-            Some(last) => match find_last_version(list, last) {
-                Some(i) => i,
-                None => return,
-            },
+    /// The remembered version, or the first when none is remembered, only if it is ready:
+    /// opening one that is not ready would start a real download.
+    fn version_to_prepare(&self, item_id: &str, list: &[StreamVersion]) -> Option<String> {
+        let idx = match self.last_version_for(item_id) {
+            Some(last) => find_last_version(list, last)?,
             None => 0,
         };
-        let Some(version) = list.get(idx) else {
-            return;
-        };
-        if !aiostreams::ready_on_server(version) {
-            return;
-        }
-        let url = version.url.clone();
+        let version = list.get(idx)?;
+        aiostreams::ready_on_server(version).then(|| version.url.clone())
+    }
+
+    fn prepare_url(&mut self, url: String, now: Instant, ctx: &egui::Context) {
         match self.prep.open_gate(&url, now) {
             Gate::Now => {
                 let Some(client) = self.client.as_ref().map(Arc::clone) else {

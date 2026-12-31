@@ -13,3 +13,4 @@ T9 | done | Controllo finale dello stile: nessun colore, angolo o pulsante fuori
 T17 | done | Ricerca istantanea sui cataloghi: risultati a ogni lettera, senza schermata di attesa | - | tasks/T17.md | logs/T17.md | -
 T16 | done | Avvio istantaneo: profili e Home subito da ciò che è salvato sul PC, poi aggiornati | - | tasks/T16.md | logs/T16.md | -
 T15 | done | Scheda delle serie: aprirsi sulla stagione e sull'episodio a cui si è arrivati, con gli episodi subito | - | tasks/T15.md | logs/T15.md | R2.5-007
+T14 | done | Flussi pronti dalla scheda: versioni cercate e primo flusso preparato prima di premere Riproduci | - | tasks/T14.md | logs/T14.md | R2.5-008,R2.5-009
