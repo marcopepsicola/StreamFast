@@ -14,9 +14,9 @@ use crate::types::CatalogItem;
 use crate::ui::{is_series, near_rect, near_rect_for, show_item_menu, NEAR_AHEAD_VIEW};
 use crate::widgets::{
     continue_card_height, continue_card_missing, continue_card_texture, hero, hero_facts,
-    hero_name, hero_overview, loading_card, missing_image_card, missing_image_card_on_window,
-    poster_card_texture, primary_button, rank_number, rank_width, row_edges, row_header,
-    secondary_button, HeroPicture, Icon, RowEdges, RowHeader, RowStep,
+    hero_name, hero_overview, loading_card, loading_line, missing_image_card,
+    missing_image_card_on_window, poster_card_texture, primary_button, rank_number, rank_width,
+    row_edges, row_header, secondary_button, HeroPicture, Icon, RowEdges, RowHeader, RowStep,
 };
 
 /// Least sideways reach of a row's near rectangle, at least one arrow step.
@@ -29,6 +29,118 @@ pub(crate) const CATALOG_ROW_H: f32 =
 /// One arrow step of a row: 0.8 of the view width.
 fn row_step(view_width: f32) -> f32 {
     0.8 * view_width
+}
+
+/// Page title: `FONT_HERO_TITLE_LONG` in `bold_family`, `TEXT_PRIMARY`, left edge at `pad`,
+/// wrapping inside `pad` at the right edge as well.
+pub(crate) fn page_title(ui: &mut egui::Ui, title: &str, pad: f32) {
+    egui::Frame::none()
+        .inner_margin(egui::Margin::symmetric(pad, 0.0))
+        .show(ui, |ui| {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(title)
+                        .size(theme::FONT_HERO_TITLE_LONG)
+                        .family(theme::bold_family(ui.ctx()))
+                        .color(theme::TEXT_PRIMARY),
+                )
+                .wrap(),
+            );
+        });
+}
+
+/// Kind of a page message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PageMessage {
+    Loading,
+    Error,
+    Empty,
+}
+
+fn message_font() -> egui::FontId {
+    egui::FontId::new(theme::FONT_BODY, egui::FontFamily::Proportional)
+}
+
+fn message_line_height(ui: &egui::Ui, kind: PageMessage, text: &str, width: f32) -> f32 {
+    match kind {
+        PageMessage::Loading => {
+            let text_w = (width - theme::SPINNER - theme::SPINNER_GAP).max(0.0);
+            let galley = ui.fonts(|f| {
+                f.layout_job(egui::text::LayoutJob::simple(
+                    text.to_owned(),
+                    message_font(),
+                    theme::TEXT_MUTED,
+                    text_w,
+                ))
+            });
+            theme::SPINNER.max(galley.size().y)
+        }
+        PageMessage::Error | PageMessage::Empty => {
+            let color = match kind {
+                PageMessage::Error => theme::ERROR,
+                PageMessage::Empty => theme::TEXT_MUTED,
+                PageMessage::Loading => unreachable!(),
+            };
+            let galley = ui.fonts(|f| {
+                f.layout_job(egui::text::LayoutJob::simple(
+                    text.to_owned(),
+                    message_font(),
+                    color,
+                    width,
+                ))
+            });
+            galley.size().y
+        }
+    }
+}
+
+/// Page message (loading, error or empty): left edge at `pad`, wrapping before `pad` on the
+/// right, never centred. Its slot is at least `PAGE_MESSAGE_H` high, the same for the three
+/// kinds when the text fits one line, with the contents vertically centred in it.
+pub(crate) fn page_message(ui: &mut egui::Ui, kind: PageMessage, text: &str, pad: f32) {
+    egui::Frame::none()
+        .inner_margin(egui::Margin::symmetric(pad, 0.0))
+        .show(ui, |ui| {
+            let width = ui.available_width().max(0.0);
+            let line_h = message_line_height(ui, kind, text, width);
+            let slot_h = theme::PAGE_MESSAGE_H.max(line_h);
+            let (slot, _) =
+                ui.allocate_exact_size(Vec2::new(width, slot_h), egui::Sense::hover());
+            let content = Rect::from_min_size(
+                Pos2::new(slot.left(), slot.center().y - line_h * 0.5),
+                Vec2::new(width, line_h),
+            );
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(content)
+                    .layout(Layout::top_down(Align::Min)),
+            );
+            match kind {
+                PageMessage::Loading => {
+                    loading_line(&mut child, text);
+                }
+                PageMessage::Error => {
+                    child.add(
+                        egui::Label::new(
+                            egui::RichText::new(text)
+                                .size(theme::FONT_BODY)
+                                .color(theme::ERROR),
+                        )
+                        .wrap(),
+                    );
+                }
+                PageMessage::Empty => {
+                    child.add(
+                        egui::Label::new(
+                            egui::RichText::new(text)
+                                .size(theme::FONT_BODY)
+                                .color(theme::TEXT_MUTED),
+                        )
+                        .wrap(),
+                    );
+                }
+            }
+        });
 }
 
 /// What the banner's buttons ask for.
@@ -473,12 +585,14 @@ pub(crate) fn draw_catalog_row(
     clicked
 }
 
-/// Poster grid with `pad` at both sides; returns the clicked item id.
+/// Poster grid with `pad` at both sides; returns the clicked item id. `on_window` picks the
+/// missing-picture card for a `SURFACE` window instead of the page's `SURFACE` card.
 pub(crate) fn draw_poster_grid(
     ui: &mut egui::Ui,
     items: &[CatalogItem],
     images: &mut ImageShelf,
     pad: f32,
+    on_window: bool,
 ) -> Option<String> {
     let mut clicked = None;
     let gap = theme::POSTER_GAP_DESKTOP;
@@ -536,7 +650,7 @@ pub(crate) fn draw_poster_grid(
                             Priority::Visible,
                             near,
                             Vec2::new(card_w, poster_h),
-                            false,
+                            on_window,
                         ) {
                             clicked = Some(item.id.clone());
                         }

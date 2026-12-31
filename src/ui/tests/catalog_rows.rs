@@ -521,13 +521,13 @@ fn draw_grid_frame(
                             .vertical_scroll_offset(y)
                             .show(ui, |ui| {
                                 let start = ui.cursor().top();
-                                let _ = draw_poster_grid(ui, items, shelf, pad);
+                                let _ = draw_poster_grid(ui, items, shelf, pad, false);
                                 height = ui.min_rect().bottom() - start;
                             });
                     }
                     None => {
                         let start = ui.cursor().top();
-                        let _ = draw_poster_grid(ui, items, shelf, pad);
+                        let _ = draw_poster_grid(ui, items, shelf, pad, false);
                         height = ui.min_rect().bottom() - start;
                     }
                 }
@@ -1414,7 +1414,7 @@ fn draw_grid_frame_events(
                     .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
                     .vertical_scroll_offset(scroll)
                     .show(ui, |ui| {
-                        let _ = draw_poster_grid(ui, items, shelf, pad);
+                        let _ = draw_poster_grid(ui, items, shelf, pad, false);
                     });
             });
     });

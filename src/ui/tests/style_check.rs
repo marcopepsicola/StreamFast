@@ -5,13 +5,14 @@ use std::path::{Path, PathBuf};
 /// offences: the test fails when an entry has none left, so it gets removed from this list.
 const EXCEPTIONS: [&str; 2] = ["src/ui.rs", "src/start_screen.rs"];
 
-const KNOWN_FILES: [&str; 6] = [
+const KNOWN_FILES: [&str; 7] = [
     "src/home_view.rs",
     "src/title_logo.rs",
     "src/ui/screens.rs",
     "src/ui/settings_view.rs",
     "src/ui/detail_view.rs",
     "src/ui/versions_view.rs",
+    "src/ui/catalog_view.rs",
 ];
 
 const CONTROL_METHODS: [&str; 17] = [

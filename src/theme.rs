@@ -312,6 +312,28 @@ pub const VERSION_GAP: f32 = 14.0;
 pub const VERSION_BADGE_TOP_GAP: f32 = 8.0;
 /// Horizontal and vertical gap between badges in a version row.
 pub const VERSION_BADGE_GAP: f32 = 6.0;
+/// Minimum height of a page message line (loading, error or empty).
+pub const PAGE_MESSAGE_H: f32 = 20.0;
+/// Horizontal margin of the open catalog window from the screen.
+pub const CATALOG_MARGIN_X: f32 = 64.0;
+/// Minimum width of the open catalog window.
+pub const CATALOG_MIN_W: f32 = 360.0;
+/// Maximum width of the open catalog window.
+pub const CATALOG_MAX_W: f32 = 1180.0;
+/// Vertical margin of the open catalog window from the screen.
+pub const CATALOG_MARGIN_Y: f32 = 56.0;
+/// Minimum height of the open catalog window.
+pub const CATALOG_MIN_H: f32 = 320.0;
+/// Maximum height of the open catalog window.
+pub const CATALOG_MAX_H: f32 = 860.0;
+/// Minimum gap kept between the open catalog window and the screen edge.
+pub const CATALOG_SCREEN_MARGIN: f32 = 24.0;
+/// Smallest side the open catalog window may shrink to.
+pub const CATALOG_SCREEN_MIN: f32 = 240.0;
+/// Inset of the catalog's scroll bar from the panel's right edge.
+pub const CATALOG_BAR_INSET: f32 = 4.0;
+/// Gap between the catalog caption and its titles grid.
+pub const CATALOG_CAPTION_GAP: f32 = 12.0;
 
 // Font sizes
 pub const FONT_BODY: f32 = 15.0; // was 14.0

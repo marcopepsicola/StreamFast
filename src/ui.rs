@@ -27,12 +27,12 @@ use crate::posters::{ImageJob, ImageKey, ImageKind, ImageShelf, Priority};
 use crate::server_reports::{Report, ReportSchedule};
 use crate::start_screen::StartScreen;
 use crate::home_view::{
-    draw_banner, draw_catalog_row, draw_continue_row, draw_poster_grid, BannerClick, CATALOG_ROW_H,
-    NEAR_CARDS_W,
+    draw_banner, draw_catalog_row, draw_continue_row, draw_poster_grid, page_message, page_title,
+    BannerClick, PageMessage, CATALOG_ROW_H, NEAR_CARDS_W,
 };
 use crate::theme;
 use crate::widgets::{
-    cover_uv, notice, paint_vertical_gradient, plain_icon_button, top_bar, Icon, NoticeKind,
+    cover_uv, menu_item, menu_separator, notice, paint_vertical_gradient, top_bar, NoticeKind,
     TopBar, TopBarProfile, TopBarUpdate,
 };
 use crate::title_logo::TitleLogoWaits;
@@ -59,6 +59,7 @@ pub use screens::run as run_screens;
 mod detail_view;
 mod settings_view;
 mod versions_view;
+mod catalog_view;
 #[cfg(test)]
 use versions_view::draw_aiostreams_badges;
 
@@ -73,8 +74,6 @@ const PLACEHOLDER_COLOR: Color32 = Color32::from_rgb(102, 110, 124);
 
 const MAX_OPEN_CATALOGS: usize = 4;
 const FIRST_CATALOGS: usize = 4;
-const ROUND_LG: Rounding = Rounding::same(12.0);
-const SCRIM_COLOR: Color32 = theme::SCRIM;
 const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(90);
 const NOTICE_DURATION: Duration = Duration::from_secs(6);
 
@@ -322,6 +321,7 @@ pub struct StreamFastApp {
     page_titles: PageTitles,
     catalog_pages: CatalogPages,
     page_errors_h: HashMap<NavFilter, f32>,
+    home_loading_h: f32, // last height of the Home "Caricamento cataloghi..." block
     // Where catalogs.json is written; None outside Normal mode and in tests.
     catalogs_dir: Option<PathBuf>,
     // Bounded image cache; Some only where catalogs_dir is Some, or injected by a test.
@@ -625,6 +625,7 @@ impl StreamFastApp {
             page_titles,
             catalog_pages: CatalogPages::new(),
             page_errors_h: HashMap::new(),
+            home_loading_h: 0.0,
             catalogs_dir,
             image_cache,
             catalogs_dirty: false,
@@ -819,6 +820,7 @@ impl StreamFastApp {
         self.page_titles.clear();
         self.catalog_pages.clear();
         self.page_errors_h.clear();
+        self.home_loading_h = 0.0;
         self.catalogs_dirty = false;
         self.resume_error = None;
         self.catalog_errors.clear();
@@ -3179,6 +3181,17 @@ impl StreamFastApp {
         let old_page_errors_h = self.page_errors_h.get(&self.nav).copied().unwrap_or(0.0);
         let mut page_errors_h_now = old_page_errors_h;
         let mut page_errors_top_rel = 0.0_f32;
+        let old_home_resume_h = self
+            .page_errors_h
+            .get(&NavFilter::Home)
+            .copied()
+            .unwrap_or(0.0);
+        let mut home_resume_h_now = old_home_resume_h;
+        let mut home_resume_top_rel = 0.0_f32;
+        let old_home_loading_h = self.home_loading_h;
+        let mut home_loading_h_now = old_home_loading_h;
+        let mut home_loading_top_rel = 0.0_f32;
+        let mut home_blocks_rendered = false;
 
         let out = egui::ScrollArea::vertical()
             .id_salt(("browse_scroll", self.nav, search_active))
@@ -3193,42 +3206,38 @@ impl StreamFastApp {
                 // Remote search results
                 if search_active {
                     let pad = theme::page_padding(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.add_space(pad);
-                        ui.label(
-                            RichText::new(format!("Risultati per \"{}\"", self.search_submitted))
-                                .size(24.0)
-                                .strong()
-                                .color(Color32::WHITE),
-                        );
-                    });
+                    page_title(
+                        ui,
+                        &format!("Risultati per \"{}\"", self.search_submitted),
+                        pad,
+                    );
                     ui.add_space(16.0);
 
                     if self.search_loading {
-                        ui.horizontal(|ui| {
-                            ui.add_space(pad);
-                            ui.spinner();
-                            ui.label(RichText::new("Ricerca su AIOStreams...").color(TEXT_MUTED));
-                        });
+                        page_message(
+                            ui,
+                            PageMessage::Loading,
+                            "Ricerca su AIOStreams...",
+                            pad,
+                        );
                     } else if let Some(ref err) = self.search_error {
-                        ui.horizontal(|ui| {
-                            ui.add_space(pad);
-                            ui.label(
-                                RichText::new(err).color(Color32::from_rgb(255, 120, 120)),
-                            );
-                        });
+                        page_message(ui, PageMessage::Error, err, pad);
                     } else if self.search_results.is_empty() {
-                        ui.horizontal(|ui| {
-                            ui.add_space(pad);
-                            ui.label(
-                                RichText::new("Nessun risultato trovato.").color(TEXT_MUTED),
-                            );
-                        });
+                        page_message(
+                            ui,
+                            PageMessage::Empty,
+                            "Nessun risultato trovato.",
+                            pad,
+                        );
                     } else {
                         let results = self.search_results.clone();
-                        if let Some(id) =
-                            draw_poster_grid(ui, &results, &mut self.images, pad)
-                        {
+                        if let Some(id) = draw_poster_grid(
+                            ui,
+                            &results,
+                            &mut self.images,
+                            pad,
+                            false,
+                        ) {
                             open_detail_id = Some(id);
                         }
                     }
@@ -3236,8 +3245,8 @@ impl StreamFastApp {
                     return;
                 }
 
-                let normal_spacing = ui.spacing().item_spacing;
                 if self.nav == NavFilter::Home {
+                    home_blocks_rendered = true;
                     let pid = self.active_profile_id.clone();
                     let resume_copy: Vec<CatalogItem> = self
                         .resume_items
@@ -3249,15 +3258,19 @@ impl StreamFastApp {
                     let mut resume_click: Option<String> = None;
                     ui.scope(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::ZERO;
+                        let pad = theme::page_padding(ui.available_width());
                         if let Some(ref hero) = hero_item {
                             banner_click =
                                 draw_banner(ui, hero, &mut self.images, &mut self.title_logos);
                             ui.add_space(theme::SECTION_GAP - 8.0);
                         }
+                        let resume_top = ui.cursor().top();
+                        home_resume_top_rel = resume_top - content_top;
                         if let Some(ref err) = self.resume_error {
-                            draw_load_error(ui, err);
+                            page_message(ui, PageMessage::Error, err, pad);
                             ui.add_space(16.0);
                         }
+                        home_resume_h_now = ui.cursor().top() - resume_top;
                         if !resume_copy.is_empty() {
                             resume_click = draw_continue_row(
                                 ui,
@@ -3271,8 +3284,11 @@ impl StreamFastApp {
                         let common_error = self
                             .common_catalog_error(&catalogs)
                             .filter(|text| error_texts.iter().any(|(_, t)| t == text));
+                        let loading_top = ui.cursor().top();
+                        home_loading_top_rel = loading_top - content_top;
+                        home_loading_h_now = 0.0;
                         if let Some(ref text) = common_error {
-                            draw_load_error(ui, text);
+                            page_message(ui, PageMessage::Error, text, pad);
                             ui.add_space(16.0);
                             for cat in catalogs
                                 .iter()
@@ -3311,18 +3327,15 @@ impl StreamFastApp {
                                 .iter()
                                 .all(|c| !self.catalog_rows.contains_key(&c.id));
                             if none_loaded && self.is_loading() && error_texts.is_empty() {
-                                ui.scope(|ui| {
-                                    ui.spacing_mut().item_spacing = normal_spacing;
-                                    ui.vertical_centered(|ui| {
-                                        ui.add_space(80.0);
-                                        ui.spinner();
-                                        ui.label(
-                                            RichText::new("Caricamento cataloghi...")
-                                                .color(TEXT_MUTED),
-                                        );
-                                    });
-                                });
+                                page_message(
+                                    ui,
+                                    PageMessage::Loading,
+                                    "Caricamento cataloghi...",
+                                    pad,
+                                );
+                                ui.add_space(16.0);
                             }
+                            home_loading_h_now = ui.cursor().top() - loading_top;
                             let clip = ui.clip_rect();
                             let clip_h = clip.height();
                             let near_clip = Rect::from_min_max(
@@ -3375,7 +3388,7 @@ impl StreamFastApp {
                                             now,
                                         );
                                     }
-                                    draw_load_error(ui, text);
+                                    page_message(ui, PageMessage::Error, text, pad);
                                     ui.add_space(theme::SECTION_GAP);
                                 } else {
                                     let top = ui.cursor().top();
@@ -3436,19 +3449,15 @@ impl StreamFastApp {
                 } else {
                     let pad = theme::page_padding(ui.available_width());
                     let want_series = self.nav == NavFilter::Series;
-                    ui.horizontal(|ui| {
-                        ui.add_space(pad);
-                        ui.label(
-                            RichText::new(if self.nav == NavFilter::Movies {
-                                "Film"
-                            } else {
-                                "Serie TV"
-                            })
-                            .size(28.0)
-                            .strong()
-                            .color(Color32::WHITE),
-                        );
-                    });
+                    page_title(
+                        ui,
+                        if self.nav == NavFilter::Movies {
+                            "Film"
+                        } else {
+                            "Serie TV"
+                        },
+                        pad,
+                    );
                     ui.add_space(16.0);
                     // Do not use filtered_catalogs here: it drops catalogs of any other
                     // media type, even though they may hold titles for this page.
@@ -3459,8 +3468,11 @@ impl StreamFastApp {
                         .into_iter()
                         .map(|(_, text)| text)
                         .collect();
-                    for text in &error_texts {
-                        draw_load_error(ui, text);
+                    for (index, text) in error_texts.iter().enumerate() {
+                        if index > 0 {
+                            ui.add_space(8.0);
+                        }
+                        page_message(ui, PageMessage::Error, text, pad);
                     }
                     if !error_texts.is_empty() {
                         ui.add_space(16.0);
@@ -3477,6 +3489,7 @@ impl StreamFastApp {
                             self.page_titles.titles(want_series),
                             &mut self.images,
                             pad,
+                            false,
                         ) {
                             open_detail_id = Some(id);
                         }
@@ -3548,63 +3561,57 @@ impl StreamFastApp {
                     let page_has_left = self.catalog_pages.has_pending(&page_ids);
                     if grid_empty {
                         if page_loading {
-                            ui.vertical_centered(|ui| {
-                                ui.add_space(60.0);
-                                ui.spinner();
-                                ui.label(
-                                    RichText::new("Caricamento cataloghi...").color(TEXT_MUTED),
-                                );
-                            });
+                            page_message(
+                                ui,
+                                PageMessage::Loading,
+                                "Caricamento cataloghi...",
+                                pad,
+                            );
                         } else if page_asking {
-                            ui.vertical_centered(|ui| {
-                                ui.add_space(60.0);
-                                ui.spinner();
-                                ui.label(
-                                    RichText::new("Caricamento altri titoli...")
-                                        .color(TEXT_MUTED),
-                                );
-                            });
+                            page_message(
+                                ui,
+                                PageMessage::Loading,
+                                "Caricamento altri titoli...",
+                                pad,
+                            );
                         } else if page_waiting_after_failure {
-                            ui.vertical_centered(|ui| {
-                                ui.label(
-                                    RichText::new(
-                                        "Impossibile caricare altri titoli. Nuovo tentativo tra poco.",
-                                    )
-                                    .color(TEXT_MUTED),
-                                );
-                            });
+                            page_message(
+                                ui,
+                                PageMessage::Empty,
+                                "Impossibile caricare altri titoli. Nuovo tentativo tra poco.",
+                                pad,
+                            );
                         } else if error_texts.is_empty()
                             && self.manifest.is_some()
                             && !page_has_left
                         {
-                            ui.horizontal(|ui| {
-                                ui.add_space(pad);
-                                ui.label(
-                                    RichText::new(if want_series {
-                                        "Nessuna serie disponibile nei cataloghi caricati."
-                                    } else {
-                                        "Nessun film disponibile nei cataloghi caricati."
-                                    })
-                                    .color(TEXT_MUTED),
-                                );
-                            });
+                            page_message(
+                                ui,
+                                PageMessage::Empty,
+                                if want_series {
+                                    "Nessuna serie disponibile nei cataloghi caricati."
+                                } else {
+                                    "Nessun film disponibile nei cataloghi caricati."
+                                },
+                                pad,
+                            );
                         }
                     } else if page_asking {
-                        ui.vertical_centered(|ui| {
-                            ui.spinner();
-                            ui.label(
-                                RichText::new("Caricamento altri titoli...").color(TEXT_MUTED),
-                            );
-                        });
+                        page_message(
+                            ui,
+                            PageMessage::Loading,
+                            "Caricamento altri titoli...",
+                            pad,
+                        );
                     } else if page_waiting_after_failure {
-                        ui.vertical_centered(|ui| {
-                            ui.label(
-                                RichText::new(
-                                    "Impossibile caricare altri titoli. Nuovo tentativo tra poco.",
-                                )
-                                .color(TEXT_MUTED),
-                            );
-                        });
+                        page_message(
+                            ui,
+                            PageMessage::Empty,
+                            "Impossibile caricare altri titoli. Nuovo tentativo tra poco.",
+                            pad,
+                        );
+                    } else {
+                        ui.add_space(theme::PAGE_MESSAGE_H + ui.spacing().item_spacing.y);
                     }
                     ui.add_space(24.0);
                 }
@@ -3622,6 +3629,27 @@ impl StreamFastApp {
                 ctx.request_discard("errors above the grid changed height");
             }
             self.page_errors_h.insert(self.nav, page_errors_h_now);
+        } else if home_blocks_rendered {
+            let old_offset = out.state.offset.y;
+            let resume_delta = home_resume_h_now - old_home_resume_h;
+            let loading_delta = home_loading_h_now - old_home_loading_h;
+            let mut delta = 0.0;
+            if resume_delta.abs() > 0.5 && old_offset > home_resume_top_rel + old_home_resume_h {
+                delta += resume_delta;
+            }
+            if loading_delta.abs() > 0.5
+                && old_offset > home_loading_top_rel + old_home_loading_h
+            {
+                delta += loading_delta;
+            }
+            if delta.abs() > 0.5 {
+                let mut state = out.state;
+                state.offset.y = (state.offset.y + delta).max(0.0);
+                state.store(ctx, out.id);
+                ctx.request_discard("home block above the rows changed height");
+            }
+            self.page_errors_h.insert(NavFilter::Home, home_resume_h_now);
+            self.home_loading_h = home_loading_h_now;
         }
 
         if !search_active && self.client.is_some() && self.manifest.is_some() {
@@ -3661,105 +3689,6 @@ impl StreamFastApp {
                 play_from_resume,
                 ctx,
             );
-        }
-    }
-
-    fn render_catalog_modal(&mut self, ctx: &egui::Context) {
-        let Some((cat_id, cat_name)) = self.catalog_modal.clone() else {
-            return;
-        };
-        let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape))
-            && !self.show_detail_modal
-            && !self.show_versions_modal
-            && !self.show_settings_modal;
-        let mut open_detail_id: Option<String> = None;
-
-        let screen = ctx.screen_rect();
-        egui::Area::new(egui::Id::new("catalog_modal_backdrop"))
-            .order(egui::Order::Middle)
-            .fixed_pos(screen.min)
-            .show(ctx, |ui| {
-                let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-                ui.painter().rect_filled(rect, Rounding::ZERO, SCRIM_COLOR);
-                if resp.clicked()
-                    && !self.show_detail_modal
-                    && !self.show_versions_modal
-                    && !self.show_settings_modal
-                {
-                    close = true;
-                }
-            });
-
-        let modal_w = (screen.width() - 64.0)
-            .clamp(360.0, 1180.0)
-            .min((screen.width() - 24.0).max(240.0));
-        let modal_h = (screen.height() - 56.0)
-            .clamp(320.0, 860.0)
-            .min((screen.height() - 24.0).max(240.0));
-        let items = self.catalog_rows.get(&cat_id).cloned().unwrap_or_default();
-
-        egui::Area::new(egui::Id::new("catalog_modal_box"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(BG_SURFACE)
-                    .rounding(ROUND_LG)
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(76, 84, 100)))
-                    .inner_margin(Margin::symmetric(0.0, 16.0))
-                    .show(ui, |ui| {
-                        ui.set_width(modal_w);
-                        ui.set_max_height(modal_h);
-
-                        ui.horizontal(|ui| {
-                            ui.add_space(24.0);
-                            ui.label(
-                                RichText::new(&cat_name)
-                                    .size(24.0)
-                                    .strong()
-                                    .color(Color32::WHITE),
-                            );
-                            ui.label(
-                                RichText::new(format!("({} titoli)", items.len()))
-                                    .size(13.5)
-                                    .color(TEXT_MUTED),
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.add_space(24.0);
-                                if plain_icon_button(
-                                    ui,
-                                    Icon::Close,
-                                    theme::ICON_PLAIN,
-                                    "Chiudi",
-                                )
-                                .clicked()
-                                {
-                                    close = true;
-                                }
-                            });
-                        });
-                        ui.add_space(12.0);
-                        ui.separator();
-                        ui.add_space(12.0);
-
-                        egui::ScrollArea::vertical()
-                            .id_salt(("catalog_modal_scroll", &cat_id))
-                            .max_height((modal_h - 84.0).max(160.0))
-                            .show(ui, |ui| {
-                                if let Some(id) =
-                                    draw_poster_grid(ui, &items, &mut self.images, 24.0)
-                                {
-                                    open_detail_id = Some(id);
-                                }
-                            });
-                    });
-            });
-
-        if close {
-            self.catalog_modal = None;
-        }
-        if let Some(id) = open_detail_id {
-            self.open_detail(id, ctx);
         }
     }
 
@@ -4895,17 +4824,6 @@ fn show_notice(ctx: &egui::Context, kind: NoticeKind, text: &str, until: Instant
     closed
 }
 
-fn draw_load_error(ui: &mut egui::Ui, text: &str) {
-    // The margin holds the left edge: a wrapped label in a horizontal row ignores the space
-    // added before it.
-    let pad = theme::page_padding(ui.available_width());
-    egui::Frame::none()
-        .inner_margin(egui::Margin::symmetric(pad, 0.0))
-        .show(ui, |ui| {
-            ui.add(egui::Label::new(RichText::new(text).color(theme::ERROR)).wrap());
-        });
-}
-
 /// How far below the view (in view heights) near posters reach on rows and grids.
 pub(crate) const NEAR_AHEAD_VIEW: f32 = 1.5;
 /// How far above the view (in view heights) the near rectangle reaches.
@@ -4997,33 +4915,34 @@ pub(crate) fn show_item_menu(resp: &egui::Response, item: &CatalogItem) {
     let item_id_ctx = item.id.clone();
     let has_progress = item.progress_percent.is_some();
     resp.context_menu(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
         let mut chosen: Option<ItemAction> = None;
-        if ui.button("Aggiungi ai preferiti").clicked() {
+        if menu_item(ui, "Aggiungi ai preferiti").clicked() {
             chosen = Some(ItemAction::Favorite(true));
         }
-        if ui.button("Rimuovi dai preferiti").clicked() {
+        if menu_item(ui, "Rimuovi dai preferiti").clicked() {
             chosen = Some(ItemAction::Favorite(false));
         }
-        ui.separator();
-        if ui.button("Mi piace").clicked() {
+        menu_separator(ui);
+        if menu_item(ui, "Mi piace").clicked() {
             chosen = Some(ItemAction::Like(Some(true)));
         }
-        if ui.button("Non mi piace").clicked() {
+        if menu_item(ui, "Non mi piace").clicked() {
             chosen = Some(ItemAction::Like(Some(false)));
         }
-        if ui.button("Rimuovi voto").clicked() {
+        if menu_item(ui, "Rimuovi voto").clicked() {
             chosen = Some(ItemAction::Like(None));
         }
-        ui.separator();
-        if ui.button("Segna come visto").clicked() {
+        menu_separator(ui);
+        if menu_item(ui, "Segna come visto").clicked() {
             chosen = Some(ItemAction::Played(true));
         }
-        if ui.button("Segna come non visto").clicked() {
+        if menu_item(ui, "Segna come non visto").clicked() {
             chosen = Some(ItemAction::Played(false));
         }
         if has_progress {
-            ui.separator();
-            if ui.button("Rimuovi da Continua a guardare").clicked() {
+            menu_separator(ui);
+            if menu_item(ui, "Rimuovi da Continua a guardare").clicked() {
                 chosen = Some(ItemAction::RemoveResume);
             }
         }
@@ -5850,6 +5769,7 @@ mod tests {
             page_titles: PageTitles::default(),
             catalog_pages: CatalogPages::new(),
             page_errors_h: HashMap::new(),
+            home_loading_h: 0.0,
             catalogs_dir: None,
             image_cache: None,
             catalogs_dirty: false,
@@ -6651,7 +6571,7 @@ mod tests {
             let out = run_frame(&ctx, Vec2::new(w, 800.0), vec![], |ctx| {
                 egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
                     let pad = theme::page_padding(w);
-                    let _ = draw_poster_grid(ui, &items, &mut images, pad);
+                    let _ = draw_poster_grid(ui, &items, &mut images, pad, false);
                 });
             });
             let (rects, _) = collect_output(&out);
@@ -15142,7 +15062,7 @@ mod tests {
         let measure_grid = |clip: Rect| {
             let mut shelf = ImageShelf::new();
             measure_clip_drawn_height(clip, |ui| {
-                let _ = draw_poster_grid(ui, &items, &mut shelf, 24.0);
+                let _ = draw_poster_grid(ui, &items, &mut shelf, 24.0, false);
             })
         };
         let near = measure_grid(near_clip);
@@ -17895,4 +17815,5 @@ mod tests {
     mod settings_page;
     mod detail_sheet;
     mod versions_window;
+    mod pages_look;
 }
