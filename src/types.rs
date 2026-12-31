@@ -1,5 +1,25 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TmdbFilters {
+    pub languages: bool,
+    pub little_known: bool,
+    pub unreleased: bool,
+    pub never_in_italy: bool,
+}
+
+impl Default for TmdbFilters {
+    fn default() -> Self {
+        Self {
+            languages: true,
+            little_known: true,
+            unreleased: true,
+            never_in_italy: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AioConfig {
     pub base_url: String,
@@ -22,6 +42,8 @@ pub struct AioConfig {
     pub poster_labels_enabled: Option<bool>,
     #[serde(default)]
     pub prepare_ahead: Option<bool>,
+    #[serde(default)]
+    pub tmdb_filters: TmdbFilters,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

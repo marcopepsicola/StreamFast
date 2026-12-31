@@ -1129,6 +1129,7 @@ impl MockJellyfinServer {
             default_volume: None,
             poster_labels_enabled: None,
             prepare_ahead: None,
+            tmdb_filters: Default::default(),
         }
     }
 
@@ -4265,6 +4266,7 @@ mod tests {
             default_volume: None,
             poster_labels_enabled: None,
             prepare_ahead: None,
+            tmdb_filters: Default::default(),
         };
         let client = AioStreamsClient::new(cfg).with_image_cache(Some(Arc::clone(&cache)));
         let url = format!(
@@ -4665,6 +4667,7 @@ mod tests {
             default_volume: None,
             poster_labels_enabled: None,
             prepare_ahead: None,
+            tmdb_filters: Default::default(),
         };
         let client = AioStreamsClient::new(config);
         let res = client.fetch_item_marks(profile_id, item_id);
@@ -4761,6 +4764,7 @@ mod tests {
             default_volume: None,
             poster_labels_enabled: None,
             prepare_ahead: None,
+            tmdb_filters: Default::default(),
         });
         assert_eq!(
             client.fetch_item_marks(None, "m1"),

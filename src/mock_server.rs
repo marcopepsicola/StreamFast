@@ -248,6 +248,7 @@ impl MockAioStreamsServer {
             default_volume: None,
             poster_labels_enabled: None,
             prepare_ahead: None,
+            tmdb_filters: Default::default(),
         }
     }
 }

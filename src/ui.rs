@@ -970,6 +970,7 @@ impl StreamFastApp {
             default_volume: Some(self.default_volume),
             poster_labels_enabled: Some(self.poster_labels_enabled),
             prepare_ahead: Some(self.prepare_ahead),
+            tmdb_filters: Default::default(),
         }
     }
 
@@ -11965,6 +11966,7 @@ mod tests {
             default_volume: None,
             poster_labels_enabled: None,
             prepare_ahead: None,
+            tmdb_filters: Default::default(),
         }
     }
 

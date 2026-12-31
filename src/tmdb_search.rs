@@ -111,7 +111,7 @@ pub fn valid_imdb_id(id: &str) -> bool {
         .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn valid_file_path(path: &str) -> bool {
+pub(crate) fn valid_file_path(path: &str) -> bool {
     let Some(rest) = path.strip_prefix('/') else {
         return false;
     };
@@ -288,7 +288,7 @@ enum Raw {
     Failed,
 }
 
-enum Fetched {
+pub(crate) enum Fetched {
     Body(Value),
     Limited(Duration),
     Rejected,
@@ -303,6 +303,10 @@ impl TmdbClient {
             agent: new_agent(),
             key_only: AtomicBool::new(false),
         }
+    }
+
+    pub(crate) fn images_host(&self) -> &str {
+        &self.hosts.images
     }
 
     pub fn ask(&self, query: &Query) -> Outcome {
@@ -371,7 +375,7 @@ impl TmdbClient {
         }
     }
 
-    fn get_json(&self, path: &str) -> Fetched {
+    pub(crate) fn get_json(&self, path: &str) -> Fetched {
         if let Some(token) = self.key.access_token() {
             if !self.key_only.load(Ordering::Acquire) {
                 match self.send(path, Some(token), None) {

@@ -27,6 +27,7 @@ pub mod saved_home;
 pub mod saved_series;
 pub mod tmdb;
 pub mod tmdb_search;
+pub mod tmdb_titles;
 pub mod theme;
 pub mod widgets;
 pub(crate) mod home_view;

@@ -118,6 +118,7 @@ fn returns_401_on_invalid_credentials() {
             default_volume: None,
             poster_labels_enabled: None,
             prepare_ahead: None,
+            tmdb_filters: Default::default(),
     };
     let client = AioStreamsClient::new(bad_cfg);
 
@@ -260,6 +261,7 @@ fn profiles_404_falls_back_to_user_and_manifest() {
             default_volume: None,
             poster_labels_enabled: None,
             prepare_ahead: None,
+            tmdb_filters: Default::default(),
             default_sub_lang: None,
     });
     let profiles = client.fetch_profiles().expect("fallback profile");
@@ -308,6 +310,7 @@ fn serve_manifest_once(body: &'static str) -> (AioStreamsClient, thread::JoinHan
         default_volume: None,
         poster_labels_enabled: None,
         prepare_ahead: None,
+        tmdb_filters: Default::default(),
     });
     (client, handle)
 }

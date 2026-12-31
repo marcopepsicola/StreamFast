@@ -100,6 +100,7 @@ mod tests {
             default_volume: None,
             poster_labels_enabled: None,
             prepare_ahead: None,
+            tmdb_filters: Default::default(),
         };
         save_config_at(&path, &cfg).unwrap();
         assert_eq!(load_config_at(&path), Some(cfg.clone()));
@@ -198,6 +199,57 @@ mod tests {
         assert_eq!(loaded.prepare_ahead, Some(false));
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("\"prepare_ahead\": false"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_tmdb_filters_absent_loads_all_true_and_false_roundtrips() {
+        use crate::types::TmdbFilters;
+        let base = std::env::var_os("STREAMFAST_TEST_TMPDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = base.join(format!(
+            "sf_cfg_{}_{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let path = dir.join("config.json");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            &path,
+            r#"{
+                "base_url": "https://example.com/jellyfin",
+                "uuid": "user4",
+                "password": "pw4",
+                "active_profile_id": "prof4"
+            }"#,
+        )
+        .unwrap();
+
+        let old = load_config_at(&path).expect("old config should load");
+        assert_eq!(
+            old.tmdb_filters,
+            TmdbFilters {
+                languages: true,
+                little_known: true,
+                unreleased: true,
+                never_in_italy: true,
+            }
+        );
+
+        let saved = AioConfig {
+            tmdb_filters: TmdbFilters {
+                languages: false,
+                ..old.tmdb_filters
+            },
+            ..old
+        };
+        save_config_at(&path, &saved).unwrap();
+        let loaded = load_config_at(&path).expect("saved config should load");
+        assert!(!loaded.tmdb_filters.languages);
+        assert!(loaded.tmdb_filters.little_known);
+        assert!(loaded.tmdb_filters.unreleased);
+        assert!(loaded.tmdb_filters.never_in_italy);
         let _ = fs::remove_dir_all(&dir);
     }
 }
