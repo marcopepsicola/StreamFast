@@ -807,7 +807,7 @@ fn scene_versions() -> Vec<StreamVersion> {
         ),
         version(
             "1080p WEB-DL",
-            "1080p WEB-DL\nH.264 · AAC · 8.4 GB",
+            "1080p WEB-DL\nH.264 · DD+ · 8.4 GB",
             "https://stream.invalido/valdoro/1080p-web-dl",
             "1080p",
             VideoCodec::H264,

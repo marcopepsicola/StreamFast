@@ -65,3 +65,4 @@ C0062 | Right-click menu whose entries depend on a server answer; card lit under
 C0063 | What preparing a stream really saves: mpv openings, seeks and address kinds | streams,mpv,aiostreams,timing,playback,debrid | 2026-12-31 | 2.5/T20 | -
 C0064 | Titles found on TMDB while typing, opened by a computed AIOStreams id | search,tmdb,aiostreams,jellyfin,ids,filters,concurrency | 2026-12-31 | 2.5/T22 | -
 C0065 | Decide sizes of badges and icons with an HTML sheet beside the reference SVGs, before the brief | ui,svg,badge,screenshot,brief | 2026-12-31 | 2.6/T4 | -
+C0066 | Per-row work repeated at every frame: measure against an old commit, then keep it beside a clone of the list | ui,egui,timing,speed,cache,test | 2026-12-31 | 2.6/T5 | -
