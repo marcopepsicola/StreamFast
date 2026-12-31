@@ -1,5 +1,5 @@
 //! Asking stream versions ahead for the open sheet or the next episode, and preparing
-//! one stream on the server. Never changes anything visible.
+//! one stream at its address. Never changes anything visible.
 
 use std::sync::Arc;
 use std::thread;

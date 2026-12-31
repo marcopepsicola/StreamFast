@@ -44,6 +44,14 @@ const META_VIDEOS: &str = r#"{"meta":{"videos":[
 
 impl PrepServer {
     fn start(ready: bool, redirect_base: &str) -> Self {
+        Self::start_with(ready, redirect_base, false)
+    }
+
+    fn start_external(ready: bool, redirect_base: &str) -> Self {
+        Self::start_with(ready, redirect_base, true)
+    }
+
+    fn start_with(ready: bool, redirect_base: &str, external: bool) -> Self {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -100,10 +108,14 @@ impl PrepServer {
                                 let rest = rest.strip_suffix(".json").unwrap_or(rest);
                                 let (_media_type, item_id) =
                                     rest.split_once('/').unwrap_or(("movie", rest));
-                                let url = format!(
-                                    "{}/api/v1/debrid/playback/a/b/c/d/{}.mkv",
-                                    base, item_id
-                                );
+                                let url = if external {
+                                    format!("{}/external/video/{}.mkv", base, item_id)
+                                } else {
+                                    format!(
+                                        "{}/api/v1/debrid/playback/a/b/c/d/{}.mkv",
+                                        base, item_id
+                                    )
+                                };
                                 let name = if ready {
                                     format!("⚡ Prep {item_id}")
                                 } else {
@@ -115,6 +127,12 @@ impl PrepServer {
                                 );
                                 ("200 OK", String::new(), body)
                             } else if path.contains("/api/v1/debrid/playback/") {
+                                (
+                                    "307 Temporary Redirect",
+                                    format!("Location: {}/video.mkv\r\n", redirect),
+                                    String::new(),
+                                )
+                            } else if path.contains("/external/") {
                                 (
                                     "307 Temporary Redirect",
                                     format!("Location: {}/video.mkv\r\n", redirect),
@@ -172,6 +190,13 @@ impl PrepServer {
         self.paths()
             .into_iter()
             .filter(|p| p.contains("/api/v1/debrid/playback/"))
+            .collect()
+    }
+
+    fn external_paths(&self) -> Vec<String> {
+        self.paths()
+            .into_iter()
+            .filter(|p| p.contains("/external/"))
             .collect()
     }
 }
@@ -822,5 +847,48 @@ fn j_preparing_writes_no_playback_address_anywhere() {
     }
     assert!(scanned >= 1, "on_exit wrote nothing");
     let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(count.count(), 0);
+}
+
+#[test]
+fn k_ready_external_address_is_prepared_once_and_not_ready_is_never_opened() {
+    let count = CountServer::start();
+    let server = PrepServer::start_external(true, &count.base_url);
+    let ctx = egui::Context::default();
+    let mut app = prep_app(&server, false);
+    app.items_by_id
+        .insert("m1".into(), make_resume_card_item("m1", "movie", "Film Uno"));
+    app.open_detail("m1".into(), &ctx);
+    let status = PlayerStatus::default();
+    let ready = pump_until(&mut app, &ctx, &status, Duration::from_secs(5), |_| {
+        !server.external_paths().is_empty()
+    });
+    assert!(ready, "external address not prepared: {:?}", server.paths());
+    pump_for(&mut app, &ctx, &status, Duration::from_millis(150));
+    let external = server.external_paths();
+    assert_eq!(external.len(), 1, "external addresses: {:?}", external);
+    assert!(external[0].contains("/external/video/m1.mkv"));
+    assert_eq!(server.stream_paths().len(), 1);
+    assert!(server.playback_paths().is_empty());
+    assert_eq!(server.paths().len(), 2, "extra requests: {:?}", server.paths());
+    assert_eq!(count.count(), 0, "external redirect target must not be contacted");
+
+    // Not ready: the outside address is listed but never opened.
+    let server2 = PrepServer::start_external(false, &count.base_url);
+    let mut app2 = prep_app(&server2, false);
+    app2.items_by_id
+        .insert("m1".into(), make_resume_card_item("m1", "movie", "Film"));
+    app2.open_detail("m1".into(), &ctx);
+    let listed = pump_until(&mut app2, &ctx, &status, Duration::from_secs(3), |_| {
+        !server2.stream_paths().is_empty()
+    });
+    assert!(listed);
+    pump_for(&mut app2, &ctx, &status, Duration::from_millis(1900));
+    assert_eq!(server2.stream_paths().len(), 1);
+    assert!(
+        server2.external_paths().is_empty(),
+        "not ready must not open: {:?}",
+        server2.external_paths()
+    );
     assert_eq!(count.count(), 0);
 }

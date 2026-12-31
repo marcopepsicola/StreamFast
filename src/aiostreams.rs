@@ -2386,24 +2386,21 @@ impl AioStreamsClient {
         }
     }
 
-    /// Asks an AIOStreams playback address to resolve and cache its link, without
-    /// following the redirect and without reading the body. Carries no address or text.
+    /// Asks an AIOStreams playback or proxy address, the server's own `/Videos/` address or
+    /// any other http(s) address to resolve and cache its link, without following the
+    /// redirect and without reading the body. Carries no address or text.
     pub fn prepare_stream(&self, url: &str, cancelled: &AtomicBool) -> PrepareOutcome {
         let mut current = url.to_string();
         for hop in 0..3 {
             if cancelled.load(Ordering::Relaxed) {
                 return PrepareOutcome::Cancelled;
             }
-            let kind = if path_contains(&current, "/api/v1/debrid/playback/") {
-                Hop::Playback
-            } else if same_origin(&self.config.base_url, &current)
-                && path_contains(&current, "/Videos/")
-            {
-                Hop::Videos
-            } else if hop == 0 {
-                return PrepareOutcome::NotOurs;
-            } else {
-                return PrepareOutcome::Ready;
+            let Some(kind) = address_kind(&self.config.base_url, &current) else {
+                return if hop == 0 {
+                    PrepareOutcome::NotOurs
+                } else {
+                    PrepareOutcome::Failed
+                };
             };
             let req = self
                 .agent
@@ -2431,27 +2428,25 @@ impl AioStreamsClient {
                         resolve_location(&current, raw).map(|resolved| (raw.to_string(), resolved))
                     });
                 drop(resp);
+                let static_clip = location.as_ref().map_or(false, |(raw, resolved)| {
+                    path_contains(resolved, "/static/") || path_contains(raw, "/static/")
+                });
                 match kind {
-                    Hop::Playback => {
-                        let is_static = location.as_ref().map_or(false, |(raw, resolved)| {
-                            path_contains(resolved, "/static/") || path_contains(raw, "/static/")
-                        });
-                        return if is_static {
+                    AddressKind::Playback | AddressKind::Proxy => {
+                        return if static_clip {
                             PrepareOutcome::Failed
                         } else {
                             PrepareOutcome::Ready
                         };
                     }
-                    Hop::Videos => {
+                    AddressKind::Other => return PrepareOutcome::Ready,
+                    AddressKind::Server => {
+                        if static_clip {
+                            return PrepareOutcome::Failed;
+                        }
                         let Some((_, next)) = location else {
                             return PrepareOutcome::Ready;
                         };
-                        let allowed = path_contains(&next, "/api/v1/debrid/playback/")
-                            || (same_origin(&self.config.base_url, &next)
-                                && path_contains(&next, "/Videos/"));
-                        if !allowed {
-                            return PrepareOutcome::Ready;
-                        }
                         if hop == 2 {
                             return PrepareOutcome::Failed;
                         }
@@ -2466,9 +2461,36 @@ impl AioStreamsClient {
     }
 }
 
-enum Hop {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddressKind {
     Playback,
-    Videos,
+    Proxy,
+    Server,
+    Other,
+}
+
+/// Classifies an http/https address: AIOStreams' playback or proxy path, the server's own
+/// `/Videos/` path, or any other address (such as an external add-on's). `None` when not http(s).
+pub fn address_kind(base_url: &str, url: &str) -> Option<AddressKind> {
+    let uri = url.parse::<ureq::http::Uri>().ok()?;
+    let scheme = uri.scheme_str()?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let host = uri.host()?;
+    if host.is_empty() {
+        return None;
+    }
+    let path = uri.path();
+    if path.contains("/api/v1/debrid/playback/") {
+        Some(AddressKind::Playback)
+    } else if path.contains("/api/v1/proxy/") {
+        Some(AddressKind::Proxy)
+    } else if same_origin(base_url, url) && path.contains("/Videos/") {
+        Some(AddressKind::Server)
+    } else {
+        Some(AddressKind::Other)
+    }
 }
 
 fn path_contains(url: &str, needle: &str) -> bool {
@@ -3862,22 +3884,195 @@ mod prepare_stream_tests {
     }
 
     #[test]
-    fn test_prepare_other_address_kind_is_not_ours_without_a_request() {
+    fn test_prepare_non_http_address_is_not_ours_without_a_request() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}");
         let cancelled = AtomicBool::new(false);
-        let other_path = format!("{base}/something/else");
+        let ftp = format!("ftp://{addr}/video.mkv");
         assert_eq!(
-            client(&base).prepare_stream(&other_path, &cancelled),
+            client(&base).prepare_stream(&ftp, &cancelled),
             PrepareOutcome::NotOurs
         );
-        let other_host_videos = format!("{base}/Videos/item/stream");
+        let relative = "/api/v1/debrid/playback/abc";
         assert_eq!(
-            client("http://127.0.0.1:1").prepare_stream(&other_host_videos, &cancelled),
+            client(&base).prepare_stream(relative, &cancelled),
             PrepareOutcome::NotOurs
         );
         assert_no_connection(&listener, "not ours");
+    }
+
+    #[test]
+    fn test_address_kind_classifies_each_kind_and_rejects_non_http() {
+        let base = "http://server.test:8080";
+        assert_eq!(
+            address_kind(base, "http://server.test:8080/api/v1/debrid/playback/a/b"),
+            Some(AddressKind::Playback)
+        );
+        assert_eq!(
+            address_kind(base, "https://elsewhere.test/api/v1/debrid/playback/x?y=1"),
+            Some(AddressKind::Playback)
+        );
+        assert_eq!(
+            address_kind(base, "https://elsewhere.test/api/v1/proxy/a/b"),
+            Some(AddressKind::Proxy)
+        );
+        assert_eq!(
+            address_kind(base, "http://server.test:8080/Videos/item/stream"),
+            Some(AddressKind::Server)
+        );
+        assert_eq!(
+            address_kind(base, "http://other.test/external/video.mkv"),
+            Some(AddressKind::Other)
+        );
+        assert_eq!(
+            address_kind(base, "http://server.test:8080/something/else"),
+            Some(AddressKind::Other)
+        );
+        assert_eq!(address_kind(base, "ftp://server.test:8080/Videos/x"), None);
+        assert_eq!(address_kind(base, "mailto:a@b.test"), None);
+        assert_eq!(address_kind(base, "/api/v1/debrid/playback/x"), None);
+    }
+
+    #[test]
+    fn test_prepare_proxy_206_is_ready_with_one_request() {
+        let (base, seen, handle) = serve(vec![("206 Partial Content", None)]);
+        let cancelled = AtomicBool::new(false);
+        let url = format!("{base}/api/v1/proxy/abc/def");
+        assert_eq!(
+            client(&base).prepare_stream(&url, &cancelled),
+            PrepareOutcome::Ready
+        );
+        handle.join().unwrap();
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].starts_with("GET /api/v1/proxy/abc/def HTTP/1.1"));
+    }
+
+    #[test]
+    fn test_prepare_proxy_redirect_to_static_is_failed() {
+        let (base, seen, handle) = serve(vec![(
+            "307 Temporary Redirect",
+            Some("/static/error.mp4".to_string()),
+        )]);
+        let cancelled = AtomicBool::new(false);
+        let url = format!("{base}/api/v1/proxy/abc");
+        assert_eq!(
+            client(&base).prepare_stream(&url, &cancelled),
+            PrepareOutcome::Failed
+        );
+        handle.join().unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_prepare_other_302_to_second_listener_is_ready_and_never_contacts_it() {
+        let trap = TcpListener::bind("127.0.0.1:0").unwrap();
+        trap.set_nonblocking(true).unwrap();
+        let trap_addr = trap.local_addr().unwrap();
+        let location = format!("http://{trap_addr}/video.mkv");
+        let (base, seen, handle) = serve(vec![("302 Found", Some(location))]);
+        let cancelled = AtomicBool::new(false);
+        let url = format!("{base}/external/video.mkv");
+        assert_eq!(
+            client("http://127.0.0.1:1").prepare_stream(&url, &cancelled),
+            PrepareOutcome::Ready
+        );
+        handle.join().unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_no_connection(&trap, "second listener");
+    }
+
+    #[test]
+    fn test_prepare_other_206_is_ready() {
+        let (base, seen, handle) = serve(vec![("206 Partial Content", None)]);
+        let cancelled = AtomicBool::new(false);
+        let url = format!("{base}/external/video.mkv");
+        assert_eq!(
+            client("http://127.0.0.1:1").prepare_stream(&url, &cancelled),
+            PrepareOutcome::Ready
+        );
+        handle.join().unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_prepare_other_500_is_failed() {
+        let (base, seen, handle) = serve(vec![("500 Internal Server Error", None)]);
+        let cancelled = AtomicBool::new(false);
+        let url = format!("{base}/external/video.mkv");
+        assert_eq!(
+            client("http://127.0.0.1:1").prepare_stream(&url, &cancelled),
+            PrepareOutcome::Failed
+        );
+        handle.join().unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_prepare_other_request_has_range_and_no_credentials() {
+        let (base, seen, handle) = serve(vec![("206 Partial Content", None)]);
+        let cancelled = AtomicBool::new(false);
+        let url = format!("{base}/external/video.mkv?token=secret");
+        assert_eq!(
+            client("http://127.0.0.1:1").prepare_stream(&url, &cancelled),
+            PrepareOutcome::Ready
+        );
+        handle.join().unwrap();
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 1);
+        let request = requests[0].to_ascii_lowercase();
+        assert!(request.starts_with("get /external/video.mkv?token=secret http/1.1"));
+        assert!(
+            request.lines().any(|l| l == "range: bytes=0-0"),
+            "missing Range header: {request}"
+        );
+        assert!(
+            !request.lines().any(|l| l.starts_with("authorization:")),
+            "request carried Authorization: {request}"
+        );
+        assert!(
+            !request.contains("u1") && !request.contains("p1"),
+            "request carried uuid or password: {request}"
+        );
+    }
+
+    #[test]
+    fn test_prepare_videos_redirect_to_other_host_makes_two_requests_and_is_ready() {
+        let (other_base, other_seen, other_handle) = serve(vec![("206 Partial Content", None)]);
+        let location = format!("{other_base}/external/video.mkv");
+        let (base, seen, handle) = serve(vec![("302 Found", Some(location))]);
+        let cancelled = AtomicBool::new(false);
+        let url = format!("{base}/Videos/item/stream.mkv");
+        assert_eq!(
+            client(&base).prepare_stream(&url, &cancelled),
+            PrepareOutcome::Ready
+        );
+        handle.join().unwrap();
+        other_handle.join().unwrap();
+        let requests = seen.lock().unwrap().clone();
+        let other_requests = other_seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].starts_with("GET /Videos/item/stream.mkv HTTP/1.1"));
+        assert_eq!(other_requests.len(), 1);
+        assert!(other_requests[0].starts_with("GET /external/video.mkv HTTP/1.1"));
+    }
+
+    #[test]
+    fn test_prepare_videos_redirect_to_static_is_failed_with_one_request() {
+        let (base, seen, handle) = serve(vec![(
+            "302 Found",
+            Some("/static/error.mp4".to_string()),
+        )]);
+        let cancelled = AtomicBool::new(false);
+        let url = format!("{base}/Videos/item/stream.mkv");
+        assert_eq!(
+            client(&base).prepare_stream(&url, &cancelled),
+            PrepareOutcome::Failed
+        );
+        handle.join().unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[test]
