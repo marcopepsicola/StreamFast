@@ -18652,5 +18652,6 @@ mod tests {
     mod start_timing;
     mod saved_start;
     mod series_open;
+    mod prepare_ahead;
     mod still_mouse;
 }
