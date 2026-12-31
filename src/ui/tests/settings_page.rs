@@ -559,7 +559,7 @@ fn b_scenarios() -> Vec<(&'static str, usize, &'static [&'static str])> {
                 "StreamFast la tiene solo in memoria e non la salva sul computer.",
                 "This application uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.",
                 "VISIONE",
-                "Versione: 1.3.0",
+                concat!("Versione: ", env!("CARGO_PKG_VERSION")),
             ],
         ),
     ]
