@@ -909,3 +909,43 @@ fn loading_line_look_wrap_hover_click_and_disabled() {
     assert!(!r_h.hovered(), "disabled loading line no hover");
     assert_no_color(&out0, ACCENT);
 }
+
+
+#[test]
+fn tag_strong_look_ellipsis_and_borderless() {
+    let ctx = egui::Context::default();
+    load_fonts(&ctx);
+    let scr = screen(300.0, 80.0);
+    let _ = run_ui_at(&ctx, scr, vec![], |_| {});
+    let (r, out) = run_ui_at(&ctx, scr, vec![], |ui| tag_strong(ui, "Ultima versione"));
+    let shapes = clipped_shapes_of(&out);
+    let t = find_text(&shapes, "Ultima versione");
+    let (size, family, color) = font_of(t);
+    assert!(approx(size, FONT_META));
+    assert_eq!(family, semi_family(&ctx));
+    assert_eq!(color, BUTTON_LIGHT_TEXT);
+    let rect_shape = shapes
+        .iter()
+        .find_map(|(_, s)| match s {
+            egui::Shape::Rect(r) if r.fill == BUTTON_LIGHT => Some(*r),
+            _ => None,
+        })
+        .expect("tag_strong fill");
+    let rect = rect_shape.rect;
+    assert_eq!(rect_shape.rounding, Rounding::same(RADIUS_CONTROL));
+    assert_eq!(rect_shape.stroke.width, 0.0);
+    assert!(approx(rect.width(), (t.galley.size().x + 2.0 * TAG_PAD_X).ceil()));
+    assert!(approx(rect.height(), (t.galley.size().y + 2.0 * TAG_PAD_Y).ceil()));
+    assert!(approx(rect.width(), r.rect.width()));
+    assert!(approx(rect.height(), r.rect.height()));
+    assert!(approx(t.pos.x, rect.left() + TAG_PAD_X));
+    assert!(approx(t.pos.y + t.galley.size().y * 0.5, rect.center().y));
+    assert_no_color(&out, ACCENT);
+
+    let narrow = screen(120.0, 80.0);
+    let long = "Ultima versione molto lunga da troncare con puntini";
+    let (_, out_l) = run_ui_at(&ctx, narrow, vec![], |ui| tag_strong(ui, long));
+    assert!(clipped_shapes_of(&out_l)
+        .iter()
+        .any(|(_, s)| matches!(s, egui::Shape::Text(t) if t.galley.elided)));
+}

@@ -179,9 +179,25 @@ pub fn menu_separator(ui: &mut egui::Ui) {
 /// goes whole to the next line; only a tag wider than the whole line is cut with an ellipsis.
 /// Senses hover only.
 pub fn tag(ui: &mut egui::Ui, text: &str, fill: Color32) -> Response {
+    tag_styled(ui, text, fill, TEXT_PRIMARY, meta_font())
+}
+
+/// Strong tag label: like [`tag`] with a `BUTTON_LIGHT` fill and `BUTTON_LIGHT_TEXT` text in
+/// the semi-bold family.
+pub fn tag_strong(ui: &mut egui::Ui, text: &str) -> Response {
+    let font = FontId::new(FONT_META, semi_family(ui.ctx()));
+    tag_styled(ui, text, BUTTON_LIGHT, BUTTON_LIGHT_TEXT, font)
+}
+
+fn tag_styled(
+    ui: &mut egui::Ui,
+    text: &str,
+    fill: Color32,
+    color: Color32,
+    font: FontId,
+) -> Response {
     let single = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
-    let font = meta_font();
-    let natural = ui.fonts(|f| f.layout_no_wrap(single.clone(), font.clone(), TEXT_PRIMARY));
+    let natural = ui.fonts(|f| f.layout_no_wrap(single.clone(), font.clone(), color));
     let natural_w = (natural.size().x + 2.0 * TAG_PAD_X).ceil();
     let height = (natural.size().y + 2.0 * TAG_PAD_Y).ceil();
     let line_w = ui.max_rect().width().max(0.0);
@@ -189,10 +205,7 @@ pub fn tag(ui: &mut egui::Ui, text: &str, fill: Color32) -> Response {
         (natural_w, natural)
     } else {
         let text_w = (line_w - 2.0 * TAG_PAD_X).max(0.0);
-        (
-            line_w,
-            one_line(ui.painter(), &single, font, TEXT_PRIMARY, text_w),
-        )
+        (line_w, one_line(ui.painter(), &single, font, color, text_w))
     };
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
     if ui.is_rect_visible(rect) {
@@ -202,7 +215,7 @@ pub fn tag(ui: &mut egui::Ui, text: &str, fill: Color32) -> Response {
             rect.left() + TAG_PAD_X,
             rect.center().y - galley.size().y * 0.5,
         );
-        painter.galley(pos, galley, TEXT_PRIMARY);
+        painter.galley(pos, galley, color);
     }
     response
 }

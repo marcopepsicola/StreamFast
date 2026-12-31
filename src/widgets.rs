@@ -28,18 +28,20 @@ mod tests;
 #[cfg(test)]
 mod top_bar_tests;
 
-pub use buttons::{expand_button, plain_icon_button, primary_button, secondary_button};
+pub use buttons::{
+    compact_button, expand_button, plain_icon_button, primary_button, secondary_button,
+};
 pub use cards::{
     continue_card, continue_card_height, continue_card_missing, continue_card_texture,
     loading_card, missing_image_card, missing_image_card_on_window, poster_card,
     poster_card_texture, rank_number, rank_width,
 };
-pub use field::search_field;
+pub use field::{search_field, search_field_on_window};
 pub use form::{check_box, field_label, select, slider, text_field, SelectResponse, TextField};
 pub use hero::{hero, hero_facts, hero_name, hero_overview, sheet_picture, HeroPicture};
 pub use icons::{draw_icon, Icon};
 pub use items::{
-    list_row, loading_line, menu_item, menu_separator, sidebar_item, tag, ListRow,
+    list_row, loading_line, menu_item, menu_separator, sidebar_item, tag, tag_strong, ListRow,
 };
 pub use notice::{notice, NoticeKind, NoticeResponse};
 pub use paint::{cover_uv, paint_horizontal_gradient, paint_texture_cover, paint_vertical_gradient};

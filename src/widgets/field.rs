@@ -1,4 +1,4 @@
-use eframe::egui::{self, FontId, Margin, Pos2, Rect, Response, Rounding, Sense, Vec2};
+use eframe::egui::{self, Color32, FontId, Margin, Pos2, Rect, Response, Rounding, Sense, Vec2};
 
 use crate::theme::*;
 
@@ -14,6 +14,29 @@ pub fn search_field(
     text: &mut String,
     hint: &str,
     width: f32,
+) -> Response {
+    search_field_with_fill(ui, id_salt, text, hint, width, SURFACE)
+}
+
+/// Single-line search field filled `CONTROL`, for fields standing on a window surface. Same
+/// arguments and behaviour as [`search_field`].
+pub fn search_field_on_window(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+) -> Response {
+    search_field_with_fill(ui, id_salt, text, hint, width, CONTROL)
+}
+
+fn search_field_with_fill(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+    fill: Color32,
 ) -> Response {
     let field_w = width.min(ui.available_width()).max(0.0);
     let sense = Sense {
@@ -37,7 +60,7 @@ pub fn search_field(
 
     if ui.is_rect_visible(rect) {
         let painter = ui.painter().with_clip_rect(rect);
-        painter.rect_filled(rect, Rounding::same(RADIUS_BTN), SURFACE);
+        painter.rect_filled(rect, Rounding::same(RADIUS_BTN), fill);
         let lens_rect = Rect::from_center_size(
             Pos2::new(rect.left() + FIELD_PAD + FIELD_ICON * 0.5, rect.center().y),
             Vec2::splat(FIELD_ICON),

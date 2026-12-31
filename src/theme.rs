@@ -38,6 +38,20 @@ pub const SELECTION: Color32 = Color32::from_rgb(62, 62, 70);
 pub const RANK_COLOR: Color32 = Color32::from_rgb(58, 58, 64); // was Color32::from_rgb(0x39, 0x40, 0x52)
 // No tint: pictures keep their colours.
 pub const IMAGE_TINT: Color32 = Color32::WHITE;
+/// Badge fill for metadata probed from the server's media streams.
+pub const BADGE_PROBED: Color32 = Color32::from_rgb(28, 128, 72);
+/// Badge fill for languages guessed from the stream title.
+pub const BADGE_GUESSED: Color32 = Color32::from_rgb(176, 126, 20);
+/// Badge fill for the release source (REMUX, WEB-DL, ...).
+pub const BADGE_SOURCE: Color32 = Color32::from_rgb(38, 76, 118);
+/// Badge fill for every HDR dynamic-range kind.
+pub const BADGE_HDR: Color32 = Color32::from_rgb(154, 72, 24);
+/// Badge fill for Dolby Atmos audio.
+pub const BADGE_ATMOS: Color32 = Color32::from_rgb(112, 48, 146);
+/// Badge fill for a cached stream.
+pub const BADGE_CACHE: Color32 = Color32::from_rgb(24, 96, 114);
+/// Badge fill for resolution, audio codec, video codec and size.
+pub const BADGE_NEUTRAL: Color32 = Color32::from_rgb(84, 84, 94);
 
 /// The 256 pixels of the transparent-to-white vertical ramp used by `paint_rounded_fade`.
 pub fn ramp_pixels() -> Vec<Color32> {
@@ -80,6 +94,8 @@ pub const MIN_HIT: f32 = 36.0;
 pub const BUTTON_HEIGHT: f32 = 42.0;
 pub const BUTTON_PAD_X: f32 = 22.0;
 pub const BUTTON_PAD_Y: f32 = 10.0;
+/// Side padding of a compact button.
+pub const COMPACT_BUTTON_PAD_X: f32 = 14.0;
 pub const BUTTON_ICON: f32 = 22.0; // was 18.0
 pub const BUTTON_ICON_GAP: f32 = 8.0;
 pub const BUTTON_MIN_W: f32 = 84.0;
@@ -256,6 +272,46 @@ pub const EPISODE_EXPAND_GAP: f32 = 8.0;
 pub const EPISODE_EXPAND_RADIUS: f32 = 16.0;
 /// Size of the chevron icon of the round show-more button.
 pub const EPISODE_EXPAND_ICON: f32 = 18.0;
+/// Horizontal margin between the versions window and the screen.
+pub const VERSION_MARGIN_X: f32 = 48.0;
+/// Minimum width of the versions window.
+pub const VERSION_MIN_W: f32 = 320.0;
+/// Maximum width of the versions window.
+pub const VERSION_MAX_W: f32 = 900.0;
+/// Vertical margin between the versions window and the screen.
+pub const VERSION_MARGIN_Y: f32 = 64.0;
+/// Minimum height of the versions window.
+pub const VERSION_MIN_H: f32 = 320.0;
+/// Maximum height of the versions window.
+pub const VERSION_MAX_H: f32 = 760.0;
+/// Minimum gap kept between the versions window and the screen edge.
+pub const VERSION_SCREEN_MARGIN: f32 = 16.0;
+/// Smallest side the versions window may shrink to.
+pub const VERSION_SCREEN_MIN: f32 = 200.0;
+/// Gap between the versions filter field and the refresh button.
+pub const VERSION_FILTER_GAP: f32 = 8.0;
+/// Gap between the filter row and the versions caption.
+pub const VERSION_CAPTION_GAP: f32 = 12.0;
+/// Gap between the caption and the versions list area.
+pub const VERSION_LIST_GAP: f32 = 8.0;
+/// Gap between consecutive version rows.
+pub const VERSION_ROW_GAP: f32 = 4.0;
+/// Top and bottom padding of a version row's text column.
+pub const VERSION_ROW_PAD_Y: f32 = 12.0;
+/// Minimum height of a version row.
+pub const VERSION_ROW_MIN_H: f32 = 60.0;
+/// Width of the play sign column in a version row.
+pub const VERSION_PLAY_W: f32 = 36.0;
+/// Size of the play icon in a version row.
+pub const VERSION_PLAY_ICON: f32 = 20.0;
+/// Radius of the disc behind the play icon of the version in use.
+pub const VERSION_PLAY_DISC_RADIUS: f32 = 18.0;
+/// Gap between the play sign, the text column and the copy button.
+pub const VERSION_GAP: f32 = 14.0;
+/// Gap above the badges in a version row.
+pub const VERSION_BADGE_TOP_GAP: f32 = 8.0;
+/// Horizontal and vertical gap between badges in a version row.
+pub const VERSION_BADGE_GAP: f32 = 6.0;
 
 // Font sizes
 pub const FONT_BODY: f32 = 15.0; // was 14.0

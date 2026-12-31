@@ -87,18 +87,34 @@ pub(super) fn paint_button(
     bg_hover: Color32,
     fg: Color32,
 ) -> Response {
-    let painter = ui.painter().clone();
     let font = FontId::new(FONT_BUTTON, semi_family(ui.ctx()));
+    let row_h = ui.fonts(|f| f.row_height(&font));
+    let height = BUTTON_HEIGHT.max(row_h + 2.0 * BUTTON_PAD_Y);
+    paint_button_styled(
+        ui, label, icon, bg, bg_hover, fg, font, BUTTON_PAD_X, BUTTON_MIN_W, height,
+    )
+}
+
+fn paint_button_styled(
+    ui: &mut egui::Ui,
+    label: &str,
+    icon: Option<Icon>,
+    bg: Color32,
+    bg_hover: Color32,
+    fg: Color32,
+    font: FontId,
+    pad_x: f32,
+    min_w: f32,
+    height: f32,
+) -> Response {
+    let painter = ui.painter().clone();
     let natural = one_line(&painter, label, font.clone(), fg, f32::INFINITY);
     let icon_extra = if icon.is_some() {
         BUTTON_ICON + BUTTON_ICON_GAP
     } else {
         0.0
     };
-    let row_h = ui.fonts(|f| f.row_height(&font));
-    let height = BUTTON_HEIGHT.max(row_h + 2.0 * BUTTON_PAD_Y);
-    let natural_w =
-        (natural.size().x + icon_extra + BUTTON_PAD_X * 2.0).max(BUTTON_MIN_W);
+    let natural_w = (natural.size().x + icon_extra + pad_x * 2.0).max(min_w);
     let available_w = ui.available_width().max(0.0);
     let width = natural_w.min(available_w);
 
@@ -110,7 +126,7 @@ pub(super) fn paint_button(
         let rounding = Rounding::same(RADIUS_BTN);
         painter.rect_filled(rect, rounding, fill);
 
-        let label_max_w = (width - icon_extra - BUTTON_PAD_X * 2.0).max(0.0);
+        let label_max_w = (width - icon_extra - pad_x * 2.0).max(0.0);
         let galley = if natural.size().x <= label_max_w {
             natural
         } else {
@@ -147,4 +163,22 @@ pub fn primary_button(ui: &mut egui::Ui, label: &str, icon: Option<Icon>) -> Res
 /// Soft filled button without border, 42px high, optional leading icon.
 pub fn secondary_button(ui: &mut egui::Ui, label: &str, icon: Option<Icon>) -> Response {
     paint_button(ui, label, icon, BUTTON_SOFT, BUTTON_SOFT_HOVER, TEXT_PRIMARY)
+}
+
+/// Compact soft filled button without border: `MIN_HIT` high, `FONT_META` semi-bold label,
+/// side padding `COMPACT_BUTTON_PAD_X`, no minimum width.
+pub fn compact_button(ui: &mut egui::Ui, label: &str) -> Response {
+    let font = FontId::new(FONT_META, semi_family(ui.ctx()));
+    paint_button_styled(
+        ui,
+        label,
+        None,
+        BUTTON_SOFT,
+        BUTTON_SOFT_HOVER,
+        TEXT_PRIMARY,
+        font,
+        COMPACT_BUTTON_PAD_X,
+        0.0,
+        MIN_HIT,
+    )
 }

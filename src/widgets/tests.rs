@@ -2597,3 +2597,113 @@ fn test_new_widgets_out_of_view_paint_nothing_and_keep_height() {
         }
     }
 }
+
+
+#[test]
+fn compact_button_look_hover_focus_and_disabled() {
+    let ctx = egui::Context::default();
+    load_fonts(&ctx);
+    let _ = run_ui(&ctx, vec![], |_| {});
+    let (r0, out0) = run_ui(&ctx, vec![], |ui| compact_button(ui, "Copia"));
+    assert!((r0.rect.height() - MIN_HIT).abs() < 1e-3);
+    let shapes = clipped_shapes_of(&out0);
+    let t = text_shape(&shapes, "Copia").expect("compact text");
+    let fmt = &t.galley.job.sections[0].format;
+    assert!((fmt.font_id.size - FONT_META).abs() < 1e-3);
+    assert_eq!(fmt.font_id.family, semi_family(&ctx));
+    assert_eq!(fmt.color, TEXT_PRIMARY);
+    assert!((t.pos.x - (r0.rect.left() + COMPACT_BUTTON_PAD_X)).abs() < 1e-3);
+    let bg = shapes
+        .iter()
+        .find_map(|(_, s)| match s {
+            egui::Shape::Rect(r) if r.fill == BUTTON_SOFT => Some(r.rect),
+            _ => None,
+        })
+        .expect("compact fill");
+    assert!((bg.width() - (t.galley.size().x + 2.0 * COMPACT_BUTTON_PAD_X)).abs() < 1e-3);
+    assert!((bg.height() - MIN_HIT).abs() < 1e-3);
+    assert!(shapes
+        .iter()
+        .all(|(_, s)| !matches!(s, egui::Shape::Rect(r) if r.stroke.width > 0.0)));
+
+    let mut render = |ui: &mut egui::Ui| compact_button(ui, "Copia");
+    let (_, out_h) = run_ui(
+        &ctx,
+        vec![egui::Event::PointerMoved(r0.rect.center())],
+        &mut render,
+    );
+    assert!(clipped_shapes_of(&out_h).iter().any(|(_, s)| matches!(
+        s,
+        egui::Shape::Rect(r) if r.fill == BUTTON_SOFT_HOVER
+    )));
+    assert_eq!(out_h.platform_output.cursor_icon, egui::CursorIcon::PointingHand);
+
+    assert_focus_and_enter(|ui| compact_button(ui, "Copia"), "compact");
+
+    let ctx_dis = egui::Context::default();
+    let mut render_dis = |ui: &mut egui::Ui| -> Response {
+        let mut resp = None;
+        ui.add_enabled_ui(false, |ui| {
+            resp = Some(compact_button(ui, "Copia"));
+        });
+        resp.unwrap()
+    };
+    let (d0, _) = run_ui(&ctx_dis, vec![], &mut render_dis);
+    let _ = run_ui(
+        &ctx_dis,
+        vec![egui::Event::PointerMoved(d0.rect.center())],
+        &mut render_dis,
+    );
+    let _ = run_ui(
+        &ctx_dis,
+        vec![press_event(d0.rect.center(), true)],
+        &mut render_dis,
+    );
+    let (d1, _) = run_ui(
+        &ctx_dis,
+        vec![press_event(d0.rect.center(), false)],
+        &mut render_dis,
+    );
+    assert!(!d1.clicked(), "disabled compact button ignores clicks");
+}
+
+#[test]
+fn search_field_on_window_fills_control_and_clears() {
+    let ctx = egui::Context::default();
+    let mut text = String::new();
+    let (_, out) = run_ui(&ctx, vec![], |ui| {
+        search_field_on_window(ui, "onwin", &mut text, "Cerca", 240.0)
+    });
+    let shapes = clipped_shapes_of(&out);
+    let bg = shapes
+        .iter()
+        .find_map(|(_, s)| match s {
+            egui::Shape::Rect(r)
+                if r.fill == CONTROL && r.rounding == Rounding::same(RADIUS_BTN) =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("window field fill");
+    assert!((bg.width() - 240.0).abs() < 1e-3);
+    assert!((bg.height() - FIELD_HEIGHT).abs() < 1e-3);
+    assert!(text_shape(&shapes, "Cerca").is_some());
+    assert!(!shapes
+        .iter()
+        .any(|(_, s)| matches!(s, egui::Shape::Rect(r) if r.fill == SURFACE)));
+
+    text = "ciao".into();
+    let mut clear_id = Id::NULL;
+    let (_, out2) = run_ui(&ctx, vec![], |ui| {
+        clear_id = ui.id().with(("onwin", "clear"));
+        search_field_on_window(ui, "onwin", &mut text, "Cerca", 240.0)
+    });
+    assert!(ctx.read_response(clear_id).is_some());
+    assert!(text_shape(&clipped_shapes_of(&out2), "ciao").is_some());
+    let clear_pos = Pos2::new(bg.right() - MIN_HIT * 0.5, bg.center().y);
+    let _ = click_at(&ctx, clear_pos, |ui| {
+        search_field_on_window(ui, "onwin", &mut text, "Cerca", 240.0)
+    });
+    assert!(text.is_empty(), "clear button empties window field");
+}

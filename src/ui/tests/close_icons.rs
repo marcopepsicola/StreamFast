@@ -287,6 +287,10 @@ fn test_no_character_used_as_icon_in_ui_and_home_view() {
             "src/ui/detail_view.rs",
             include_str!("../../ui/detail_view.rs"),
         ),
+        (
+            "src/ui/versions_view.rs",
+            include_str!("../../ui/versions_view.rs"),
+        ),
     ] {
         let hits = scan_icon_literals(src);
         assert!(
