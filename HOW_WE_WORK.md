@@ -69,6 +69,7 @@ Long gates go through `tools/run.sh` with a raised timeout, never a poll loop.
 - Errors: `Result<T, String>` with `map_err(|e| format!(...))`; `Option` for what may be absent; `let _ =` for best-effort I/O
 - Slow work: `thread::spawn`, then `tx.send(WorkerMsg::...)` and `ctx.request_repaint()`; never block the UI thread
 - Per-OS code behind `#[cfg(target_os = ...)]`; players implement the `MediaPlayer` trait (`src/player/mod.rs`)
+- Style: values are named in `src/theme.rs`, egui controls live only in `src/widgets/`; a widget line that must break this carries `// style-ok: <reason>` (3+ words), refused in any other file. A test reads all of `src/` (C0053)
 - Tests: names state the behaviour, most as `test_<behaviour>`; unit tests inline in `mod tests`, integration tests in `tests/`; files only in temp folders
 <!-- project-specific only; the general house style is in the project-architect skill -->
 
