@@ -597,16 +597,18 @@ fn test_sheet_close_icon_fits_and_takes_no_room() {
         );
 
         // Known header layout: CTA band at the header bottom, title at its top and the
-        // Riproduci button 8 px below the title; the icon takes no room.
+        // Riproduci button one gap constant below the title; the icon takes no room.
         let title = texts
             .iter()
             .find(|t| t.text == name)
             .unwrap_or_else(|| panic!("sheet title not painted at {size:?}"));
+        let title_top = header.bottom() - theme::SHEET_TITLE_TOP_FILM;
         assert!(
-            (title.rect.top() - (header.bottom() - 104.0)).abs() <= 1.0,
-            "title top {} != header bottom - 104 ({}) at {size:?}",
+            (title.rect.top() - title_top).abs() <= 1.0,
+            "title top {} != header bottom - {} ({}) at {size:?}",
             title.rect.top(),
-            header.bottom() - 104.0
+            theme::SHEET_TITLE_TOP_FILM,
+            title_top
         );
         let play = rects
             .iter()

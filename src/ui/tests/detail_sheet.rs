@@ -1669,3 +1669,198 @@ fn header_content_follows_title_block_in_every_logo_state_and_name_size() {
         }
     }
 }
+
+fn sheet_close_disc_center(out: &egui::FullOutput, sheet: Rect) -> Pos2 {
+    let corner = sheet.right_top();
+    circle_shapes(out)
+        .into_iter()
+        .filter(|(_, r, fill)| {
+            (r - theme::SHEET_CLOSE_RADIUS).abs() <= 0.01 && *fill == theme::PLAY_DISC
+        })
+        .map(|(c, _, _)| c)
+        .min_by(|a, b| (*a - corner).length().total_cmp(&(*b - corner).length()))
+        .expect("close disc painted")
+}
+
+fn episode_pictures(out: &egui::FullOutput) -> Vec<Rect> {
+    painted_rects(out)
+        .into_iter()
+        .filter(|r| {
+            (r.width() - theme::EPISODE_PIC_W).abs() < 0.5
+                && (r.height() - theme::EPISODE_PIC_H).abs() < 0.5
+        })
+        .collect()
+}
+
+#[test]
+fn m_close_button_stays_at_the_sheet_top_right_over_scrolled_episodes() {
+    let size = Vec2::new(900.0, 560.0);
+    let sheet = sheet_rect(size);
+    let mut app = make_series_app();
+    let ctx = egui::Context::default();
+    send_seasons(&mut app, &ctx, "s1", Ok(vec![test_season("sea1", 1)]));
+    let episodes: Vec<Episode> = (0..10)
+        .map(|i| test_episode(&format!("ep{i}"), 1, i + 1, &format!("Episodio {i}")))
+        .collect();
+    send_episodes(&mut app, &ctx, "s1", "sea1", Ok(episodes));
+    let _ = settled_sheet(&mut app, &ctx, size);
+
+    let close_center = Pos2::new(
+        sheet.right() - theme::SHEET_CLOSE_INSET,
+        sheet.top() + theme::SHEET_CLOSE_INSET,
+    );
+    let close_square = Rect::from_center_size(close_center, Vec2::splat(theme::MIN_HIT));
+    let row_under = |out: &egui::FullOutput| -> Option<Rect> {
+        row_hover_fills(out, sheet).into_iter().find(|row| {
+            row.contains(close_center)
+                && close_center.y - row.top() >= 8.0
+                && row.bottom() - close_center.y >= 8.0
+        })
+    };
+    let scroll_to_row_under = |app: &mut StreamFastApp| -> egui::FullOutput {
+        let _ = frame_sheet(
+            app,
+            &ctx,
+            size,
+            vec![egui::Event::PointerMoved(sheet.center())],
+        );
+        for _ in 0..60 {
+            let _ = frame_sheet(app, &ctx, size, vec![wheel(-40.0)]);
+            for _ in 0..8 {
+                let _ = frame_sheet(app, &ctx, size, vec![]);
+            }
+            let out = frame_sheet(
+                app,
+                &ctx,
+                size,
+                vec![egui::Event::PointerMoved(close_center)],
+            );
+            if row_under(&out).is_some() {
+                return out;
+            }
+            let _ = frame_sheet(
+                app,
+                &ctx,
+                size,
+                vec![egui::Event::PointerMoved(sheet.center())],
+            );
+        }
+        panic!("no episode row scrolled under the close button at {size:?}");
+    };
+
+    let out = scroll_to_row_under(&mut app);
+    let sheet_now = sheet_rect_of(&out);
+    assert!(
+        (sheet_now.height() - sheet_rect(size).height()).abs() <= 0.5,
+        "sheet height {} moved at {size:?}",
+        sheet_now.height()
+    );
+    let disc = sheet_close_disc_center(&out, sheet_now);
+    assert!(
+        (disc - close_center).length() <= 0.5,
+        "close disc at {disc:?} != sheet top right {close_center:?} at {size:?}"
+    );
+    assert!(
+        close_square.min.x >= sheet_now.min.x
+            && close_square.min.y >= sheet_now.min.y
+            && close_square.max.x <= sheet_now.max.x
+            && close_square.max.y <= sheet_now.max.y,
+        "close square {close_square:?} outside sheet {sheet_now:?} at {size:?}"
+    );
+
+    // The wheel over the fixed button still scrolls the episode list under it.
+    let before = episode_pictures(&out);
+    let mut out_wheel = frame_sheet(&mut app, &ctx, size, vec![wheel(-40.0)]);
+    for _ in 0..8 {
+        out_wheel = frame_sheet(&mut app, &ctx, size, vec![]);
+    }
+    let after = episode_pictures(&out_wheel);
+    let moved: Vec<f32> = before
+        .iter()
+        .filter(|b| after.iter().any(|a| (a.top() - (b.top() - 40.0)).abs() <= 2.0))
+        .map(|b| b.top())
+        .collect();
+    assert!(
+        !moved.is_empty(),
+        "wheel over the close button did not scroll the list at {size:?}: before {before:?} after {after:?}"
+    );
+
+    // A click on the close button closes the sheet and never opens the row under it.
+    let out = scroll_to_row_under(&mut app);
+    assert!(
+        row_under(&out).is_some(),
+        "no episode row under the close button before the click at {size:?}"
+    );
+    assert_eq!(app.selected_episode_id, None);
+    click_sheet(&mut app, &ctx, size, close_center);
+    assert!(
+        !app.show_detail_modal,
+        "close button did not close the scrolled sheet at {size:?}"
+    );
+    assert_eq!(
+        app.selected_episode_id, None,
+        "click on the close button opened the episode row under it at {size:?}"
+    );
+    assert_eq!(app.selected_episode_label, None);
+}
+
+#[test]
+fn n_close_button_at_rest_sits_sheet_close_inset_from_top_and_right() {
+    for size in sizes() {
+        let expected = |out: &egui::FullOutput| -> (Rect, Pos2) {
+            let sheet = sheet_rect_of(out);
+            let center = Pos2::new(
+                sheet.right() - theme::SHEET_CLOSE_INSET,
+                sheet.top() + theme::SHEET_CLOSE_INSET,
+            );
+            (sheet, center)
+        };
+        let assert_disc = |out: &egui::FullOutput, what: &str| -> Rect {
+            let (sheet, center) = expected(out);
+            let disc = sheet_close_disc_center(out, sheet);
+            assert!(
+                (disc - center).length() <= 0.5,
+                "{what} close disc at {disc:?} != {center:?} at {size:?}"
+            );
+            let square = Rect::from_center_size(disc, Vec2::splat(theme::MIN_HIT));
+            assert!(
+                square.min.x >= sheet.min.x
+                    && square.min.y >= sheet.min.y
+                    && square.max.x <= sheet.max.x
+                    && square.max.y <= sheet.max.y,
+                "{what} close square {square:?} outside sheet {sheet:?} at {size:?}"
+            );
+            sheet
+        };
+
+        let mut film = film_app("m1", "Film Uno");
+        let ctx = egui::Context::default();
+        let out = settled_sheet(&mut film, &ctx, size);
+        let _ = assert_disc(&out, "film");
+
+        let (mut series, sctx) = series_with_two_episodes();
+        let out = settled_sheet(&mut series, &sctx, size);
+        let sheet = assert_disc(&out, "series");
+        if (sheet.height() - sheet_rect(size).height()).abs() <= 0.5 {
+            assert!(
+                (sheet.height() - sheet_rect(size).height()).abs() <= 0.5,
+                "scrolling sheet height changed at {size:?}"
+            );
+        } else {
+            // A short sheet ends right after its last row: the fixed button takes no height.
+            let last_bottom = episode_pictures(&out)
+                .into_iter()
+                .map(|p| p.bottom())
+                .fold(f32::NEG_INFINITY, f32::max);
+            let expected_bottom = last_bottom
+                + theme::EPISODE_ROW_PAD_Y
+                + theme::EPISODE_ROW_GAP
+                + theme::WINDOW_PAD;
+            assert!(
+                (sheet.bottom() - expected_bottom).abs() <= 0.5,
+                "short sheet bottom {} != last row + gaps ({expected_bottom}) at {size:?}",
+                sheet.bottom()
+            );
+        }
+    }
+}

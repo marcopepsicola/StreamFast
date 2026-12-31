@@ -284,11 +284,11 @@ pub const SHEET_CLOSE_RADIUS: f32 = 18.0;
 /// Distance of the title sheet close disc centre from the header top and right.
 pub const SHEET_CLOSE_INSET: f32 = 30.0;
 /// Distance from the sheet header bottom to the film title block's top.
-pub const SHEET_TITLE_TOP_FILM: f32 = 104.0;
+pub const SHEET_TITLE_TOP_FILM: f32 = 112.0; // was 104.0
 /// Distance from the sheet header bottom to the series title block's top.
 pub const SHEET_TITLE_TOP_SERIES: f32 = 80.0;
 /// Gap between the sheet title and its play button.
-pub const SHEET_TITLE_BUTTON_GAP: f32 = 8.0;
+pub const SHEET_TITLE_BUTTON_GAP: f32 = 16.0; // was 8.0
 /// Gap between the sheet header and the flowing content below it.
 pub const SHEET_HEADER_GAP: f32 = 12.0;
 /// Gap between the sheet facts line and the overview.

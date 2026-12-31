@@ -148,7 +148,6 @@ impl StreamFastApp {
                                     header_picture.as_ref(),
                                     logo_tex.as_ref(),
                                     &title_look,
-                                    &mut close,
                                     &mut fetch_movie_versions,
                                 );
                                 // Take only the height down to the title block; the picture and
@@ -349,6 +348,8 @@ impl StreamFastApp {
                                 }
                                 ui.add_space(theme::WINDOW_PAD);
                             });
+                        // Painted after the scrolled content: fixed at the sheet's corner.
+                        sheet_close_button(ui, viewport, &mut close);
                     });
             });
 
@@ -456,23 +457,12 @@ fn sheet_title_galley(ui: &egui::Ui, name: &str, max_w: f32) -> Arc<egui::Galley
     ui.fonts(|f| f.layout_job(job))
 }
 
-fn detail_header(
-    ui: &mut egui::Ui,
-    item: &CatalogItem,
-    full: Rect,
-    series_mode: bool,
-    header_picture: Option<&TextureHandle>,
-    logo_tex: Option<&TextureHandle>,
-    title_look: &TitleLook,
-    close: &mut bool,
-    fetch_movie_versions: &mut bool,
-) -> f32 {
-    let view_top = ui.clip_rect().top();
-    sheet_picture(ui.painter(), full, view_top, header_picture);
-
+/// Close disc and button fixed at the sheet's top right. Called on the sheet's own ui after the
+/// scrolled content, so it stays put and takes the click over a row or field beneath it.
+fn sheet_close_button(ui: &mut egui::Ui, viewport: Rect, close: &mut bool) {
     let close_center = Pos2::new(
-        full.right() - theme::SHEET_CLOSE_INSET,
-        full.top() + theme::SHEET_CLOSE_INSET,
+        viewport.right() - theme::SHEET_CLOSE_INSET,
+        viewport.top() + theme::SHEET_CLOSE_INSET,
     );
     ui.painter()
         .circle_filled(close_center, theme::SHEET_CLOSE_RADIUS, theme::PLAY_DISC);
@@ -485,6 +475,20 @@ fn detail_header(
     if plain_icon_button(&mut close_ui, Icon::Close, theme::ICON_PLAIN, "Chiudi").clicked() {
         *close = true;
     }
+}
+
+fn detail_header(
+    ui: &mut egui::Ui,
+    item: &CatalogItem,
+    full: Rect,
+    series_mode: bool,
+    header_picture: Option<&TextureHandle>,
+    logo_tex: Option<&TextureHandle>,
+    title_look: &TitleLook,
+    fetch_movie_versions: &mut bool,
+) -> f32 {
+    let view_top = ui.clip_rect().top();
+    sheet_picture(ui.painter(), full, view_top, header_picture);
 
     let pad = theme::WINDOW_PAD;
     let top_offset = if series_mode {
