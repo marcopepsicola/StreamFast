@@ -12,8 +12,13 @@ Built by `tools/phaseend_index.py history` from the PhaseEnds and rebuilt at eac
 - 2.2 | 2026-12-30 | Ripresa affidabile: far partire subito il video, salvare il punto e verificare gli aggiornamenti | Fase 2.2 (Ripresa affidabile) chiusa su richiesta dello sviluppatore prima della sua prova: "chiudi la 2.2 e inizia a fare altro, ti dico dopo io".
 - 2.3 | 2026-12-30 | Loghi e immagini: mostrare il logo del titolo e le immagini orizzontali giuste, presto | Fase 2.3 (Loghi e immagini) chiusa su conferma dello sviluppatore.
 - 2.4 | 2026-12-30 | Stile e Home: creare lo stile comune e i pulsanti disegnati, poi rifare la Home | Fase 2.4 (stile e Home) chiusa su conferma dello sviluppatore.
+- 2.5 | 2026-12-31 | Stile ovunque: portare ogni altra schermata allo stile della nuova Home, impostazioni a tutta finestra | Fase 2.5 (stile ovunque) chiusa su richiesta dello sviluppatore ("Ora non posso controllare chiudi la fase").
 
 ## This generation's recaps (2, newest first)
+
+### 2.5: Stile ovunque: portare ogni altra schermata allo stile della nuova Home, impostazioni a tutta finestra (2026-12-31)
+
+Fase 2.5 (stile ovunque) chiusa su richiesta dello sviluppatore ("Ora non posso controllare chiudi la fase"). Tutte le schermate hanno lo stile della Home, approvato su 70 immagini prima e dopo; impostazioni a tutta finestra. Aggiunti in fase: ricerca istantanea, avvio con profili e Home da disco, serie che si apre sull'episodio raggiunto, un flusso preparato dalla scheda, locandine e schede che crescono con la finestra, correzioni a menu col tasto destro, Continua a guardare e barra di avanzamento, ricerca su TMDB con filtri personalizzabili e scelta della fonte. 944 test verdi. Lo sviluppatore ha provato sulla sua istanza l'exe 2.5b (sette prove OK). NON provati da lui: filtri personalizzabili (exe 2.5c) e scelta della fonte (exe 2.5d), coperti solo da server finti. Aperti: schede di Continua a guardare piccole in 2K; test player test_mpv_ended_replay_and_edge_regressions fallito a tratti; permessi run.sh e cat di DeepSeek senza risposta. Ha chiesto di pubblicare la release e iniziare la 2.6.
 
 ### 2.4: Stile e Home: creare lo stile comune e i pulsanti disegnati, poi rifare la Home (2026-12-30)
 

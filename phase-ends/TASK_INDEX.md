@@ -61,3 +61,27 @@
 2.4 | T10 | done | Velocità: immagini e cataloghi più rapidi, Film e Serie senza blocchi | - | phase-2.4/tasks/T10.md | phase-2.4/logs/T10.md | R2.1-009,R0-005,R2.3-003,R2.3-004,R2.3-005
 2.4 | T8 | done | Prova completa della Home: confrontarla con l'anteprima, misurarla e preparare l'exe di prova | - | phase-2.4/tasks/T8.md | phase-2.4/logs/T8.md | -
 2.4 | T9 | done | Pulizia della fase: spostare ciò che serve ancora fuori da .run/2.4/ | - | phase-2.4/tasks/T9.md | phase-2.4/logs/T9.md | R2.4-001
+2.5 | T1 | done | Album delle schermate: fotografare da sola ogni schermata dell'app, prima di cambiarla | - | phase-2.5/tasks/T1.md | phase-2.5/logs/T1.md | R2.5-001,R2.5-003,R2.5-004
+2.5 | T13 | done | Prove mute: i test del player non fanno più sentire bip | - | phase-2.5/tasks/T13.md | phase-2.5/logs/T13.md | -
+2.5 | T2 | done | Controlli comuni: creare caselle, tendine, campi, righe, voci di menu ed etichette nello stile approvato | - | phase-2.5/tasks/T2.md | phase-2.5/logs/T2.md | R2.5-002,R2.5-004
+2.5 | T3 | done | Impostazioni a tutta finestra: stessa barra laterale di oggi, elenchi interi che scorrono, controlli nuovi | - | phase-2.5/tasks/T3.md | phase-2.5/logs/T3.md | R2.5-004,R2.5-002
+2.5 | T4 | done | Scheda del titolo: rifare testata, trama, stagioni, episodi e titoli simili nello stile della Home | - | phase-2.5/tasks/T4.md | phase-2.5/logs/T4.md | R2.5-001
+2.5 | T5 | done | Finestra delle versioni: elenco pulito senza riquadri, filtro e pulsanti nuovi, badge con angoli smussati | - | phase-2.5/tasks/T5.md | phase-2.5/logs/T5.md | R2.5-001
+2.5 | T6 | done | Film, Serie, ricerca e catalogo aperto: titoli, messaggi, menu col tasto destro e barra di scorrimento | - | phase-2.5/tasks/T6.md | phase-2.5/logs/T6.md | R2.5-001,R2.5-004
+2.5 | T7 | done | Accesso, profili e tendina del profilo: portarli allo stile nuovo con le stesse funzioni | - | phase-2.5/tasks/T7.md | phase-2.5/logs/T7.md | R2.5-004
+2.5 | T8 | done | Comandi del player: cambiare solo l'aspetto di icone, barra, tendine, errore e schermata di avvio | - | phase-2.5/tasks/T8.md | phase-2.5/logs/T8.md | R2.5-003
+2.5 | T9 | done | Controllo finale dello stile: nessun colore, angolo o pulsante fuori dai componenti comuni | - | phase-2.5/tasks/T9.md | phase-2.5/logs/T9.md | R2.5-002
+2.5 | T17 | done | Ricerca istantanea sui cataloghi: risultati a ogni lettera, senza schermata di attesa | - | phase-2.5/tasks/T17.md | phase-2.5/logs/T17.md | -
+2.5 | T16 | done | Avvio istantaneo: profili e Home subito da ciò che è salvato sul PC, poi aggiornati | - | phase-2.5/tasks/T16.md | phase-2.5/logs/T16.md | -
+2.5 | T15 | done | Scheda delle serie: aprirsi sulla stagione e sull'episodio a cui si è arrivati, con gli episodi subito | - | phase-2.5/tasks/T15.md | phase-2.5/logs/T15.md | R2.5-007
+2.5 | T14 | done | Flussi pronti dalla scheda: versioni cercate e primo flusso preparato prima di premere Riproduci | - | phase-2.5/tasks/T14.md | phase-2.5/logs/T14.md | R2.5-008,R2.5-009
+2.5 | T10 | review | Confronto prima e dopo: guardare ogni schermata e mostrarle allo sviluppatore | - | phase-2.5/tasks/T10.md | phase-2.5/logs/T10.md | -
+2.5 | T11 | done | Correzioni e prova completa: applicare le sue osservazioni, misurare e preparare l'exe | - | phase-2.5/tasks/T11.md | phase-2.5/logs/T11.md | -
+2.5 | T12 | done | Phase cleanup: move what the repo still needs out of .run/2.5/ | - | phase-2.5/tasks/T12.md | phase-2.5/logs/T12.md | -
+2.5 | T18 | done | Misure adattate allo schermo | - | phase-2.5/tasks/T18.md | phase-2.5/logs/T18.md | -
+2.5 | T19 | done | Correzioni dalle sue prove | - | phase-2.5/tasks/T19.md | phase-2.5/logs/T19.md | R2.5-010
+2.5 | T20 | done | Avvio del video: scoprire perché sull'istanza vera la preparazione dalla scheda non fa partire prima, e correggere | - | phase-2.5/tasks/T20.md | phase-2.5/logs/T20.md | -
+2.5 | T22 | done | Ricerca istantanea su TMDB: trovare mentre scrive anche i titoli mai visti, con filtri propri | - | phase-2.5/tasks/T22.md | phase-2.5/logs/T22.md | R2.5-011,R2.5-012
+2.5 | T21 | done | Exe di prova dopo le correzioni | - | phase-2.5/tasks/T21.md | phase-2.5/logs/T21.md | -
+2.5 | T23 | done | Filtri della ricerca personalizzabili dalle Impostazioni | - | phase-2.5/tasks/T23.md | phase-2.5/logs/T23.md | -
+2.5 | T24 | done | Scelta della fonte di ricerca: solo TMDB, solo AIOStreams o entrambi | - | phase-2.5/tasks/T24.md | phase-2.5/logs/T24.md | -

@@ -11,9 +11,3 @@
      or an earlier phase, or an id not in GENERATION_PLAN.md, routes now. -->
 
 - <note, correction, priority change, or question>
-- R91 Resto della velocità (tempi visibili, riapertura sull'ultima schermata, video preparato, 60 fps provati sul PC dello sviluppatore, precaricamento già attivo in AIOStreams): fase velocità dopo la 2.5 -> Gen 3
-- R92 Cataloghi generati dall'app da TMDB, righe "Perché hai visto" e "Potrebbero piacerti", ricerca TMDB in parallelo con filtri propri accesi di partenza -> Gen 3
-- R93 Prima di pianificare R92: provare se un titolo TMDB fuori dai cataloghi dell'istanza si riproduce, e quanta cronologia restituisce l'istanza -> Gen 3
-- R95 Open source: GPL-3.0 (licenza libmpv da verificare), licenza Inter, README pubblico, repository nuovo e pulito con il collegamento aggiornamenti spostato con cura; dopo la 2.8, non deciso, da riproporre -> Gen 3
-- R98 Esperimento "video di una versione, audio di un'altra" con spostamento manuale, se gli interessa -> Gen 3
-- R100 Sottotitoli cercati dall'app senza chiavi (addon OpenSubtitles di Stremio, uso da verificare), lingua, ritardo manuale, poi sincronizzazione automatica -> Gen 3
