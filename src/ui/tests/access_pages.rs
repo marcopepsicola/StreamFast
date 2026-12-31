@@ -327,7 +327,7 @@ fn assert_no_color(output: &egui::FullOutput, color: Color32, label: &str) {
     );
 }
 
-fn spinner_count(output: &egui::FullOutput) -> usize {
+pub(super) fn spinner_count(output: &egui::FullOutput) -> usize {
     fn walk(shape: &egui::epaint::Shape, out: &mut usize) {
         match shape {
             egui::epaint::Shape::Vec(v) => {

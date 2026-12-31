@@ -220,7 +220,7 @@ fn test_hero_name_one_row_or_two_wrapped_rows() {
 }
 
 #[test]
-fn test_poster_name_hover_focus_rows_and_progress() {
+fn test_poster_name_hover_focus_rows_and_no_progress() {
     let ctx = egui::Context::default();
     crate::theme::load_fonts(&ctx);
     ctx.style_mut(|s| s.interaction.tooltip_delay = 1000.0);
@@ -228,7 +228,7 @@ fn test_poster_name_hover_focus_rows_and_progress() {
     let size = Vec2::new(POSTER_W, POSTER_H);
     let title = "Film d'autore";
     let tex = test_texture(&ctx);
-    let mut render = |ui: &mut egui::Ui| poster_card_texture(ui, size, &tex, title, None);
+    let mut render = |ui: &mut egui::Ui| poster_card_texture(ui, size, &tex, title);
     let (r0, out0) = run_ui(&ctx, vec![], &mut render);
     assert!(
         text_shape(&clipped_shapes_of(&out0), title).is_none(),
@@ -267,7 +267,7 @@ fn test_poster_name_hover_focus_rows_and_progress() {
 
     let long = "Nome lunghissimo ".repeat(20);
     let mut render_long =
-        |ui: &mut egui::Ui| poster_card_texture(ui, size, &tex, &long, None);
+        |ui: &mut egui::Ui| poster_card_texture(ui, size, &tex, &long);
     let (rl0, _) = run_ui(&ctx, vec![], &mut render_long);
     let (_, out_l) = run_ui(
         &ctx,
@@ -284,41 +284,23 @@ fn test_poster_name_hover_focus_rows_and_progress() {
     assert!(tl.galley.elided, "long poster name must elide");
     assert_shapes_inside(&out_l, rl0.rect, "poster hover long name");
 
-    let ctx_some = egui::Context::default();
-    let tex_some = test_texture(&ctx_some);
-    let (_, out_some) = run_ui(&ctx_some, vec![], |ui| {
-        poster_card_texture(ui, size, &tex_some, "Film", Some(0.5));
-    });
-    let shapes_some = clipped_shapes_of(&out_some);
-    assert!(
-        shapes_some
-            .iter()
-            .any(|(_, s)| matches!(s, egui::Shape::Rect(r) if r.fill == BAR_TRACK)),
-        "Some progress must paint the track"
-    );
-    assert!(
-        shapes_some
-            .iter()
-            .any(|(_, s)| matches!(s, egui::Shape::Rect(r) if r.fill == ACCENT)),
-        "Some progress must paint the fill"
-    );
     let ctx_none = egui::Context::default();
     let tex_none = test_texture(&ctx_none);
     let (_, out_none) = run_ui(&ctx_none, vec![], |ui| {
-        poster_card_texture(ui, size, &tex_none, "Film", None);
+        poster_card_texture(ui, size, &tex_none, "Film");
     });
     let shapes_none = clipped_shapes_of(&out_none);
     assert!(
         !shapes_none
             .iter()
             .any(|(_, s)| matches!(s, egui::Shape::Rect(r) if r.fill == BAR_TRACK)),
-        "None progress must not paint the track"
+        "poster card must not paint a progress track"
     );
     assert!(
         !shapes_none
             .iter()
             .any(|(_, s)| matches!(s, egui::Shape::Rect(r) if r.fill == ACCENT)),
-        "None progress must not paint the fill"
+        "poster card must not paint a progress fill"
     );
 }
 
@@ -460,7 +442,7 @@ fn test_poster_hover_fade_starts_at_lower_55_percent() {
     let ctx = egui::Context::default();
     let size = Vec2::new(POSTER_W, POSTER_H);
     let tex = test_texture(&ctx);
-    let mut render = |ui: &mut egui::Ui| poster_card_texture(ui, size, &tex, "Film", None);
+    let mut render = |ui: &mut egui::Ui| poster_card_texture(ui, size, &tex, "Film");
     let (r0, out0) = run_ui(&ctx, vec![], &mut render);
     assert!(
         !clipped_shapes_of(&out0)

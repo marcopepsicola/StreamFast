@@ -964,9 +964,9 @@ fn progress_bars(out: &egui::FullOutput, card: Rect) -> (Vec<Rect>, Vec<Rect>) {
     (track, fill)
 }
 
-// d. missing picture card: name in the box, click, menu and progress bar.
+// d. poster card: name in the box, click, menu and no progress bar (also in the grid).
 #[test]
-fn test_missing_picture_card_click_menu_and_progress() {
+fn test_missing_picture_card_click_menu_and_no_progress() {
     for size in sizes() {
         let id = "miss0";
         let name = "Titolo Manca";
@@ -1015,7 +1015,7 @@ fn test_missing_picture_card_click_menu_and_progress() {
         }
         assert!(menu_seen, "context menu did not open at {size:?}");
 
-        // Progress bar without and with a picture.
+        // Poster cards paint no progress bar, without and with a picture.
         for with_picture in [false, true] {
             let ctx = home_ctx();
             let mut app = film_app(base.clone());
@@ -1036,48 +1036,97 @@ fn test_missing_picture_card_click_menu_and_progress() {
                     .unwrap_or_else(|| panic!("missing card not painted at {size:?}")),
             };
             let (track, fill) = progress_bars(&out, card);
-            assert_eq!(
-                track.len(),
-                1,
-                "missing progress track (picture={with_picture}) at {size:?}"
-            );
-            assert_eq!(
-                fill.len(),
-                1,
-                "missing progress fill (picture={with_picture}) at {size:?}"
+            assert!(
+                track.is_empty(),
+                "poster card painted a progress track (picture={with_picture}) at {size:?}: {track:?}"
             );
             assert!(
-                (track[0].width() - card.width()).abs() <= 0.6,
-                "track width {} vs card {}",
-                track[0].width(),
-                card.width()
+                fill.is_empty(),
+                "poster card painted a progress fill (picture={with_picture}) at {size:?}: {fill:?}"
             );
-            assert!(
-                (track[0].bottom() - card.bottom()).abs() <= 0.6,
-                "track is not at the card bottom"
-            );
-            assert!(
-                (fill[0].width() - card.width() * 0.4).abs() <= 0.8,
-                "fill width {} vs 40% of {}",
-                fill[0].width(),
-                card.width()
-            );
-            assert!((fill[0].left() - card.left()).abs() <= 0.6);
         }
 
-        // No progress percent or a non-finite one: no bar at all.
-        for percent in [None, Some(f32::NAN)] {
-            let ctx = home_ctx();
-            let mut item = base.clone();
-            item.progress_percent = percent;
-            let mut app = film_app(item);
-            let out = settle_frames(&mut app, &ctx, size, 2);
-            let card = card_rect_in(&out).expect("card not painted");
-            let (track, fill) = progress_bars(&out, card);
-            assert!(
-                track.is_empty() && fill.is_empty(),
-                "bar painted without finite progress ({percent:?}) at {size:?}"
-            );
+        // The poster grid paints no progress bar either, both on_window values.
+        let pad = theme::page_padding(size.x);
+        let gap = theme::POSTER_GAP_DESKTOP;
+        let poster = theme::poster_size(size);
+        let avail = (size.x - pad * 2.0).max(240.0);
+        let cols = ((avail + gap) / (poster.x + gap)).floor().max(2.0) as usize;
+        let card_w = ((avail - gap * (cols.saturating_sub(1) as f32)) / cols as f32)
+            .floor()
+            .max(140.0);
+        let poster_h = (card_w * poster.y / poster.x).round();
+        let grid_card = Rect::from_min_size(
+            Pos2::new(pad, 0.0),
+            Vec2::new(card_w, poster_h),
+        );
+        for on_window in [false, true] {
+            for with_picture in [false, true] {
+                let ctx = home_ctx();
+                let mut shelf = ImageShelf::new();
+                let tex_id = if with_picture {
+                    let key = ImageKey::new(ImageKind::Poster, id);
+                    let tex = ctx.load_texture(
+                        key.texture_name(),
+                        ColorImage::new([300, 450], Color32::from_rgb(20, 70, 110)),
+                        TextureOptions::LINEAR,
+                    );
+                    let tex_id = tex.id();
+                    shelf.arrived(key, tex);
+                    Some(tex_id)
+                } else {
+                    None
+                };
+                let items = vec![base.clone()];
+                let out = run_frame(&ctx, size, vec![], |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::none())
+                        .show(ctx, |ui| {
+                            ui.set_clip_rect(Rect::from_min_size(Pos2::ZERO, size));
+                            let _ = draw_poster_grid(
+                                ui,
+                                &items,
+                                &mut shelf,
+                                pad,
+                                on_window,
+                            );
+                        });
+                });
+                let _ = shelf.end_frame(false);
+                match tex_id {
+                    Some(tex_id) => {
+                        let painted = pictures(&out, tex_id);
+                        assert!(
+                            painted.iter().any(|(r, _)| {
+                                (r.min - grid_card.min).length() <= 0.5
+                                    && (r.max - grid_card.max).length() <= 0.5
+                            }),
+                            "grid picture card not painted (on_window={on_window}) at {size:?}: {painted:?}"
+                        );
+                    }
+                    None => {
+                        let want = if on_window {
+                            theme::CONTROL
+                        } else {
+                            theme::SURFACE
+                        };
+                        let (rects, _) = collect_output(&out);
+                        assert!(
+                            rects.iter().any(|r| {
+                                r.fill == want
+                                    && (r.rect.min - grid_card.min).length() <= 0.5
+                                    && (r.rect.max - grid_card.max).length() <= 0.5
+                            }),
+                            "grid missing card not painted (on_window={on_window}) at {size:?}"
+                        );
+                    }
+                }
+                let (track, fill) = progress_bars(&out, grid_card);
+                assert!(
+                    track.is_empty() && fill.is_empty(),
+                    "grid painted a progress bar (on_window={on_window}, picture={with_picture}) at {size:?}"
+                );
+            }
         }
     }
 }

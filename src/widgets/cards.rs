@@ -18,11 +18,10 @@ pub(super) fn poster_card_impl(
     size: Vec2,
     art: Art<'_>,
     name: &str,
-    progress: Option<f32>,
 ) -> Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     if ui.is_rect_visible(rect) {
-        let hovered = ui.is_enabled() && response.hovered();
+        let hovered = ui.is_enabled() && (response.hovered() || response.context_menu_opened());
         let focused = ui.is_enabled() && response.has_focus();
         let painter = ui.painter();
         match art {
@@ -60,9 +59,6 @@ pub(super) fn poster_card_impl(
                 painter.galley(pos, galley, TEXT_PRIMARY);
             }
         }
-        if let Some(p) = progress {
-            paint_progress(painter, rect, RADIUS_CARD, p);
-        }
         if hovered {
             paint_inset_stroke(painter, rect, RADIUS_CARD, 2.0, TEXT_PRIMARY);
         }
@@ -98,7 +94,7 @@ pub(super) fn continue_card_impl(
 
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, total_h), Sense::click());
     if ui.is_rect_visible(rect) {
-        let hovered = ui.is_enabled() && response.hovered();
+        let hovered = ui.is_enabled() && (response.hovered() || response.context_menu_opened());
         let focused = ui.is_enabled() && response.has_focus();
         let img_rect = Rect::from_min_size(rect.min, Vec2::new(width, img_h));
         let painter = ui.painter();
@@ -178,9 +174,8 @@ pub fn poster_card_texture(
     size: Vec2,
     tex: &egui::TextureHandle,
     name: &str,
-    progress: Option<f32>,
 ) -> Response {
-    poster_card_impl(ui, size, Art::Texture(tex, 0.5), name, progress)
+    poster_card_impl(ui, size, Art::Texture(tex, 0.5), name)
 }
 
 /// Static placeholder card shown while an image loads; never clickable or focusable.
@@ -197,13 +192,12 @@ fn missing_image_impl(
     ui: &mut egui::Ui,
     size: Vec2,
     name: &str,
-    progress: Option<f32>,
     bg: Color32,
     bg_hover: Color32,
 ) -> Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     if ui.is_rect_visible(rect) {
-        let hovered = ui.is_enabled() && response.hovered();
+        let hovered = ui.is_enabled() && (response.hovered() || response.context_menu_opened());
         let bg = if hovered { bg_hover } else { bg };
         let fg = if hovered { TEXT_PRIMARY } else { TEXT_MUTED };
         let painter = ui.painter();
@@ -247,9 +241,6 @@ fn missing_image_impl(
                 painter.galley(pos, galley, fg);
             }
         }
-        if let Some(p) = progress {
-            paint_progress(painter, rect, RADIUS_CARD, p);
-        }
         if ui.is_enabled() && response.has_focus() {
             paint_focus(painter, rect, RADIUS_CARD);
         }
@@ -262,9 +253,8 @@ pub fn missing_image_card(
     ui: &mut egui::Ui,
     size: Vec2,
     name: &str,
-    progress: Option<f32>,
 ) -> Response {
-    missing_image_impl(ui, size, name, progress, SURFACE, SURFACE_HOVER)
+    missing_image_impl(ui, size, name, SURFACE, SURFACE_HOVER)
 }
 
 /// Clickable card standing in for a missing image on a `SURFACE` window: same as
@@ -273,9 +263,8 @@ pub fn missing_image_card_on_window(
     ui: &mut egui::Ui,
     size: Vec2,
     name: &str,
-    progress: Option<f32>,
 ) -> Response {
-    missing_image_impl(ui, size, name, progress, CONTROL, CONTROL_HOVER)
+    missing_image_impl(ui, size, name, CONTROL, CONTROL_HOVER)
 }
 
 /// Width of a rank number: narrow for one digit, wide for two or more, scaled to the poster

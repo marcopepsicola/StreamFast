@@ -3173,7 +3173,7 @@ impl StreamFastApp {
             (Some(upd), false) => TopBarUpdate::Ready(upd.version.as_str()),
         };
         let settings = self.view != View::Login;
-        let loading = self.is_loading() || self.search_loading;
+        let loading = self.view != View::Profiles && (self.is_loading() || self.search_loading);
         let search = if show_nav {
             Some(&mut self.search_query)
         } else {
@@ -5713,9 +5713,9 @@ fn want_wide_picture(images: &mut ImageShelf, item: &CatalogItem) -> Option<Text
     None
 }
 
-pub(crate) fn show_item_menu(resp: &egui::Response, item: &CatalogItem) {
+pub(crate) fn show_item_menu(resp: &egui::Response, item: &CatalogItem, in_continue_row: bool) {
     let item_id_ctx = item.id.clone();
-    let has_progress = item.progress_percent.is_some();
+    let has_progress = in_continue_row || item.progress_percent.is_some();
     resp.context_menu(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let mut chosen: Option<ItemAction> = None;

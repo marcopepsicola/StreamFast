@@ -346,6 +346,37 @@ fn test_login_and_profiles_hide_bar_controls() {
 }
 
 #[test]
+fn test_top_bar_spinner_hidden_on_profiles() {
+    let ctx = egui::Context::default();
+    crate::theme::load_fonts(&ctx);
+    let size = Vec2::new(900.0, 560.0);
+    for flag in ["manifest", "search"] {
+        for view in [View::Profiles, View::Browse] {
+            let mut app = top_bar_app();
+            app.view = view.clone();
+            if flag == "manifest" {
+                app.manifest_loading = true;
+            } else {
+                app.search_loading = true;
+            }
+            let out = run_settled_frame(&ctx, size, |ctx| app.render_top_bar(ctx));
+            let spinners = super::access_pages::spinner_count(&out);
+            if view == View::Profiles {
+                assert_eq!(
+                    spinners, 0,
+                    "top bar painted a spinner on Profiles ({flag})"
+                );
+            } else {
+                assert!(
+                    spinners > 0,
+                    "top bar missing its spinner on Browse ({flag})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn test_update_banner_notice_kind_wrapping_and_close() {
     let ctx = egui::Context::default();
     crate::theme::load_fonts(&ctx);

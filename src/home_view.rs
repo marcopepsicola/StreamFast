@@ -459,15 +459,12 @@ pub(crate) fn draw_poster_card(
         item.poster.as_slice(),
         priority,
     );
-    let progress = item
-        .progress_percent
-        .and_then(|p| p.is_finite().then_some(p / 100.0));
     let resp = match images.get(ImageKind::Poster, &item.id) {
-        Some(tex) => poster_card_texture(ui, size, tex, &item.name, progress),
-        None if on_window => missing_image_card_on_window(ui, size, &item.name, progress),
-        None => missing_image_card(ui, size, &item.name, progress),
+        Some(tex) => poster_card_texture(ui, size, tex, &item.name),
+        None if on_window => missing_image_card_on_window(ui, size, &item.name),
+        None => missing_image_card(ui, size, &item.name),
     };
-    show_item_menu(&resp, item);
+    show_item_menu(&resp, item, false);
     resp.clicked()
 }
 
@@ -842,7 +839,7 @@ pub(crate) fn draw_continue_row(
                 if resp.clicked() {
                     clicked = Some(item.id.clone());
                 }
-                show_item_menu(&resp, item);
+                show_item_menu(&resp, item, true);
             }
         },
     );

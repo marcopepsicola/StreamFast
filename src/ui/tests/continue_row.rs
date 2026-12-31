@@ -804,6 +804,178 @@ fn open_context_menu(
     }
 }
 
+fn inset_stroke_on(out: &egui::FullOutput, card: Rect) -> bool {
+    collect_clipped_rects(out).iter().any(|(_, r)| {
+        r.stroke.width == 2.0
+            && r.stroke.color == theme::TEXT_PRIMARY
+            && (r.rect.min - (card.min + Vec2::splat(1.0))).length() <= 0.6
+            && (r.rect.max - (card.max - Vec2::splat(1.0))).length() <= 0.6
+    })
+}
+
+fn poster_card_rect(out: &egui::FullOutput) -> Rect {
+    collect_output(out)
+        .0
+        .iter()
+        .filter(|r| {
+            r.fill == theme::SURFACE
+                && r.rect.height() >= 120.0
+                && r.rect.width() >= 80.0
+                && (r.rect.width() / r.rect.height() - 2.0 / 3.0).abs() < 0.05
+        })
+        .map(|r| r.rect)
+        .next()
+        .expect("missing poster card not painted")
+}
+
+#[test]
+fn test_card_highlight_stays_while_context_menu_is_open() {
+    let size = Vec2::new(1240.0, 760.0);
+    for case in ["poster_picture", "poster_missing", "continue"] {
+        let ctx = home_ctx();
+        let (mut app, stroke_rect) = match case {
+            "continue" => {
+                let (mut app, _rx) = make_action_app(200);
+                let out = warm_and_draw(&mut app, &ctx, size);
+                let shapes = text_shapes(&out);
+                let title = gold_text(&shapes, "Film Uno")
+                    .into_iter()
+                    .next()
+                    .expect("continue card title not painted")
+                    .clone();
+                let rect = picture_rect_from_title(&title);
+                (app, rect)
+            }
+            _ => {
+                let with_picture = case == "poster_picture";
+                let mut app = make_home_app(vec![], vec![]);
+                app.nav = NavFilter::Movies;
+                let mut item = make_resume_card_item("hl0", "movie", "Film Evidenziato");
+                item.poster = Some("/p/hl0.png".into());
+                item.progress_percent = Some(40.0);
+                app.page_titles.add(&[item.clone()]);
+                app.items_by_id.insert(item.id.clone(), item);
+                let tex_id = if with_picture {
+                    let key = ImageKey::new(ImageKind::Poster, "hl0");
+                    let tex = ctx.load_texture(
+                        key.texture_name(),
+                        ColorImage::new([300, 450], Color32::from_rgb(20, 70, 110)),
+                        TextureOptions::LINEAR,
+                    );
+                    let id = tex.id();
+                    app.images.arrived(key, tex);
+                    Some(id)
+                } else {
+                    None
+                };
+                let out = settle_frames(&mut app, &ctx, size, 2);
+                let rect = match tex_id {
+                    Some(id) => picture_shapes(&out)
+                        .iter()
+                        .find(|p| p.id == id)
+                        .map(|p| p.rect)
+                        .expect("poster picture not painted"),
+                    None => poster_card_rect(&out),
+                };
+                (app, rect)
+            }
+        };
+        let pos = stroke_rect.center();
+        let menu_out = open_context_menu(&mut app, &ctx, size, pos);
+        let entry = text_shapes(&menu_out)
+            .iter()
+            .find(|t| t.text == "Aggiungi ai preferiti")
+            .expect("menu entry not painted")
+            .rect
+            .center();
+        let _ = run_frame(
+            &ctx,
+            size,
+            vec![egui::Event::PointerMoved(entry)],
+            |ctx| app.draw_frame(ctx),
+        );
+        let out = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
+        assert!(
+            text_shapes(&out)
+                .iter()
+                .any(|t| t.text == "Aggiungi ai preferiti"),
+            "{case}: menu closed while moving onto an entry"
+        );
+        assert!(
+            inset_stroke_on(&out, stroke_rect),
+            "{case}: card highlight gone while its menu is open"
+        );
+        let away = Pos2::new(size.x - 4.0, size.y - 4.0);
+        let _ = run_frame(
+            &ctx,
+            size,
+            vec![egui::Event::PointerMoved(away)],
+            |ctx| app.draw_frame(ctx),
+        );
+        let _ = run_frame(
+            &ctx,
+            size,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            |ctx| app.draw_frame(ctx),
+        );
+        let out = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
+        assert!(
+            !text_shapes(&out)
+                .iter()
+                .any(|t| t.text == "Aggiungi ai preferiti"),
+            "{case}: menu still open after Escape"
+        );
+        assert!(
+            !inset_stroke_on(&out, stroke_rect),
+            "{case}: card still highlighted after the menu closed"
+        );
+    }
+}
+
+#[test]
+fn test_continue_row_removes_card_without_progress() {
+    let size = Vec2::new(1240.0, 760.0);
+    let ctx = home_ctx();
+    let (mut app, _rx) = make_action_app(200);
+    for item in app.resume_items.iter_mut() {
+        item.progress_percent = None;
+        app.items_by_id.insert(item.id.clone(), item.clone());
+    }
+    let out = warm_and_draw(&mut app, &ctx, size);
+    let shapes = text_shapes(&out);
+    let title = gold_text(&shapes, "Film Uno")
+        .into_iter()
+        .next()
+        .expect("resume card title not painted")
+        .rect;
+    let menu_out = open_context_menu(&mut app, &ctx, size, title.center());
+    assert!(
+        text_shapes(&menu_out)
+            .iter()
+            .any(|t| t.text == "Rimuovi da Continua a guardare"),
+        "continue card without progress has no remove entry"
+    );
+    click_text(&ctx, size, "Rimuovi da Continua a guardare", |ctx| {
+        app.draw_frame(ctx)
+    });
+    wait_action(&mut app, &ctx);
+    let out = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
+    let shapes = text_shapes(&out);
+    assert!(
+        gold_text(&shapes, "Film Uno").is_empty(),
+        "removed card still painted: {:?}",
+        shapes.iter().map(|t| t.text.clone()).collect::<Vec<_>>()
+    );
+    let ids: Vec<&str> = app.resume_items.iter().map(|it| it.id.as_str()).collect();
+    assert_eq!(ids, vec!["r2", "r3"]);
+}
+
 fn menu_entries(out: &egui::FullOutput) -> Vec<(String, Rect)> {
     let shapes = text_shapes(out);
     let mut entries: Vec<(String, Rect)> = MENU_ENTRIES

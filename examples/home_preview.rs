@@ -697,14 +697,14 @@ fn draw_continue_card(
     }
 }
 
-fn draw_poster(ui: &mut egui::Ui, art: &Art, title: &Title, progress: Option<f32>) {
+fn draw_poster(ui: &mut egui::Ui, art: &Art, title: &Title) {
     let size = Vec2::new(theme::POSTER_W, theme::POSTER_H);
     match art.posters.get(title.id) {
         Some(texture) => {
-            poster_card_texture(ui, size, texture, title.name, progress);
+            poster_card_texture(ui, size, texture, title.name);
         }
         None => {
-            missing_image_card(ui, size, title.name, None);
+            missing_image_card(ui, size, title.name);
         }
     }
 }
@@ -844,12 +844,7 @@ fn draw_home(
                 if index > 0 {
                     ui.add_space(theme::POSTER_GAP_DESKTOP);
                 }
-                let progress = if title.id == "0816692" {
-                    Some(0.72)
-                } else {
-                    None
-                };
-                draw_poster(ui, art, title, progress);
+                draw_poster(ui, art, title);
             }
         },
     );
@@ -883,7 +878,7 @@ fn draw_home(
                     ui.add_space(theme::POSTER_GAP_DESKTOP);
                 }
                 rank_number(ui, rank, theme::POSTER_H);
-                draw_poster(ui, art, title, None);
+                draw_poster(ui, art, title);
             }
         },
     );
@@ -911,7 +906,7 @@ fn draw_home(
                 if index > 0 {
                     ui.add_space(theme::POSTER_GAP_DESKTOP);
                 }
-                draw_poster(ui, art, title, None);
+                draw_poster(ui, art, title);
             }
         },
     );
@@ -1031,18 +1026,17 @@ fn draw_casi(
         pad,
         art,
         |ui, art| {
-            draw_poster(ui, art, &TITLES[0], None);
+            draw_poster(ui, art, &TITLES[0]);
             ui.add_space(theme::POSTER_GAP_DESKTOP);
-            draw_poster(ui, art, &TITLES[1], None);
+            draw_poster(ui, art, &TITLES[1]);
             ui.add_space(theme::POSTER_GAP_DESKTOP);
             missing_image_card(
                 ui,
                 Vec2::new(theme::POSTER_W, theme::POSTER_H),
                 CASI_MISSING_TITLE,
-                None,
             );
             ui.add_space(theme::POSTER_GAP_DESKTOP);
-            draw_poster(ui, art, &TITLES[2], None);
+            draw_poster(ui, art, &TITLES[2]);
         },
     );
 
