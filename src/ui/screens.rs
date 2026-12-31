@@ -1084,6 +1084,11 @@ fn configure_initial(scene: &str, app: &mut StreamFastApp) {
             app.streams = player_streams();
             app.player_error = Some(PLAYER_ERROR.to_string());
         }
+        // The album sets the version list itself; preparing ahead would ask the server on open
+        // and its reply would replace that list.
+        "versioni" | "versioni-caricamento" | "versioni-vuote" | "versioni-player" => {
+            app.prepare_ahead = false;
+        }
         _ => {}
     }
 }
