@@ -279,7 +279,7 @@ fn present_state() -> TmdbKeyState {
 }
 
 fn poster_url(base: &str, id: &str) -> String {
-    format!("{base}/Items/{id}/Images/Primary?maxWidth=300&quality=78")
+    format!("{base}/Items/{id}/Images/Primary?maxWidth=500&quality=78")
 }
 
 fn backdrop_url(base: &str, id: &str) -> String {

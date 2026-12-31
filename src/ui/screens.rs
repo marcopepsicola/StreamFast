@@ -1,6 +1,7 @@
 //! Screenshot album of the app, compiled only with the `screens` feature.
-//! `streamfast --screens <dir> [--only name,name]` visits each scene at 1240x760
-//! and 900x560, checks the expected text, and writes `<dir>/<scene>-<size>.png`.
+//! `streamfast --screens <dir> [--only name,name] [--size WxH[,WxH...]]` visits each scene at
+//! 1240x760 and 900x560 (or only at the sizes given with `--size`), checks the expected text,
+//! and writes `<dir>/<scene>-<W>.png`.
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -329,7 +330,7 @@ struct Job {
     scene: &'static str,
     width: u32,
     height: u32,
-    label: &'static str,
+    label: String,
     file_name: String,
 }
 
@@ -1920,7 +1921,7 @@ impl eframe::App for Album {
     }
 }
 
-pub fn run(dir: String, only: Vec<String>) -> i32 {
+pub fn run(dir: String, only: Vec<String>, sizes: Vec<(u32, u32)>) -> i32 {
     let selected: Vec<&SceneDef> = if only.is_empty() {
         SCENES.iter().collect()
     } else {
@@ -1941,24 +1942,22 @@ pub fn run(dir: String, only: Vec<String>) -> i32 {
         eprintln!("Cannot create {}: {e}", dir_path.display());
         return 1;
     }
+    let sizes = if sizes.is_empty() {
+        vec![(1240, 760), (900, 560)]
+    } else {
+        sizes
+    };
     let mut jobs = Vec::new();
-    for def in &selected {
-        jobs.push(Job {
-            scene: def.name,
-            width: 1240,
-            height: 760,
-            label: "1240",
-            file_name: format!("{}-1240.png", def.name),
-        });
-    }
-    for def in &selected {
-        jobs.push(Job {
-            scene: def.name,
-            width: 900,
-            height: 560,
-            label: "900",
-            file_name: format!("{}-900.png", def.name),
-        });
+    for (width, height) in sizes {
+        for def in &selected {
+            jobs.push(Job {
+                scene: def.name,
+                width,
+                height,
+                label: width.to_string(),
+                file_name: format!("{}-{}.png", def.name, width),
+            });
+        }
     }
     let outcome = Arc::new(Mutex::new(None));
     let album = Album {
@@ -1990,6 +1989,10 @@ pub fn run(dir: String, only: Vec<String>) -> i32 {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1240.0, 760.0])
+            // Without a maximum winit leaves WM_GETMINMAXINFO to DefWindowProc, which clamps
+            // a window to the monitor it starts on (1920x1080 here), so 2560x1440 could not
+            // be reached; a large maximum overrides that track size.
+            .with_max_inner_size([4096.0, 4096.0])
             .with_resizable(false)
             .with_active(false),
         ..Default::default()

@@ -1830,7 +1830,7 @@ fn film_with_all_pictures_maps_poster_logo_backdrop_and_landscape_in_order() {
     assert_eq!(items.len(), 1);
     let item = &items[0];
     let base = &srv.base_url;
-    assert_eq!(item.poster.as_deref(), Some(jf_addr(base, "m1", "Primary", Some("p"), 300, 78).as_str()));
+    assert_eq!(item.poster.as_deref(), Some(jf_addr(base, "m1", "Primary", Some("p"), 500, 78).as_str()));
     assert_eq!(item.logo.as_deref(), Some(jf_addr(base, "m1", "Logo", Some("l"), 500, 90).as_str()));
     assert_eq!(item.backdrop.as_deref(), Some(jf_addr(base, "m1", "Backdrop/0", Some("b"), 1280, 78).as_str()));
     assert_eq!(
@@ -1856,7 +1856,7 @@ fn film_with_only_primary_has_no_logo_backdrop_or_landscape() {
         .expect("fetch_catalog");
     let item = &items[0];
     let base = &srv.base_url;
-    assert_eq!(item.poster.as_deref(), Some(jf_addr(base, "m1", "Primary", Some("p"), 300, 78).as_str()));
+    assert_eq!(item.poster.as_deref(), Some(jf_addr(base, "m1", "Primary", Some("p"), 500, 78).as_str()));
     assert_eq!(item.logo, None);
     assert_eq!(item.backdrop, None);
     assert!(item.landscape.is_empty());
@@ -1874,7 +1874,7 @@ fn film_with_only_backdrop_uses_it_for_landscape_and_untagged_poster() {
         .expect("fetch_catalog");
     let item = &items[0];
     let base = &srv.base_url;
-    assert_eq!(item.poster.as_deref(), Some(jf_addr(base, "m1", "Primary", None, 300, 78).as_str()));
+    assert_eq!(item.poster.as_deref(), Some(jf_addr(base, "m1", "Primary", None, 500, 78).as_str()));
     assert_eq!(item.logo, None);
     let backdrop = jf_addr(base, "m1", "Backdrop/0", Some("b"), 1280, 78);
     assert_eq!(item.backdrop.as_deref(), Some(backdrop.as_str()));
@@ -1901,7 +1901,7 @@ fn series_maps_pictures_like_a_film() {
     let item = &items[0];
     let base = &srv.base_url;
     assert_eq!(item.media_type, "series");
-    assert_eq!(item.poster.as_deref(), Some(jf_addr(base, "s1", "Primary", Some("p"), 300, 78).as_str()));
+    assert_eq!(item.poster.as_deref(), Some(jf_addr(base, "s1", "Primary", Some("p"), 500, 78).as_str()));
     assert_eq!(item.logo.as_deref(), Some(jf_addr(base, "s1", "Logo", Some("l"), 500, 90).as_str()));
     assert_eq!(item.backdrop.as_deref(), Some(jf_addr(base, "s1", "Backdrop/0", Some("b"), 1280, 78).as_str()));
     assert_eq!(
@@ -2043,7 +2043,7 @@ fn episode_without_any_parent_field_falls_back_to_own_pictures() {
 }
 
 #[test]
-fn resume_uses_560_poster_and_catalog_and_search_use_300() {
+fn resume_uses_560_poster_and_catalog_and_search_use_500() {
     let srv = ScriptedJellyfinServer::start(
         NO_VIEWS,
         r#"{"Items":[{"Id":"m1","Name":"Film","Type":"Movie","ImageTags":{"Primary":"p"}}]}"#,
@@ -2053,12 +2053,12 @@ fn resume_uses_560_poster_and_catalog_and_search_use_300() {
     let catalog = client.fetch_catalog("movie", "v_movies").expect("catalog");
     assert_eq!(
         catalog[0].poster.as_deref(),
-        Some(jf_addr(base, "m1", "Primary", Some("p"), 300, 78).as_str())
+        Some(jf_addr(base, "m1", "Primary", Some("p"), 500, 78).as_str())
     );
     let search = client.search("Film", &[]).expect("search");
     assert_eq!(
         search[0].poster.as_deref(),
-        Some(jf_addr(base, "m1", "Primary", Some("p"), 300, 78).as_str())
+        Some(jf_addr(base, "m1", "Primary", Some("p"), 500, 78).as_str())
     );
     let resume = client.fetch_resume_list(None).expect("resume");
     assert_eq!(
@@ -2088,12 +2088,12 @@ fn unexpected_shapes_lose_only_the_field_not_the_item() {
     let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
     assert_eq!(ids, vec!["a1", "a2", "a3"]);
     let base = &srv.base_url;
-    assert_eq!(items[0].poster.as_deref(), Some(jf_addr(base, "a1", "Primary", Some("pa"), 300, 78).as_str()));
+    assert_eq!(items[0].poster.as_deref(), Some(jf_addr(base, "a1", "Primary", Some("pa"), 500, 78).as_str()));
     assert_eq!(items[0].imdb_id.as_deref(), Some("tt1"));
     let bad = &items[1];
     assert_eq!(bad.name, "Cattivo");
     assert_eq!(bad.media_type, "movie");
-    assert_eq!(bad.poster.as_deref(), Some(jf_addr(base, "a2", "Primary", None, 300, 78).as_str()));
+    assert_eq!(bad.poster.as_deref(), Some(jf_addr(base, "a2", "Primary", None, 500, 78).as_str()));
     assert_eq!(bad.logo, None);
     assert_eq!(bad.backdrop, None);
     assert!(bad.landscape.is_empty());
@@ -2103,7 +2103,7 @@ fn unexpected_shapes_lose_only_the_field_not_the_item() {
     assert!(bad.cast.is_empty());
     assert_eq!(bad.imdb_id, None);
     assert_eq!(bad.tmdb_id, None);
-    assert_eq!(items[2].poster.as_deref(), Some(jf_addr(base, "a3", "Primary", Some("pc"), 300, 78).as_str()));
+    assert_eq!(items[2].poster.as_deref(), Some(jf_addr(base, "a3", "Primary", Some("pc"), 500, 78).as_str()));
 }
 
 #[test]

@@ -296,7 +296,7 @@ pub const SHEET_SCREEN_W: f32 = 0.55;
 /// Share of the window height the title sheet takes on large screens.
 pub const SHEET_SCREEN_H: f32 = 0.9;
 /// Widest text column of the title sheet (overview, Cast and Genres lines).
-pub const SHEET_TEXT_W: f32 = 812.0; // was 760.0; 860 - 2 * WINDOW_PAD
+pub const SHEET_TEXT_W: f32 = 812.0; // 860 - 2 * WINDOW_PAD
 /// Height of the title sheet header picture's bottom fade.
 pub const SHEET_HEADER_FADE: f32 = 160.0;
 /// Radius of the title sheet close button disc.

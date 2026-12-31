@@ -32,7 +32,7 @@ fn texture_name(ctx: &egui::Context, id: egui::TextureId) -> String {
 
 fn primary_url(base: &str, n: usize) -> String {
     format!(
-        "{base}/Items/{MOVIE_LOGO_WIDE}/Images/Primary?maxWidth=300&n={n}"
+        "{base}/Items/{MOVIE_LOGO_WIDE}/Images/Primary?maxWidth=500&n={n}"
     )
 }
 
@@ -44,7 +44,7 @@ fn backdrop_url(base: &str, n: usize) -> String {
 
 fn not_found_primary_url(base: &str, n: usize) -> String {
     format!(
-        "{base}/Items/{MOVIE_IMAGES_404}/Images/Primary?maxWidth=300&n={n}"
+        "{base}/Items/{MOVIE_IMAGES_404}/Images/Primary?maxWidth=500&n={n}"
     )
 }
 

@@ -16235,7 +16235,7 @@ mod tests {
         let client = AioStreamsClient::new(server.default_config());
         let url = |id: &str| {
             format!(
-                "{}/Items/{}/Images/Primary?maxWidth=300&quality=78",
+                "{}/Items/{}/Images/Primary?maxWidth=500&quality=78",
                 server.base_url(),
                 id
             )

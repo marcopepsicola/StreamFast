@@ -22,10 +22,10 @@ impl ImageKind {
     /// Largest texture kept for this kind.
     pub fn max_size(self) -> (u32, u32) {
         match self {
-            // A poster is drawn 188 to 260 points wide and egui's linear filter reads only 4
-            // pixels, so a picture more than about twice as big looks grainy; 400 still covers
-            // 260 points on a 150% screen.
-            ImageKind::Poster => (400, 600), // was (600, 900)
+            // The smallest poster is drawn 212 points wide and egui's linear filter reads only
+            // 4 pixels, so about twice that stays sharp: 460 is about 2.2 times the smallest
+            // poster and 1.4 times the 320-point poster on a 2560-wide screen.
+            ImageKind::Poster => (460, 690), // was (400, 600)
             ImageKind::Backdrop => (1920, 1080),
             ImageKind::Logo => (800, 400),
             ImageKind::Landscape | ImageKind::Episode => (640, 640),
@@ -1328,6 +1328,7 @@ mod tests {
     #[test]
     fn test_posters_are_kept_at_about_twice_the_drawn_size() {
         let (w, h) = ImageKind::Poster.max_size();
+        assert_eq!((w, h), (460, 690));
         let expected_ratio = crate::theme::POSTER_W / crate::theme::POSTER_H;
         assert!((w as f32 / h as f32 - expected_ratio).abs() < 0.001);
         assert!(w >= 390);

@@ -728,7 +728,7 @@ fn test_3_no_search_without_key_without_hosts_or_before_key_read() {
             media_type: "series".into(),
             name: "I Segreti di Villa Rosaspina".into(),
             poster: Some(format!(
-                "{base}/Items/{SERIES_NO_LOGO}/Images/Primary?maxWidth=300&quality=78"
+                "{base}/Items/{SERIES_NO_LOGO}/Images/Primary?maxWidth=500&quality=78"
             )),
             ..Default::default()
         };
@@ -779,7 +779,7 @@ fn test_3_no_search_without_key_without_hosts_or_before_key_read() {
             media_type: "movie".into(),
             name: "Senza Host".into(),
             poster: Some(format!(
-                "{base}/Items/{MOVIE_NO_LOGO}/Images/Primary?maxWidth=300&quality=78"
+                "{base}/Items/{MOVIE_NO_LOGO}/Images/Primary?maxWidth=500&quality=78"
             )),
             tmdb_id: Some("500004".into()),
             imdb_id: Some("tt70000004".into()),
@@ -808,7 +808,7 @@ fn test_3_no_search_without_key_without_hosts_or_before_key_read() {
             media_type: "series".into(),
             name: "I Segreti di Villa Rosaspina".into(),
             poster: Some(format!(
-                "{base}/Items/{SERIES_NO_LOGO}/Images/Primary?maxWidth=300&quality=78"
+                "{base}/Items/{SERIES_NO_LOGO}/Images/Primary?maxWidth=500&quality=78"
             )),
             ..Default::default()
         };
@@ -1090,7 +1090,7 @@ fn test_6_rate_limit_pause_keeps_ui_still_and_pictures_come_when_over() {
         media_type: "movie".into(),
         name: "Il Viaggio verso Selvaluna".into(),
         poster: Some(format!(
-            "{base}/Items/{MOVIE_NO_LOGO}/Images/Primary?maxWidth=300&quality=78"
+            "{base}/Items/{MOVIE_NO_LOGO}/Images/Primary?maxWidth=500&quality=78"
         )),
         tmdb_id: Some("500004".into()),
         imdb_id: Some("tt70000004".into()),

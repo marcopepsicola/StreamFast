@@ -2875,7 +2875,7 @@ mod tests {
         img_type: &str,
     ) -> ImageRgba {
         let url = format!(
-            "{}/Items/{}/Images/{}?maxWidth=300&quality=78",
+            "{}/Items/{}/Images/{}?maxWidth=500&quality=78",
             server.base_url(),
             id,
             img_type
@@ -2991,7 +2991,7 @@ mod tests {
         server.clear_requests();
         let auth = authority(server.origin());
         let target = format!(
-            "/jellyfin/Items/{}/Images/Primary?tag=abc&maxWidth=300&quality=78&api_key=secret-key",
+            "/jellyfin/Items/{}/Images/Primary?tag=abc&maxWidth=500&quality=78&api_key=secret-key",
             MOVIE_LOGO_WIDE
         );
         let (status, headers, body) = raw_http(auth, "GET", &target, &[], b"");
@@ -3016,7 +3016,7 @@ mod tests {
         server.clear_requests();
         let client = AioStreamsClient::new(server.default_config());
         let url = format!(
-            "{}/Items/{}/Images/Primary?maxWidth=300&quality=78&api_key=ignored",
+            "{}/Items/{}/Images/Primary?maxWidth=500&quality=78&api_key=ignored",
             server.base_url(),
             MOVIE_LOGO_WIDE
         );
@@ -3464,7 +3464,7 @@ mod tests {
         server.set_image_delay(DEMO_IMAGE_DELAY);
         let client = AioStreamsClient::new(server.default_config());
         let url = format!(
-            "{}/Items/{}/Images/Primary?maxWidth=300&quality=78",
+            "{}/Items/{}/Images/Primary?maxWidth=500&quality=78",
             server.base_url(),
             MOVIE_LOGO_WIDE
         );
@@ -4037,7 +4037,7 @@ mod tests {
 
         server.clear_requests();
         let url = format!(
-            "{}/Items/{}/Images/Primary?maxWidth=300&quality=78",
+            "{}/Items/{}/Images/Primary?maxWidth=500&quality=78",
             server.base_url(),
             MOVIE_LOGO_WIDE
         );
@@ -4064,7 +4064,7 @@ mod tests {
         let client = AioStreamsClient::new(server.default_config())
             .with_image_cache(Some(Arc::clone(&cache)));
         let url = format!(
-            "{}/Items/{}/Images/Primary?maxWidth=300&quality=78",
+            "{}/Items/{}/Images/Primary?maxWidth=500&quality=78",
             server.base_url(),
             MOVIE_LOGO_WIDE
         );
@@ -4335,7 +4335,7 @@ mod tests {
         let (status, headers, _) = raw_http(
             authority(server.origin()),
             "GET",
-            &format!("/jellyfin/Items/{made_id}/Images/Primary?maxWidth=300&quality=78"),
+            &format!("/jellyfin/Items/{made_id}/Images/Primary?maxWidth=500&quality=78"),
             &[],
             b"",
         );
@@ -4349,13 +4349,13 @@ mod tests {
         let client = AioStreamsClient::new(server.default_config());
         let made_image = client
             .fetch_image(&format!(
-                "{}/Items/{made_id}/Images/Primary?maxWidth=300&quality=78",
+                "{}/Items/{made_id}/Images/Primary?maxWidth=500&quality=78",
                 server.base_url()
             ))
             .expect("made item image");
         let base_image = client
             .fetch_image(&format!(
-                "{}/Items/{}/Images/Primary?maxWidth=300&quality=78",
+                "{}/Items/{}/Images/Primary?maxWidth=500&quality=78",
                 server.base_url(),
                 MOVIE_LOGO_WIDE
             ))

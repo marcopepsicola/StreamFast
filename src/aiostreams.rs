@@ -429,8 +429,12 @@ const JF_AUTH_HEADER: &str = concat!(
     "\""
 );
 
-/// True when the address is a `/Items/<id>/Images/Primary` request with `maxWidth=300`.
-fn is_primary_poster_300(url: &str) -> bool {
+/// Width asked for an item's Primary (poster) picture in catalog and search lists.
+const POSTER_REQUEST_W: u32 = 500; // was 300
+
+/// True when the address is a `/Items/<id>/Images/Primary` request with `maxWidth=300` or
+/// `maxWidth=500` (300 addresses are still saved in lists on disk).
+fn is_primary_poster(url: &str) -> bool {
     let Ok(uri) = url.parse::<ureq::http::Uri>() else {
         return false;
     };
@@ -452,7 +456,7 @@ fn is_primary_poster_300(url: &str) -> bool {
             return false;
         };
         name.eq_ignore_ascii_case("maxWidth")
-            && value.parse::<u32>().ok() == Some(300)
+            && matches!(value.parse::<u32>().ok(), Some(300) | Some(500))
     })
 }
 
@@ -474,10 +478,11 @@ fn segment_is_large(segment: &str) -> bool {
 }
 
 /// Address to ask instead of `redirect_url` when a primary poster request at `maxWidth=300`
-/// is redirected to another origin under `/t/p/<segment>/<file>` with a large segment:
-/// the same address with `w500` in place of the segment. `None` when it stays as it is.
+/// or `maxWidth=500` is redirected to another origin under `/t/p/<segment>/<file>` with a
+/// large segment: the same address with `w500` in place of the segment. `None` when it stays
+/// as it is.
 fn smaller_poster_redirect(start_url: &str, redirect_url: &str) -> Option<String> {
-    if !is_primary_poster_300(start_url) || same_origin(start_url, redirect_url) {
+    if !is_primary_poster(start_url) || same_origin(start_url, redirect_url) {
         return None;
     }
     let uri: ureq::http::Uri = redirect_url.parse().ok()?;
@@ -1722,7 +1727,7 @@ impl AioStreamsClient {
         Ok(env
             .items
             .into_iter()
-            .map(|it| self.jf_map_item(it, "movie", 300, 78))
+            .map(|it| self.jf_map_item(it, "movie", POSTER_REQUEST_W, 78))
             .collect())
     }
 
@@ -1909,7 +1914,7 @@ impl AioStreamsClient {
         Ok(env
             .items
             .into_iter()
-            .map(|it| self.jf_map_item(it, fallback_type, 300, 78))
+            .map(|it| self.jf_map_item(it, fallback_type, POSTER_REQUEST_W, 78))
             .collect())
     }
 
@@ -3365,8 +3370,10 @@ mod catalog_page_client_tests {
 #[cfg(test)]
 mod poster_size_tests {
     use super::*;
+    use crate::image_fit::shrink_to_fit;
     use crate::mock_jellyfin::{MockHost, MockJellyfinServer, MOVIE_LOGO_WIDE};
-    use crate::posters::MAX_OPEN_IMAGES;
+    use crate::posters::{ImageKind, MAX_OPEN_IMAGES};
+    use crate::types::ImageRgba;
     use std::io::{BufRead, BufReader, Write};
     use std::net::{TcpListener, TcpStream};
     use std::sync::atomic::{AtomicBool, AtomicUsize};
@@ -3375,6 +3382,8 @@ mod poster_size_tests {
 
     const PRIMARY_300: &str =
         "http://instance.local:8096/Items/item1/Images/Primary?maxWidth=300&quality=78";
+    const PRIMARY_500: &str =
+        "http://instance.local:8096/Items/item1/Images/Primary?maxWidth=500&quality=78";
 
     fn redirect(segment: &str) -> String {
         format!("https://images.example/t/p/{segment}/poster_abc.png")
@@ -3382,49 +3391,74 @@ mod poster_size_tests {
 
     #[test]
     fn test_smaller_poster_redirect_rewrites_large_segments() {
-        for segment in [
-            "original",
-            "w1000",
-            "w1000_and_h1500_face",
-            "w600_and_h900_bestv2",
-        ] {
+        for primary in [PRIMARY_300, PRIMARY_500] {
+            for segment in [
+                "original",
+                "w1000",
+                "w1000_and_h1500_face",
+                "w600_and_h900_bestv2",
+            ] {
+                assert_eq!(
+                    smaller_poster_redirect(primary, &redirect(segment)),
+                    Some(redirect("w500")),
+                    "segment {segment} should be asked at w500 from {primary}"
+                );
+            }
+            let with_query =
+                format!("{}?tag=abc&k=v", redirect("w1000_and_h1500_face"));
             assert_eq!(
-                smaller_poster_redirect(PRIMARY_300, &redirect(segment)),
-                Some(redirect("w500")),
-                "segment {segment} should be asked at w500"
+                smaller_poster_redirect(primary, &with_query),
+                Some(format!("{}?tag=abc&k=v", redirect("w500"))),
+                "the rest of the address must stay untouched"
             );
         }
-        let with_query =
-            format!("{}?tag=abc&k=v", redirect("w1000_and_h1500_face"));
-        assert_eq!(
-            smaller_poster_redirect(PRIMARY_300, &with_query),
-            Some(format!("{}?tag=abc&k=v", redirect("w500"))),
-            "the rest of the address must stay untouched"
-        );
     }
 
     #[test]
     fn test_smaller_poster_redirect_leaves_small_or_other_addresses() {
-        for segment in [
-            "w500",
-            "w342",
-            "w600x",
-            "h900",
-            "w",
-            "w500_and_h750_face",
-        ] {
+        for primary in [PRIMARY_300, PRIMARY_500] {
+            for segment in [
+                "w500",
+                "w342",
+                "w600x",
+                "h900",
+                "w",
+                "w500_and_h750_face",
+            ] {
+                assert_eq!(
+                    smaller_poster_redirect(primary, &redirect(segment)),
+                    None,
+                    "segment {segment} must stay untouched"
+                );
+            }
+            // Same origin.
+            let same_origin_url =
+                "http://instance.local:8096/t/p/w1000_and_h1500_face/poster_abc.png";
             assert_eq!(
-                smaller_poster_redirect(PRIMARY_300, &redirect(segment)),
-                None,
-                "segment {segment} must stay untouched"
+                smaller_poster_redirect(primary, same_origin_url),
+                None
+            );
+            // Other paths.
+            for other in [
+                "https://images.example/other/w1000_and_h1500_face/poster_abc.png",
+                "https://images.example/t/p/w1000_and_h1500_face/extra/poster_abc.png",
+                "https://images.example/t/p/w1000_and_h1500_face/",
+            ] {
+                assert_eq!(
+                    smaller_poster_redirect(primary, other),
+                    None,
+                    "path {other} must stay untouched"
+                );
+            }
+        }
+        // Not a Primary poster at maxWidth=300 or 500.
+        for primary in [PRIMARY_300, PRIMARY_500] {
+            let backdrop = primary.replace("/Primary?", "/Backdrop?");
+            assert_eq!(
+                smaller_poster_redirect(&backdrop, &redirect("w1000_and_h1500_face")),
+                None
             );
         }
-        // Not a Primary poster at maxWidth=300.
-        let backdrop_300 = PRIMARY_300.replace("/Primary?", "/Backdrop?");
-        assert_eq!(
-            smaller_poster_redirect(&backdrop_300, &redirect("w1000_and_h1500_face")),
-            None
-        );
         let primary_400 = PRIMARY_300.replace("maxWidth=300", "maxWidth=400");
         assert_eq!(
             smaller_poster_redirect(&primary_400, &redirect("w1000_and_h1500_face")),
@@ -3435,25 +3469,6 @@ mod poster_size_tests {
             smaller_poster_redirect(primary_no_width, &redirect("w1000_and_h1500_face")),
             None
         );
-        // Same origin.
-        let same_origin_url =
-            "http://instance.local:8096/t/p/w1000_and_h1500_face/poster_abc.png";
-        assert_eq!(
-            smaller_poster_redirect(PRIMARY_300, same_origin_url),
-            None
-        );
-        // Other paths.
-        for other in [
-            "https://images.example/other/w1000_and_h1500_face/poster_abc.png",
-            "https://images.example/t/p/w1000_and_h1500_face/extra/poster_abc.png",
-            "https://images.example/t/p/w1000_and_h1500_face/",
-        ] {
-            assert_eq!(
-                smaller_poster_redirect(PRIMARY_300, other),
-                None,
-                "path {other} must stay untouched"
-            );
-        }
     }
 
     #[test]
@@ -3461,29 +3476,32 @@ mod poster_size_tests {
         let server = MockJellyfinServer::start().expect("mock jellyfin");
         server.set_poster_segment("w1000_and_h1500_face");
         let client = AioStreamsClient::new(server.default_config());
-        let poster_url = format!(
-            "{}/Items/{}/Images/Primary?maxWidth=300&quality=78",
-            server.base_url(),
-            MOVIE_LOGO_WIDE
-        );
-        let image = client.fetch_image(&poster_url).expect("poster");
-        assert!(image.width > 0 && image.height > 0);
-        let image_targets: Vec<String> = server
-            .requests()
-            .into_iter()
-            .filter(|r| r.host == MockHost::Images)
-            .map(|r| r.target)
-            .collect();
-        assert_eq!(
-            image_targets.len(),
-            1,
-            "poster requests: {image_targets:?}"
-        );
-        assert!(
-            image_targets[0].starts_with("/t/p/w500/"),
-            "poster was not asked at w500: {}",
-            image_targets[0]
-        );
+        for width in [300, 500] {
+            server.clear_requests();
+            let poster_url = format!(
+                "{}/Items/{}/Images/Primary?maxWidth={width}&quality=78",
+                server.base_url(),
+                MOVIE_LOGO_WIDE
+            );
+            let image = client.fetch_image(&poster_url).expect("poster");
+            assert!(image.width > 0 && image.height > 0);
+            let image_targets: Vec<String> = server
+                .requests()
+                .into_iter()
+                .filter(|r| r.host == MockHost::Images)
+                .map(|r| r.target)
+                .collect();
+            assert_eq!(
+                image_targets.len(),
+                1,
+                "poster requests at {width}: {image_targets:?}"
+            );
+            assert!(
+                image_targets[0].starts_with("/t/p/w500/"),
+                "poster at {width} was not asked at w500: {}",
+                image_targets[0]
+            );
+        }
 
         server.clear_requests();
         let backdrop_url = format!(
@@ -3517,39 +3535,83 @@ mod poster_size_tests {
         server.set_poster_segment("w1000_and_h1500_face");
         server.set_w500_images_404(true);
         let client = AioStreamsClient::new(server.default_config());
-        let poster_url = format!(
-            "{}/Items/{}/Images/Primary?maxWidth=300&quality=78",
-            server.base_url(),
-            MOVIE_LOGO_WIDE
+        for width in [300, 500] {
+            server.clear_requests();
+            let poster_url = format!(
+                "{}/Items/{}/Images/Primary?maxWidth={width}&quality=78",
+                server.base_url(),
+                MOVIE_LOGO_WIDE
+            );
+            let image = client.fetch_image(&poster_url).expect("fallback poster");
+            assert!(image.width > 0 && image.height > 0);
+            let image_targets: Vec<String> = server
+                .requests()
+                .into_iter()
+                .filter(|r| r.host == MockHost::Images)
+                .map(|r| r.target)
+                .collect();
+            assert_eq!(
+                image_targets.len(),
+                2,
+                "fallback requests at {width}: {image_targets:?}"
+            );
+            assert!(
+                image_targets[0].starts_with("/t/p/w500/"),
+                "first request should be w500: {}",
+                image_targets[0]
+            );
+            assert!(
+                image_targets[1].starts_with("/t/p/w1000_and_h1500_face/"),
+                "fallback should ask the original: {}",
+                image_targets[1]
+            );
+            assert_eq!(
+                image_targets[1].rsplit('/').next(),
+                image_targets[0].rsplit('/').next(),
+                "fallback should ask the same file"
+            );
+        }
+    }
+
+    #[test]
+    fn test_mapped_poster_address_asks_500_and_500x750_shrinks_to_460x690() {
+        let server = MockJellyfinServer::start().expect("mock jellyfin");
+        let client = AioStreamsClient::new(server.default_config());
+        let manifest = client.fetch_manifest().expect("manifest");
+
+        let catalog = client
+            .fetch_catalog(&manifest.catalogs[0].media_type, &manifest.catalogs[0].id)
+            .expect("catalog");
+        let catalog_poster = catalog
+            .iter()
+            .find_map(|item| item.poster.as_deref())
+            .expect("catalog poster");
+        assert!(
+            catalog_poster.contains("maxWidth=500&quality=78"),
+            "catalog poster address: {catalog_poster}"
         );
-        let image = client.fetch_image(&poster_url).expect("fallback poster");
-        assert!(image.width > 0 && image.height > 0);
-        let image_targets: Vec<String> = server
-            .requests()
-            .into_iter()
-            .filter(|r| r.host == MockHost::Images)
-            .map(|r| r.target)
+
+        let title = catalog[0].name.clone();
+        let search = client.search(&title, &manifest.catalogs).expect("search");
+        let search_posters: Vec<&str> = search
+            .iter()
+            .filter_map(|item| item.poster.as_deref())
             .collect();
-        assert_eq!(
-            image_targets.len(),
-            2,
-            "fallback requests: {image_targets:?}"
-        );
+        assert!(!search_posters.is_empty(), "search returned no posters");
         assert!(
-            image_targets[0].starts_with("/t/p/w500/"),
-            "first request should be w500: {}",
-            image_targets[0]
+            search_posters
+                .iter()
+                .all(|p| p.contains("maxWidth=500&quality=78")),
+            "search poster addresses: {search_posters:?}"
         );
-        assert!(
-            image_targets[1].starts_with("/t/p/w1000_and_h1500_face/"),
-            "fallback should ask the original: {}",
-            image_targets[1]
-        );
-        assert_eq!(
-            image_targets[1].rsplit('/').next(),
-            image_targets[0].rsplit('/').next(),
-            "fallback should ask the same file"
-        );
+
+        let picture = ImageRgba {
+            width: 500,
+            height: 750,
+            pixels: vec![255u8; 500 * 750 * 4],
+        };
+        let kept = shrink_to_fit(picture, ImageKind::Poster.max_size());
+        assert_eq!((kept.width, kept.height), (460, 690));
     }
 
     fn serve_keep_alive(stream: TcpStream) {
