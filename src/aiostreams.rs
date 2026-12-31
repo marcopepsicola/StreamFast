@@ -21,6 +21,7 @@ const MAX_OPEN_SEARCHES: usize = 4;
 const JF_MAX_REDIRECTS: usize = 5;
 const JF_REDIRECT_BODY_LIMIT: u64 = 64 * 1024;
 const PROFILE_ACCESS_ERROR: &str = "Impossibile accedere al profilo.";
+const WATCHED_MOVIES_LIMIT: usize = 100;
 
 // Reads a JSON value and falls back to Default on an unexpected shape: one odd field
 // loses the field, never the list.
@@ -283,6 +284,8 @@ struct JfUserData {
     played_percentage: Option<f32>,
     #[serde(default, rename = "PlaybackPositionTicks", deserialize_with = "lenient")]
     playback_position_ticks: Option<f64>,
+    #[serde(default, rename = "Played", deserialize_with = "lenient")]
+    played: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -970,6 +973,47 @@ impl AioStreamsClient {
             items.push(item);
         }
         Ok(ResumeList { items, positions })
+    }
+
+    /// Films the profile has watched, newest played first, at most `WATCHED_MOVIES_LIMIT`.
+    pub fn fetch_watched_movies(
+        &self,
+        profile_id: Option<&str>,
+    ) -> Result<Vec<CatalogItem>, String> {
+        if !self.is_jellyfin {
+            return Ok(Vec::new());
+        }
+        // Strict on purpose: the fallback session is the main account, and one profile's
+        // watched people must never come from another profile's session.
+        let sess = self.jf_session_for_profile_strict(profile_id)?;
+        let uid = profile_id
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&sess.user_id);
+        let url = format!(
+            "{}/Users/{}/Items?Filters=IsPlayed&SortBy=DatePlayed&SortOrder=Descending&Recursive=true&IncludeItemTypes=Movie&Fields=People,ProviderIds&Limit={}",
+            self.config.base_url,
+            percent_encode(uid),
+            WATCHED_MOVIES_LIMIT,
+        );
+        let body = self
+            .jf_get_bytes(&url, Some(&sess.access_token))
+            .map_err(HttpError::into_string)?;
+        let env: JfItemsEnvelope = parse_json(&body)?;
+        let items = env
+            .items
+            .into_iter()
+            .filter(|it| it.item_type.as_deref() == Some("Movie"))
+            // A server that ignores the filter must not make every film look watched.
+            .filter(|it| {
+                !matches!(
+                    it.user_data.as_ref().and_then(|ud| ud.played),
+                    Some(false)
+                )
+            })
+            .take(WATCHED_MOVIES_LIMIT)
+            .map(|it| self.jf_map_item(it, "movie", 560, 85))
+            .collect();
+        Ok(items)
     }
 
     /// First episode up next for a series; `Ok(None)` when there is none or it does not belong to the series.

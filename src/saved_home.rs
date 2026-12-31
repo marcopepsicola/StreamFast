@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::cache::{self, CachedCatalogItem};
+use crate::poster_labels::WatchedTitles;
 use crate::types::{CatalogItem, EpisodeOf, Manifest};
 
 /// Key identifying one account's saved catalogs; it is only ever hashed, never written.
@@ -76,6 +77,10 @@ fn catalogs_path(dir: &Path, account: &str) -> PathBuf {
 
 fn resume_path(dir: &Path, owner: &str) -> PathBuf {
     home_dir(dir).join(format!("res-{}.json", cache::hash_key(owner)))
+}
+
+fn watched_path(dir: &Path, owner: &str) -> PathBuf {
+    home_dir(dir).join(format!("seen-{}.json", cache::hash_key(owner)))
 }
 
 fn contains_secret(url: &str, secrets: &[String]) -> bool {
@@ -231,6 +236,36 @@ pub fn load_resume_in(dir: &Path, owner: &str) -> Vec<CatalogItem> {
             item
         })
         .collect()
+}
+
+/// Saves one profile's watched titles, dropping any key or name carrying a secret
+/// or an address; a title left without keys is dropped.
+pub fn save_watched_in(dir: &Path, owner: &str, watched: &WatchedTitles, secrets: &[String]) {
+    let mut clean = watched.clone();
+    let lower_secrets: Vec<String> = secrets.iter().map(|s| s.to_lowercase()).collect();
+    clean.scrub(|text| {
+        text.contains("://")
+            || contains_secret(text, secrets)
+            || contains_secret(&text.to_lowercase(), &lower_secrets)
+    });
+    if let Ok(json) = serde_json::to_vec(&clean) {
+        let _ = cache::write_file_atomic(&watched_path(dir, owner), &json);
+    }
+}
+
+/// Loads one profile's watched titles; a missing or broken file gives the default
+/// and a broken file is deleted.
+pub fn load_watched_in(dir: &Path, owner: &str) -> WatchedTitles {
+    let path = watched_path(dir, owner);
+    let Ok(bytes) = fs::read(&path) else {
+        return WatchedTitles::default();
+    };
+    let Ok(mut watched) = serde_json::from_slice::<WatchedTitles>(&bytes) else {
+        let _ = fs::remove_file(&path);
+        return WatchedTitles::default();
+    };
+    watched.rebuild_keys();
+    watched
 }
 
 /// Removes the saved Home folder and the old `catalogs.json`.

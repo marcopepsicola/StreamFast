@@ -978,6 +978,10 @@ struct ServerState {
     episodes_changed: AtomicBool,
     /// Resume list per user id (a key with an empty list answers nothing).
     profile_resume: Mutex<HashMap<String, Vec<String>>>,
+    /// Watched film ids per user id, in the server's order.
+    profile_watched: Mutex<HashMap<String, Vec<String>>>,
+    watched_delay_nanos: AtomicU64,
+    fail_watched_requests: AtomicUsize,
     /// Chosen `Shows/NextUp` episode per series id.
     series_next_up: Mutex<HashMap<String, String>>,
     next_up_delay_nanos: AtomicU64,
@@ -1012,6 +1016,10 @@ impl ServerState {
 
     fn next_up_delay(&self) -> Duration {
         Duration::from_nanos(self.next_up_delay_nanos.load(Ordering::Acquire))
+    }
+
+    fn watched_delay(&self) -> Duration {
+        Duration::from_nanos(self.watched_delay_nanos.load(Ordering::Acquire))
     }
 
     fn catalog_size(&self) -> usize {
@@ -1060,6 +1068,23 @@ impl ServerState {
             }
             if self
                 .fail_next_up_requests
+                .compare_exchange(current, current - 1, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return true;
+            }
+        }
+    }
+
+    /// True when a watched query must answer 500; counts down the configured failures.
+    fn take_watched_failure(&self) -> bool {
+        loop {
+            let current = self.fail_watched_requests.load(Ordering::Acquire);
+            if current == 0 {
+                return false;
+            }
+            if self
+                .fail_watched_requests
                 .compare_exchange(current, current - 1, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
             {
@@ -1129,6 +1154,9 @@ impl MockJellyfinServer {
             catalog_reversed: AtomicBool::new(false),
             episodes_changed: AtomicBool::new(false),
             profile_resume: Mutex::new(HashMap::new()),
+            profile_watched: Mutex::new(HashMap::new()),
+            watched_delay_nanos: AtomicU64::new(0),
+            fail_watched_requests: AtomicUsize::new(0),
             series_next_up: Mutex::new(HashMap::new()),
             next_up_delay_nanos: AtomicU64::new(0),
             next_up_unstarted: AtomicBool::new(false),
@@ -1323,6 +1351,15 @@ impl MockJellyfinServer {
             .insert(user_id.to_string(), ids.iter().map(|s| s.to_string()).collect());
     }
 
+    /// Watched film ids of one user id, in order; an empty `ids` has watched nothing.
+    pub fn set_profile_watched(&self, user_id: &str, ids: &[&str]) {
+        self.state
+            .profile_watched
+            .lock()
+            .unwrap()
+            .insert(user_id.to_string(), ids.iter().map(|s| s.to_string()).collect());
+    }
+
     /// Favourite and vote answered by `GET UserItems/{id}/UserData` for one user id.
     pub fn set_item_marks(
         &self,
@@ -1364,6 +1401,17 @@ impl MockJellyfinServer {
     /// The next `n` `GET /Shows/NextUp` queries answer 500.
     pub fn fail_next_up_requests(&self, n: usize) {
         self.state.fail_next_up_requests.store(n, Ordering::Release);
+    }
+
+    /// While set, `Filters=IsPlayed` queries sleep before answering.
+    pub fn set_watched_delay(&self, delay: Duration) {
+        let nanos = delay.as_nanos().min(u64::MAX as u128) as u64;
+        self.state.watched_delay_nanos.store(nanos, Ordering::Release);
+    }
+
+    /// The next `n` `Filters=IsPlayed` queries answer 500.
+    pub fn fail_next_watched_requests(&self, n: usize) {
+        self.state.fail_watched_requests.store(n, Ordering::Release);
     }
 
     /// While on, `GET /Shows/NextUp` answers with zero playback ticks (not started).
@@ -2584,7 +2632,12 @@ fn dispatch_instance(
             if !user_exists(&segs[1]) {
                 return Action::Response(HttpResponse::empty("404 Not Found", "text/plain"));
             }
-            return handle_items_query(state, target);
+            return handle_items_query(
+                state,
+                target,
+                &segs[1],
+                &request_owner(state, target, headers),
+            );
         }
         if segs.len() == 3 && segs[0] == "Shows" && segs[2] == "Seasons" {
             if !is_authorized(state, target, headers) {
@@ -2770,7 +2823,15 @@ fn dispatch_instance(
     Action::Response(HttpResponse::empty("404 Not Found", "text/plain"))
 }
 
-fn handle_items_query(state: &ServerState, target: &str) -> Action {
+fn handle_items_query(
+    state: &ServerState,
+    target: &str,
+    user_id: &str,
+    owner: &str,
+) -> Action {
+    if query_param(target, "Filters").as_deref() == Some("IsPlayed") {
+        return handle_watched_query(state, target, user_id, owner);
+    }
     let dataset = &state.assets.dataset;
     let limit = query_param(target, "Limit").and_then(|v| v.parse::<usize>().ok());
     let parent = query_param(target, "ParentId");
@@ -2855,6 +2916,55 @@ fn handle_items_query(state: &ServerState, target: &str) -> Action {
     let items: Vec<Value> = ids
         .iter()
         .filter_map(|id| item_json_for_id(dataset, id))
+        .collect();
+    Action::Response(HttpResponse::json("200 OK", json!({"Items": items})))
+}
+
+/// Played films of the user in the path, in the configured order, each marked played.
+/// Like the real server the token decides whose data this is: another user's token is refused.
+fn handle_watched_query(
+    state: &ServerState,
+    target: &str,
+    user_id: &str,
+    owner: &str,
+) -> Action {
+    if owner != user_id {
+        return Action::Response(HttpResponse::empty("403 Forbidden", "text/plain"));
+    }
+    let delay = state.watched_delay();
+    if !delay.is_zero() {
+        thread::sleep(delay);
+    }
+    if state.take_watched_failure() {
+        return Action::Response(HttpResponse::json(
+            "500 Internal Server Error",
+            json!({"error": "mock watched failure"}),
+        ));
+    }
+    let dataset = &state.assets.dataset;
+    let ids = state
+        .profile_watched
+        .lock()
+        .unwrap()
+        .get(user_id)
+        .cloned()
+        .unwrap_or_default();
+    let limit = query_param(target, "Limit").and_then(|v| v.parse::<usize>().ok());
+    let items: Vec<Value> = ids
+        .iter()
+        .take(limit.unwrap_or(usize::MAX))
+        .filter_map(|id| {
+            let mut obj = if let Some(item) = dataset.items.get(id) {
+                movie_series_json(item)
+            } else if let Some(ep) = dataset.episodes.get(id) {
+                episode_json(dataset, ep)
+            } else {
+                let (base, copy) = dataset.resolve_item_with_copy(id)?;
+                movie_series_json_as(base, id, &made_item_name(base, copy?))
+            };
+            obj["UserData"] = json!({"Played": true});
+            Some(obj)
+        })
         .collect();
     Action::Response(HttpResponse::json("200 OK", json!({"Items": items})))
 }

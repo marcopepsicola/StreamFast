@@ -1,7 +1,9 @@
 //! Picks at most one label for a poster from a title's facts and the profile's watched history.
 //! Pure: no UI, network, clock, files or logging.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+use serde::{Deserialize, Serialize};
 
 use crate::tmdb_titles::days_between;
 use crate::types::CatalogItem;
@@ -33,9 +35,11 @@ impl PosterLabel {
 }
 
 /// People of the titles one profile has watched, with the number of titles for each.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchedPeople {
+    #[serde(default)]
     directors: HashMap<String, usize>,
+    #[serde(default)]
     actors: HashMap<String, usize>,
 }
 
@@ -45,6 +49,13 @@ impl WatchedPeople {
     pub fn add_title(&mut self, directors: &[String], cast: &[String]) {
         count_names(&mut self.directors, directors);
         count_names(&mut self.actors, cast);
+    }
+
+    /// Removes the people of one title; counts never fall below zero and a name
+    /// at zero leaves the map.
+    pub fn remove_title(&mut self, directors: &[String], cast: &[String]) {
+        uncount_names(&mut self.directors, directors);
+        uncount_names(&mut self.actors, cast);
     }
 }
 
@@ -57,6 +68,152 @@ fn count_names(counts: &mut HashMap<String, usize>, names: &[String]) {
         }
         seen.push(key.clone());
         *counts.entry(key).or_insert(0) += 1;
+    }
+}
+
+fn uncount_names(counts: &mut HashMap<String, usize>, names: &[String]) {
+    let mut seen: Vec<String> = Vec::new();
+    for raw in names {
+        let key = normalize(raw);
+        if key.is_empty() || seen.contains(&key) {
+            continue;
+        }
+        seen.push(key.clone());
+        if let Some(count) = counts.get_mut(&key) {
+            if *count <= 1 {
+                counts.remove(&key);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+}
+
+/// Keys of an item: its id and its provider ids typed by film or series.
+/// Two items are the same title when they share a key (the rule of `same_title`).
+fn item_keys(item: &CatalogItem) -> Vec<String> {
+    let mut keys = Vec::with_capacity(3);
+    keys.push(format!("id:{}", item.id));
+    let kind = if is_series(&item.media_type) {
+        "series"
+    } else {
+        "film"
+    };
+    if let Some(imdb) = item.imdb_id.as_deref().filter(|s| !s.is_empty()) {
+        keys.push(format!("{kind}:imdb:{imdb}"));
+    }
+    if let Some(tmdb) = item.tmdb_id.as_deref().filter(|s| !s.is_empty()) {
+        keys.push(format!("{kind}:tmdb:{tmdb}"));
+    }
+    keys
+}
+
+/// Titles a profile has watched and the people of those titles.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WatchedTitles {
+    /// Day of the last request, YYYY-MM-DD; empty when never requested.
+    #[serde(default)]
+    pub day: String,
+    /// The keys of each title.
+    #[serde(default)]
+    pub titles: Vec<Vec<String>>,
+    #[serde(default)]
+    pub people: WatchedPeople,
+    #[serde(skip)]
+    keys: HashSet<String>,
+}
+
+impl PartialEq for WatchedTitles {
+    fn eq(&self, other: &Self) -> bool {
+        self.day == other.day && self.titles == other.titles && self.people == other.people
+    }
+}
+
+impl Eq for WatchedTitles {}
+
+impl WatchedTitles {
+    pub fn from_items(day: &str, items: &[CatalogItem]) -> Self {
+        let mut watched = Self {
+            day: day.to_string(),
+            ..Self::default()
+        };
+        for item in items {
+            watched.add(item);
+        }
+        watched
+    }
+
+    /// Adds one title; false and nothing changed when a title sharing a key is already there.
+    pub fn add(&mut self, item: &CatalogItem) -> bool {
+        let keys = item_keys(item);
+        if keys.iter().any(|key| self.keys.contains(key)) {
+            return false;
+        }
+        for key in &keys {
+            self.keys.insert(key.clone());
+        }
+        self.titles.push(keys);
+        self.people.add_title(&item.directors, &item.cast);
+        true
+    }
+
+    /// Adds a title of which only the id is known, with no people.
+    pub fn add_id(&mut self, id: &str) -> bool {
+        let key = format!("id:{id}");
+        if !self.keys.insert(key.clone()) {
+            return false;
+        }
+        self.titles.push(vec![key]);
+        true
+    }
+
+    /// Drops the titles sharing a key with `item`; when any was dropped, takes
+    /// the item's people away once.
+    pub fn remove(&mut self, item: &CatalogItem) -> bool {
+        let keys = item_keys(item);
+        let mut dropped = false;
+        let mut kept = Vec::with_capacity(self.titles.len());
+        for title in self.titles.drain(..) {
+            if title.iter().any(|key| keys.contains(key)) {
+                for key in &title {
+                    self.keys.remove(key);
+                }
+                dropped = true;
+            } else {
+                kept.push(title);
+            }
+        }
+        self.titles = kept;
+        if dropped {
+            self.people.remove_title(&item.directors, &item.cast);
+        }
+        dropped
+    }
+
+    pub fn contains(&self, item: &CatalogItem) -> bool {
+        item_keys(item).iter().any(|key| self.keys.contains(key))
+    }
+
+    /// Rebuilds the key set from the stored titles, after loading from disk.
+    pub(crate) fn rebuild_keys(&mut self) {
+        self.keys.clear();
+        for title in &self.titles {
+            for key in title {
+                self.keys.insert(key.clone());
+            }
+        }
+    }
+
+    /// Drops every key and every name for which `bad` is true; a title left
+    /// without keys is dropped too.
+    pub(crate) fn scrub(&mut self, bad: impl Fn(&str) -> bool) {
+        self.titles.retain_mut(|keys| {
+            keys.retain(|key| !bad(key));
+            !keys.is_empty()
+        });
+        self.people.directors.retain(|name, _| !bad(name));
+        self.people.actors.retain(|name, _| !bad(name));
+        self.rebuild_keys();
     }
 }
 
@@ -123,6 +280,9 @@ pub fn pick_label(title: &TitleFacts<'_>, watched: &WatchedPeople, today: &str) 
 struct KnownLabel {
     is_series: bool,
     release_date: Option<String>,
+    imdb_id: Option<String>,
+    tmdb_id: Option<String>,
+    progress: bool,
     directors: Vec<String>,
     cast: Vec<String>,
     text: Option<String>,
@@ -132,6 +292,9 @@ impl KnownLabel {
     fn matches(&self, item: &CatalogItem) -> bool {
         self.is_series == is_series(&item.media_type)
             && self.release_date == item.release_date
+            && self.imdb_id == item.imdb_id
+            && self.tmdb_id == item.tmdb_id
+            && self.progress == item.progress_percent.is_some()
             && self.directors == item.directors
             && self.cast == item.cast
     }
@@ -142,7 +305,7 @@ impl KnownLabel {
 pub struct PosterLabels {
     enabled: bool,
     today: String,
-    watched: WatchedPeople,
+    watched: WatchedTitles,
     known: HashMap<String, KnownLabel>,
     #[cfg(test)]
     worked_out: usize,
@@ -160,7 +323,7 @@ impl PosterLabels {
         Self {
             enabled: true,
             today: String::new(),
-            watched: WatchedPeople::default(),
+            watched: WatchedTitles::default(),
             known: HashMap::new(),
             #[cfg(test)]
             worked_out: 0,
@@ -176,6 +339,17 @@ impl PosterLabels {
         self.today.push_str(today);
     }
 
+    /// Replaces the watched titles; a change of titles or people forgets the
+    /// remembered labels, a different day alone keeps them.
+    pub fn set_watched(&mut self, watched: WatchedTitles) {
+        let mut watched = watched;
+        watched.rebuild_keys();
+        if self.watched.titles != watched.titles || self.watched.people != watched.people {
+            self.known.clear();
+        }
+        self.watched = watched;
+    }
+
     pub fn text_for(&mut self, item: &CatalogItem) -> Option<&str> {
         if !self.enabled {
             return None;
@@ -184,13 +358,15 @@ impl PosterLabels {
         if !hit {
             let facts = TitleFacts {
                 is_series: is_series(&item.media_type),
-                already_watched: false,
+                already_watched: self.watched.contains(item)
+                    || item.progress_percent.is_some(),
                 release_date: item.release_date.as_deref(),
                 last_episode_date: None,
                 directors: &item.directors,
                 cast: &item.cast,
             };
-            let text = pick_label(&facts, &self.watched, &self.today).map(|label| label.text());
+            let text = pick_label(&facts, &self.watched.people, &self.today)
+                .map(|label| label.text());
             #[cfg(test)]
             {
                 self.worked_out += 1;
@@ -198,6 +374,9 @@ impl PosterLabels {
             let known = KnownLabel {
                 is_series: facts.is_series,
                 release_date: item.release_date.clone(),
+                imdb_id: item.imdb_id.clone(),
+                tmdb_id: item.tmdb_id.clone(),
+                progress: item.progress_percent.is_some(),
                 directors: item.directors.clone(),
                 cast: item.cast.clone(),
                 text,
@@ -209,7 +388,7 @@ impl PosterLabels {
 
     pub fn forget(&mut self) {
         self.known.clear();
-        self.watched = WatchedPeople::default();
+        self.watched = WatchedTitles::default();
     }
 }
 
@@ -699,7 +878,7 @@ mod tests {
     fn test_tv_title_counts_as_series() {
         let mut item = cached_item("t", None, &["Regista Visto"], &[]);
         let mut labels = labels_on(TODAY);
-        labels.watched = watched_titles(&[(&["Regista Visto"], &[])]);
+        labels.watched.people = watched_titles(&[(&["Regista Visto"], &[])]);
         assert_eq!(labels.text_for(&item), Some("Dal regista Regista Visto"));
         item.media_type = "tv".to_string();
         assert_eq!(labels.text_for(&item), None);
@@ -733,7 +912,7 @@ mod tests {
     #[test]
     fn test_changed_directors_worked_out_again() {
         let mut labels = labels_on(TODAY);
-        labels.watched.add_title(&names(&["Bea"]), &[]);
+        labels.watched.people.add_title(&names(&["Bea"]), &[]);
         let mut movie = cached_item("a", Some("2020-01-01"), &[], &[]);
         assert_eq!(labels.text_for(&movie), None);
         movie.directors = names(&["Bea"]);
@@ -744,8 +923,8 @@ mod tests {
     #[test]
     fn test_changed_cast_worked_out_again() {
         let mut labels = labels_on(TODAY);
-        labels.watched.add_title(&[], &names(&["Alice"]));
-        labels.watched.add_title(&[], &names(&["Alice"]));
+        labels.watched.people.add_title(&[], &names(&["Alice"]));
+        labels.watched.people.add_title(&[], &names(&["Alice"]));
         let mut movie = cached_item("a", Some("2020-01-01"), &[], &[]);
         assert_eq!(labels.text_for(&movie), None);
         movie.cast = names(&["Alice"]);
@@ -779,7 +958,7 @@ mod tests {
     #[test]
     fn test_forget_empties_known_and_watched() {
         let mut labels = labels_on(TODAY);
-        labels.watched.add_title(&names(&["Bea"]), &[]);
+        labels.watched.people.add_title(&names(&["Bea"]), &[]);
         let recent = cached_item("a", Some("2026-12-30"), &["Bea"], &[]);
         let directed = cached_item("b", Some("2020-01-01"), &["Bea"], &[]);
         assert_eq!(labels.text_for(&recent), Some("Nuova uscita"));
