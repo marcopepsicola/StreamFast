@@ -1572,6 +1572,85 @@ mod tests {
     }
 
     #[test]
+    fn facts_ask_film_directors_cast_dates_and_exact_targets() {
+        let server = MockJellyfinServer::start().expect("mock jellyfin");
+        server.set_tmdb_title(
+            false,
+            "900001",
+            json!({
+                "id": 900001,
+                "release_date": "2021-05-14",
+                "credits": {
+                    "crew": [
+                        {"job": "Producer", "name": "Prod One"},
+                        {"job": "Director", "name": "Dir One"},
+                        {"job": "Writer", "name": "Writer"},
+                        {"job": "Director", "name": "Dir Two"}
+                    ],
+                    "cast": [
+                        {"name": "Actor Six", "order": 5},
+                        {"name": "Actor Three", "order": 2},
+                        {"name": "Actor One", "order": 0},
+                        {"name": "Actor Five", "order": 4},
+                        {"name": "Actor Two", "order": 1},
+                        {"name": "Actor Four", "order": 3}
+                    ]
+                }
+            }),
+        );
+        server.set_tmdb_title(
+            true,
+            "900002",
+            json!({
+                "id": 900002,
+                "first_air_date": "2019-09-02",
+                "last_episode_to_air": {"air_date": "2026-12-28"}
+            }),
+        );
+        let client = mock_client(&server, key(None, Some(MOCK_TMDB_ACCESS_TOKEN)));
+        server.clear_requests();
+
+        assert_eq!(
+            client.ask_facts(&FactsQuery::Title {
+                series: false,
+                tmdb_id: "900001".to_string(),
+            }),
+            FactsOutcome::Answer(FactsAnswer::Dates(TitleDates {
+                release_date: Some("2021-05-14".to_string()),
+                last_episode_date: None,
+                directors: vec!["Dir One".to_string(), "Dir Two".to_string()],
+                cast: vec![
+                    "Actor One".to_string(),
+                    "Actor Two".to_string(),
+                    "Actor Three".to_string(),
+                    "Actor Four".to_string(),
+                    "Actor Five".to_string(),
+                ],
+            }))
+        );
+        let recs = server.requests();
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].target, "/3/movie/900001?append_to_response=credits");
+
+        server.clear_requests();
+        assert_eq!(
+            client.ask_facts(&FactsQuery::Title {
+                series: true,
+                tmdb_id: "900002".to_string(),
+            }),
+            FactsOutcome::Answer(FactsAnswer::Dates(TitleDates {
+                release_date: Some("2019-09-02".to_string()),
+                last_episode_date: Some("2026-12-28".to_string()),
+                directors: Vec::new(),
+                cast: Vec::new(),
+            }))
+        );
+        let recs = server.requests();
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].target, "/3/tv/900002");
+    }
+
+    #[test]
     fn searches_walk_title_episode_and_still_fallback() {
         let t0 = Instant::now();
 
