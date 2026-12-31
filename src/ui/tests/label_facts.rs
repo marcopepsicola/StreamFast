@@ -1,20 +1,28 @@
 //! TMDB facts for poster labels, from a real session to the saved file.
 
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui;
 use serde_json::{json, Value};
 
-use crate::mock_jellyfin::{MockJellyfinServer, TmdbKeys, MOVIE_LOGO_WIDE};
+use crate::image_cache::ImageCache;
+use crate::mock_jellyfin::{
+    MockJellyfinServer, TmdbKeys, MOCK_TMDB_ACCESS_TOKEN, MOCK_TMDB_API_KEY, MOVIE_LOGO_WIDE,
+};
 use crate::posters::ImageKind;
 use crate::tmdb::TmdbKeyState;
 use crate::tmdb_search::Query;
 use crate::types::{CatalogItem, CatalogRef, Manifest};
+use crate::watch_positions::WatchStore;
 
+use super::saved_start::{frames_until, new_ctx, reopened_app, temp_dir};
 use super::tmdb_fallback::{
-    api_requests, fallback_home_app, login_tmdb_app, request_path, run_draw_frame,
-    wait_key_state,
+    api_requests, fake_hosts, fallback_home_app, login_tmdb_app, request_path, run_draw_frame,
+    wait_key_state, wait_login_ready,
 };
 use super::watched_labels::{inside, text_rects, texture_rects};
 use super::*;
@@ -174,6 +182,8 @@ fn set_home_rows(app: &mut StreamFastApp, rows: Vec<(&str, &str, Vec<CatalogItem
     app.view = View::Browse;
     app.show_detail_modal = false;
     app.selected_item_id = None;
+    app.home_from_disk = false;
+    app.manifest_from_disk = false;
 }
 
 fn poster_rect(out: &egui::FullOutput, app: &StreamFastApp, item_id: &str) -> Option<Rect> {
@@ -261,6 +271,33 @@ fn fact_title_ids(server: &MockJellyfinServer) -> Vec<String> {
     ids
 }
 
+fn facts_file_path(dir: &Path) -> PathBuf {
+    dir.join("tmdb-labels.json")
+}
+
+fn file_app(server: &MockJellyfinServer, dir: &Path) -> (StreamFastApp, egui::Context) {
+    let ctx = new_ctx();
+    let mut app = super::image_timing::jellyfin_test_app(server);
+    app.catalogs_dir = Some(dir.to_path_buf());
+    app.image_cache = Some(Arc::new(ImageCache::new(dir.to_path_buf())));
+    app.watch_store = Some(WatchStore::open(dir.to_path_buf()));
+    app.tmdb_hosts = Some(fake_hosts(server));
+    app.connect(&ctx);
+    wait_login_ready(&mut app, &ctx);
+    wait_key_state(&mut app, &ctx, |s| matches!(s, TmdbKeyState::Present(_)));
+    (app, ctx)
+}
+
+fn reopened_file_app(server: &MockJellyfinServer, dir: &Path) -> (StreamFastApp, egui::Context) {
+    let ctx = new_ctx();
+    let mut app = reopened_app(server, dir);
+    app.tmdb_hosts = Some(fake_hosts(server));
+    app.connect(&ctx);
+    wait_login_ready(&mut app, &ctx);
+    wait_key_state(&mut app, &ctx, |s| matches!(s, TmdbKeyState::Present(_)));
+    (app, ctx)
+}
+
 fn wheel(dy: f32) -> egui::Event {
     egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
@@ -276,6 +313,240 @@ fn scroll_by(
     dy: f32,
 ) -> egui::FullOutput {
     run_frame(ctx, size, vec![wheel(dy)], |ctx| app.draw_frame(ctx))
+}
+
+#[test]
+fn reopened_file_answers_still_fresh_titles_and_expired_ones_are_asked_again() {
+    let server = MockJellyfinServer::start().expect("mock jellyfin");
+    let dir = temp_dir("label_reopen_fresh");
+    tmdb_series_answer(&server, "890001", &days_ago(3), &days_ago(300));
+    tmdb_film_answer(&server, "890002", &days_ago(10), &[], &[]);
+    let hero = hero_item(&server);
+    let fresh = series_item(&server, "fresh", "Serie Fresca", "890001");
+    let nothing = series_item(&server, "nothing", "Serie Senza Dati", "890003");
+    let mut film = film_item(&server, "film_date", "Film con Data", "890002");
+    film.release_date = None;
+    film.release_info = Some(current_year());
+    let items = vec![hero.clone(), fresh.clone(), nothing.clone(), film.clone()];
+    let (mut app, ctx) = file_app(&server, &dir);
+    set_home_rows(&mut app, vec![("c0", "Righe", items.clone())]);
+    let path = facts_file_path(&dir);
+    let saved = frames_until(&mut app, &ctx, Duration::from_secs(20), |_| {
+        fs::read_to_string(&path)
+            .map(|raw| {
+                raw.contains("series:890001")
+                    && raw.contains("series:890003")
+                    && raw.contains("film:890002")
+            })
+            .unwrap_or(false)
+    });
+    assert!(saved, "the facts file was not written with all three answers");
+    drop(app);
+
+    // Changed answers and a refusing server: the file still gives the labels, no request.
+    tmdb_series_answer(&server, "890001", &days_ago(30), &days_ago(300));
+    tmdb_film_answer(&server, "890002", &days_ago(400), &[], &[]);
+    server.set_tmdb_rejects(true);
+    server.clear_requests();
+    let (mut app2, ctx2) = reopened_file_app(&server, &dir);
+    set_home_rows(&mut app2, vec![("c0", "Righe", items)]);
+    let first = run_draw_frame(&mut app2, &ctx2, SIZE);
+    assert!(
+        !text_rects(&first, "Nuovi episodi").is_empty(),
+        "the series label was not painted in the first Home frame"
+    );
+    assert!(
+        !text_rects(&first, "Nuova uscita").is_empty(),
+        "the film label was not painted in the first Home frame"
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let out = loop {
+        let out = run_draw_frame(&mut app2, &ctx2, SIZE);
+        if poster_rect(&out, &app2, &fresh.id).is_some()
+            && poster_rect(&out, &app2, &film.id).is_some()
+            && label_inside(&out, &app2, &fresh.id, "Nuovi episodi")
+            && label_inside(&out, &app2, &film.id, "Nuova uscita")
+        {
+            break out;
+        }
+        assert!(Instant::now() < deadline, "posters or labels missing after reopening");
+        thread::sleep(Duration::from_millis(15));
+    };
+    assert!(label_inside(&out, &app2, &fresh.id, "Nuovi episodi"));
+    assert!(label_inside(&out, &app2, &film.id, "Nuova uscita"));
+    assert!(
+        !label_inside(&out, &app2, &nothing.id, "Nuovi episodi"),
+        "a nothing answer must not give a label"
+    );
+    let nothing_ref = crate::label_facts::TitleRef {
+        series: true,
+        tmdb_id: Some("890003".into()),
+        imdb_id: None,
+    };
+    assert!(
+        app2.poster_labels.facts().dates_for(&nothing_ref).is_some(),
+        "the nothing answer was not loaded from the file"
+    );
+    assert!(
+        facts_requests(&server).is_empty(),
+        "fresh titles asked again: {:?}",
+        facts_requests(&server)
+    );
+    server.set_tmdb_rejects(false);
+    drop(app2);
+    let _ = fs::remove_dir_all(&dir);
+
+    // Expiry at load: 25 hours for a series, 31 days for a film; 29 days for a film is fresh.
+    let dir2 = temp_dir("label_reopen_expiry");
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let file = json!({
+        "titles": {
+            "series:890101": {
+                "at": now - 25 * 3600,
+                "dates": {"last_episode_date": days_ago(3)},
+            },
+            "film:890102": {
+                "at": now - 31 * 86_400,
+                "dates": {"release_date": days_ago(10)},
+            },
+            "film:890103": {
+                "at": now - 29 * 86_400,
+                "dates": {"release_date": days_ago(10)},
+            },
+        },
+        "ids": {}
+    });
+    fs::write(facts_file_path(&dir2), serde_json::to_vec(&file).unwrap()).unwrap();
+    let server2 = MockJellyfinServer::start().expect("mock jellyfin");
+    tmdb_series_answer(&server2, "890101", &days_ago(3), &days_ago(300));
+    tmdb_film_answer(&server2, "890102", &days_ago(10), &[], &[]);
+    tmdb_film_answer(&server2, "890103", &days_ago(10), &[], &[]);
+    let hero = hero_item(&server2);
+    let s25 = series_item(&server2, "s25", "Serie 25 Ore", "890101");
+    let mut f31 = film_item(&server2, "f31", "Film 31 Giorni", "890102");
+    f31.release_date = None;
+    f31.release_info = Some(current_year());
+    let mut f29 = film_item(&server2, "f29", "Film 29 Giorni", "890103");
+    f29.release_date = None;
+    f29.release_info = Some(current_year());
+    let (mut app3, ctx3) = file_app(&server2, &dir2);
+    set_home_rows(
+        &mut app3,
+        vec![("c0", "Righe", vec![hero, s25.clone(), f31.clone(), f29.clone()])],
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let out = loop {
+        let out = run_draw_frame(&mut app3, &ctx3, SIZE);
+        let facts = facts_requests(&server2);
+        let asked_stale = facts.contains(&"/3/tv/890101".to_string())
+            && facts.contains(&"/3/movie/890102".to_string());
+        let fresh_label = poster_rect(&out, &app3, &f29.id).is_some()
+            && label_inside(&out, &app3, &f29.id, "Nuova uscita");
+        if asked_stale && fresh_label {
+            break out;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "stale titles not asked or fresh film unlabelled: facts {facts:?}"
+        );
+        thread::sleep(Duration::from_millis(15));
+    };
+    assert!(label_inside(&out, &app3, &f29.id, "Nuova uscita"));
+    let facts = facts_requests(&server2);
+    assert!(
+        !facts.iter().any(|p| p.contains("890103")),
+        "a 29-day-old film answer was asked again: {facts:?}"
+    );
+    let _ = fs::remove_dir_all(&dir2);
+}
+
+#[test]
+fn a_failed_facts_request_leaves_no_label_message_or_file_and_is_asked_again() {
+    let server = MockJellyfinServer::start().expect("mock jellyfin");
+    let dir = temp_dir("label_failed");
+    server.fail_next_tmdb_facts(1);
+    tmdb_series_answer(&server, "900001", &days_ago(3), &days_ago(300));
+    let hero = hero_item(&server);
+    let item = series_item(&server, "fail_net", "Serie Errore Rete", "900001");
+    let items = vec![hero.clone(), item.clone()];
+    let (mut app, ctx) = file_app(&server, &dir);
+    set_home_rows(&mut app, vec![("c0", "Serie", items.clone())]);
+    let started = Instant::now();
+    let mut last = run_draw_frame(&mut app, &ctx, SIZE);
+    while started.elapsed() < Duration::from_millis(1300) {
+        last = run_draw_frame(&mut app, &ctx, SIZE);
+        thread::sleep(Duration::from_millis(15));
+    }
+    assert_eq!(facts_requests(&server).len(), 1, "the failed request did not leave once");
+    assert!(!label_inside(&last, &app, &item.id, "Nuovi episodi"));
+    assert!(app.notice.is_none());
+    assert!(app.info_notice.is_none());
+    assert!(app.error_text.is_none());
+    assert!(
+        !facts_file_path(&dir).exists(),
+        "a failed request wrote a facts file"
+    );
+    drop(app);
+
+    let (mut app2, ctx2) = reopened_file_app(&server, &dir);
+    set_home_rows(&mut app2, vec![("c0", "Serie", items)]);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let out = loop {
+        let out = run_draw_frame(&mut app2, &ctx2, SIZE);
+        if label_inside(&out, &app2, &item.id, "Nuovi episodi") {
+            break out;
+        }
+        assert!(Instant::now() < deadline, "the failed title was not asked again");
+        thread::sleep(Duration::from_millis(15));
+    };
+    assert!(label_inside(&out, &app2, &item.id, "Nuovi episodi"));
+    let facts = facts_requests(&server);
+    assert_eq!(
+        facts.iter().filter(|p| *p == "/3/tv/900001").count(),
+        2,
+        "facts paths: {facts:?}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn facts_file_bytes_hold_no_key_token_password_or_address() {
+    let server = MockJellyfinServer::start().expect("mock jellyfin");
+    let dir = temp_dir("label_secrets");
+    tmdb_series_answer(&server, "910001", &days_ago(3), &days_ago(300));
+    let hero = hero_item(&server);
+    let item = series_item(&server, "secret_title", "Serie Segreta", "910001");
+    let (mut app, ctx) = file_app(&server, &dir);
+    set_home_rows(&mut app, vec![("c0", "Serie", vec![hero, item])]);
+    let path = facts_file_path(&dir);
+    let saved = frames_until(&mut app, &ctx, Duration::from_secs(20), |_| {
+        fs::read_to_string(&path)
+            .map(|raw| raw.contains("series:910001"))
+            .unwrap_or(false)
+    });
+    assert!(saved, "the facts file was not written");
+    let raw = fs::read_to_string(&path).expect("read facts file");
+    assert!(raw.contains("series:910001"));
+    let password = server.default_config().password;
+    let forbidden = [
+        ("api key", MOCK_TMDB_API_KEY.to_string()),
+        ("access token", MOCK_TMDB_ACCESS_TOKEN.to_string()),
+        ("password", password.clone()),
+        ("encoded password", crate::aiostreams::percent_encode(&password)),
+        ("server address", server.base_url().to_string()),
+        ("origin", server.origin().to_string()),
+    ];
+    for (what, secret) in &forbidden {
+        assert!(!secret.is_empty(), "{what} is empty");
+        assert!(
+            !raw.contains(secret.as_str()),
+            "facts file leaks the {what}: {raw}"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
