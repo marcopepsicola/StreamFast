@@ -1763,3 +1763,95 @@ fn clear_cache_and_logout_remove_every_file_even_with_saves_in_progress_and_no_s
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn clicked_episode_keeps_its_season_and_versions_when_next_up_comes_late() {
+    let mut app = pointer_test_app();
+    app.seasons_cache
+        .insert("s1".into(), vec![season("sea1", 1), season("sea2", 2)]);
+    app.episodes_cache
+        .insert("s1:sea2".into(), vec![ep("f1", 2, 1, "Altra Stagione")]);
+    let ctx = egui::Context::default();
+    let size = sheet_size();
+    app.open_detail("s1".into(), &ctx);
+    let out = settled_sheet(&mut app, &ctx, size);
+    // A client and a fetch already in flight let the click record the item without a request.
+    app.client = Some(Arc::new(AioStreamsClient::new(app.current_config())));
+    app.streams_fetching_id = Some("e1".into());
+    let pos = text_pos(&out, "Primo Vecchio");
+    click_sheet(&mut app, &ctx, size, pos);
+    assert_eq!(app.versions_item_id.as_deref(), Some("e1"));
+
+    let away = Pos2::new(5.0, 5.0);
+    let _ = frame_sheet(&mut app, &ctx, size, vec![egui::Event::PointerMoved(away)]);
+    app.tx
+        .send(WorkerMsg::NextUpLoaded {
+            gen: app.generation,
+            profile_id: app.active_profile_id.clone(),
+            series_id: "s1".into(),
+            open_id: app.open_id,
+            res: Ok(Some(NextUp {
+                episode_id: "f1".into(),
+                season: 2,
+                number: 1,
+                started: true,
+            })),
+        })
+        .unwrap();
+    app.process_messages(&ctx);
+    assert_eq!(app.selected_season_id.as_deref(), Some("sea1"));
+    assert_eq!(app.versions_item_id.as_deref(), Some("e1"));
+    assert_eq!(app.selected_episode_id.as_deref(), Some("e1"));
+}
+
+#[test]
+fn pointer_over_episodes_holds_the_scroll_when_next_up_highlights_a_row_out_of_view() {
+    let mut app = home_with_series(series_item("s1", "Serie Puntatore"));
+    let eps: Vec<Episode> = (1..=20)
+        .map(|n| ep(&format!("e{n}"), 1, n, &format!("Episodio {n:02}")))
+        .collect();
+    app.seasons_cache
+        .insert("s1".into(), vec![season("sea1", 1)]);
+    app.episodes_cache.insert("s1:sea1".into(), eps);
+    let ctx = egui::Context::default();
+    let size = sheet_size();
+    app.open_detail("s1".into(), &ctx);
+    let out = settled_sheet(&mut app, &ctx, size);
+    let first = find_text(&out, "Episodio 01").expect("first episode painted");
+    assert!(
+        find_text(&out, "Episodio 20").is_none(),
+        "the last episode starts out of view"
+    );
+    let _ = frame_sheet(
+        &mut app,
+        &ctx,
+        size,
+        vec![egui::Event::PointerMoved(first.center())],
+    );
+    assert!(app.series_list_engaged, "pointer over the list engages it");
+
+    app.tx
+        .send(WorkerMsg::NextUpLoaded {
+            gen: app.generation,
+            profile_id: app.active_profile_id.clone(),
+            series_id: "s1".into(),
+            open_id: app.open_id,
+            res: Ok(Some(NextUp {
+                episode_id: "e20".into(),
+                season: 1,
+                number: 20,
+                started: true,
+            })),
+        })
+        .unwrap();
+    app.process_messages(&ctx);
+    assert_eq!(
+        app.reached_episode_id.as_deref(),
+        Some("e20"),
+        "the highlight moves to the out-of-view row"
+    );
+
+    let out = settled_sheet(&mut app, &ctx, size);
+    let after = find_text(&out, "Episodio 01").expect("first episode still painted");
+    assert_eq!(after, first, "painted rows do not move under the pointer");
+}

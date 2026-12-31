@@ -102,7 +102,10 @@ impl StreamFastApp {
         let mut episode_list_rect: Option<Rect> = None;
         let mut scroll_decided: Option<String> = None;
         let highlight_episode = self.reached_episode_id.clone();
-        let series_can_scroll = !self.season_by_hand && !self.series_user_scrolled;
+        // Never scroll under a pointer that is moving over the episodes.
+        let series_can_scroll = !self.season_by_hand
+            && !self.series_user_scrolled
+            && !self.series_list_engaged;
         let scrolled_for = self.series_scrolled_for.clone();
 
         egui::Area::new(egui::Id::new("detail_modal_box"))
@@ -376,6 +379,9 @@ impl StreamFastApp {
             self.pick_season(&item.id, idx, s, ctx);
         }
         if let Some(ep) = clicked_ep {
+            // Choosing an episode fixes its season: a late answer that changed season would
+            // empty the versions window just opened.
+            self.season_by_hand = true;
             let lbl = format!(
                 "S{:02}E{:02} · {}",
                 ep.season_number, ep.episode_number, ep.name
