@@ -19,3 +19,4 @@ T11 | done | Correzioni e prova completa: applicare le sue osservazioni, misurar
 T12 | done | Phase cleanup: move what the repo still needs out of .run/2.5/ | - | tasks/T12.md | logs/T12.md | -
 T18 | done | Misure adattate allo schermo | - | tasks/T18.md | logs/T18.md | -
 T19 | done | Correzioni dalle sue prove | - | tasks/T19.md | logs/T19.md | R2.5-010
+T20 | done | Avvio del video: scoprire perché sull'istanza vera la preparazione dalla scheda non fa partire prima, e correggere | - | tasks/T20.md | logs/T20.md | -

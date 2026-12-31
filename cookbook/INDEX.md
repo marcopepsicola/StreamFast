@@ -62,3 +62,4 @@ C0059 | A UI test that fails now and then: wait for every server message it asse
 C0060 | Rebuild the approved pictures of every 2.5 screen from the album | ui,egui,screenshot,verify | 2026-12-31 | 2.5/T12 | -
 C0061 | Sizes that follow the window; album pictures at 1920x1080 and 2560x1440 | ui,egui,layout,posters,screenshot,test | 2026-12-31 | 2.5/T18 | -
 C0062 | Right-click menu whose entries depend on a server answer; card lit under its own menu | ui,egui,menu,aiostreams,profile,test | 2026-12-31 | 2.5/T19 | -
+C0063 | What preparing a stream really saves: mpv openings, seeks and address kinds | streams,mpv,aiostreams,timing,playback,debrid | 2026-12-31 | 2.5/T20 | -
