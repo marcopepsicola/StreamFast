@@ -1926,6 +1926,40 @@ mod tests {
     }
 
     #[test]
+    fn picture_questions_still_treat_404_as_nothing() {
+        let (addr, handle) = serve_once("404 Not Found", Vec::new(), "{}");
+        assert_eq!(
+            local_client(addr).ask(&find_query()),
+            Outcome::Answer(Answer::FoundTmdbId(None))
+        );
+        handle.join().expect("404 find listener");
+
+        let (addr, handle) = serve_once("404 Not Found", Vec::new(), "{}");
+        assert_eq!(
+            local_client(addr).ask(&Query::Title {
+                series: false,
+                tmdb_id: "123".to_string(),
+            }),
+            Outcome::Answer(Answer::Images {
+                logo: None,
+                backdrop: None,
+            })
+        );
+        handle.join().expect("404 title listener");
+
+        let (addr, handle) = serve_once("404 Not Found", Vec::new(), "{}");
+        assert_eq!(
+            local_client(addr).ask(&Query::Still {
+                tmdb_id: "123".to_string(),
+                season: 1,
+                episode: 1,
+            }),
+            Outcome::Answer(Answer::Still(None))
+        );
+        handle.join().expect("404 still listener");
+    }
+
+    #[test]
     fn searches_walk_title_episode_and_still_fallback() {
         let t0 = Instant::now();
 
