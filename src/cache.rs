@@ -117,11 +117,11 @@ pub fn save_profiles_in(dir: &Path, profiles: &[Profile]) {
             id: p.id.clone(),
             name: p.name.clone(),
             uuid: p.uuid.clone(),
-            avatar_url: saved_image_url(p.avatar_url.clone()),
+            avatar_url: crate::title_index::scrub_url(p.avatar_url.clone()),
         })
         .collect();
     if let Ok(json) = serde_json::to_vec(&cached) {
-        let _ = fs::write(path, json);
+        write_file_atomic(&path, &json);
     }
 }
 
@@ -144,7 +144,7 @@ pub fn load_profiles_in(dir: &Path) -> Vec<Profile> {
     };
     let mut changed = false;
     for p in &mut cached {
-        let cleaned = saved_image_url(p.avatar_url.clone());
+        let cleaned = crate::title_index::scrub_url(p.avatar_url.clone());
         if cleaned != p.avatar_url {
             p.avatar_url = cleaned;
             changed = true;

@@ -21,6 +21,7 @@ pub mod start_screen;
 pub mod watch_positions;
 pub mod server_reports;
 pub mod resume_recovery;
+pub mod saved_home;
 pub mod tmdb;
 pub mod tmdb_search;
 pub mod theme;

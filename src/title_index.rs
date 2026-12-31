@@ -363,7 +363,7 @@ fn compare_entries(a: &Entry, b: &Entry) -> Ordering {
         .then_with(|| a.item.id.cmp(&b.item.id))
 }
 
-fn scrub_url(url: Option<String>) -> Option<String> {
+pub(crate) fn scrub_url(url: Option<String>) -> Option<String> {
     let url = cache::saved_image_url(url)?;
     if has_sensitive_query(&url) || has_userinfo(&url) || is_ratingposterdb(&url) {
         None

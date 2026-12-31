@@ -13,16 +13,16 @@ use super::*;
 
 const WINDOW_W: f32 = 1240.0;
 const WINDOW_H: f32 = 760.0;
-const FRAME_INTERVAL: Duration = Duration::from_millis(16);
-const QUIET_PERIOD: Duration = Duration::from_millis(700);
+pub(super) const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+pub(super) const QUIET_PERIOD: Duration = Duration::from_millis(700);
 const HOME_DEADLINE: Duration = Duration::from_secs(20);
-const TIMING_DEADLINE: Duration = Duration::from_secs(60);
+pub(super) const TIMING_DEADLINE: Duration = Duration::from_secs(60);
 
-fn window_size() -> Vec2 {
+pub(super) fn window_size() -> Vec2 {
     Vec2::new(WINDOW_W, WINDOW_H)
 }
 
-fn jellyfin_test_app(server: &MockJellyfinServer) -> StreamFastApp {
+pub(super) fn jellyfin_test_app(server: &MockJellyfinServer) -> StreamFastApp {
     let log = MockLog::default();
     let status = Arc::new(Mutex::new(PlayerStatus::default()));
     let nf = Arc::new(Mutex::new(None));
@@ -37,7 +37,7 @@ fn jellyfin_test_app(server: &MockJellyfinServer) -> StreamFastApp {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TextureKind {
+pub(super) enum TextureKind {
     Poster,
     Backdrop,
     Logo,
@@ -47,7 +47,7 @@ enum TextureKind {
     Other,
 }
 
-fn texture_kind(name: &str) -> TextureKind {
+pub(super) fn texture_kind(name: &str) -> TextureKind {
     if name.starts_with("poster_") {
         TextureKind::Poster
     } else if name.starts_with("bd_") {
@@ -102,13 +102,13 @@ fn item_image_parts(target: &str) -> Option<(&str, &str)> {
     Some((item_id, kind))
 }
 
-fn texture_name(ctx: &egui::Context, id: egui::TextureId) -> String {
+pub(super) fn texture_name(ctx: &egui::Context, id: egui::TextureId) -> String {
     let mgr = ctx.tex_manager();
     let guard = mgr.read();
     guard.meta(id).map(|m| m.name.clone()).unwrap_or_default()
 }
 
-fn in_view_texture_ids(out: &egui::FullOutput, screen: Rect) -> Vec<egui::TextureId> {
+pub(super) fn in_view_texture_ids(out: &egui::FullOutput, screen: Rect) -> Vec<egui::TextureId> {
     fn push(
         bounds: Rect,
         clip: Rect,
@@ -362,12 +362,12 @@ fn measure_home_image_timing_app(
     }
 }
 
-fn median_f64(mut values: Vec<f64>) -> f64 {
+pub(super) fn median_f64(mut values: Vec<f64>) -> f64 {
     values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     values[values.len() / 2]
 }
 
-fn median_usize(mut values: Vec<usize>) -> usize {
+pub(super) fn median_usize(mut values: Vec<usize>) -> usize {
     values.sort_unstable();
     values[values.len() / 2]
 }
@@ -399,7 +399,7 @@ fn format_by_type(map: &BTreeMap<String, usize>) -> String {
     }
 }
 
-fn print_header() {
+pub(super) fn print_header() {
     println!(
         "ritardo per salto {} ms, finestra {:.0}x{:.0}, build {}",
         DEMO_IMAGE_DELAY.as_millis(),
@@ -486,7 +486,7 @@ fn print_medians(prefix: &str, m: &TimingMedians) {
     );
 }
 
-fn wait_image_cache_files(dir: &std::path::Path) {
+pub(super) fn wait_image_cache_files(dir: &std::path::Path) {
     let images = dir.join("images");
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut last_count = 0usize;
