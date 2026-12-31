@@ -177,6 +177,18 @@ impl TitleIndex {
         }
     }
 
+    /// True when a title with this id is indexed.
+    pub fn contains_id(&self, id: &str) -> bool {
+        self.by_id.contains_key(id)
+    }
+
+    /// True when an indexed title has an id in the packed Jellyfin layout.
+    pub fn has_packed_id(&self) -> bool {
+        self.titles
+            .iter()
+            .any(|entry| crate::tmdb_titles::is_packed_id(&entry.item.id))
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.dirty
     }

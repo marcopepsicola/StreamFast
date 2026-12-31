@@ -561,15 +561,18 @@ impl TmdbSearches {
             Outcome::Answer(answer) => {
                 self.answers.insert(query.clone(), answer);
             }
-            Outcome::Limited(d) => {
-                let until = now + d;
-                self.paused_until = Some(match self.paused_until {
-                    Some(existing) if existing > until => existing,
-                    _ => until,
-                });
-            }
+            Outcome::Limited(d) => self.pause(d, now),
             Outcome::Rejected => {}
         }
+    }
+
+    /// Holds every TMDB request for `d`, as a 429 answer does.
+    pub fn pause(&mut self, d: Duration, now: Instant) {
+        let until = now + d;
+        self.paused_until = Some(match self.paused_until {
+            Some(existing) if existing > until => existing,
+            _ => until,
+        });
     }
 
     pub fn finish_stale(&mut self, query: &Query) {

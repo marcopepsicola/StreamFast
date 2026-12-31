@@ -275,7 +275,7 @@ fn search_local_results_stay_painted_while_the_instance_is_slow() {
             "frame {frame} lost the local title: {painted:?}"
         );
         assert!(
-            !painted.iter().any(|t| t == "Ricerca su AIOStreams..."),
+            !painted.iter().any(|t| t == "Ricerca in corso..."),
             "frame {frame} flashed the loading message: {painted:?}"
         );
     }
@@ -313,7 +313,7 @@ fn search_fast_catalog_titles_show_before_the_slow_one_and_keep_their_place() {
     let painted = frame_texts(&mut app, &ctx, size, vec![]);
     assert!(painted.iter().any(|t| t == "Veloce Uno"), "painted: {painted:?}");
     assert!(!painted.iter().any(|t| t == "Lento Uno"), "slow title early");
-    assert!(!painted.iter().any(|t| t == "Ricerca su AIOStreams..."));
+    assert!(!painted.iter().any(|t| t == "Ricerca in corso..."));
     gate.release();
     assert!(pump_until(&mut app, &ctx, Duration::from_secs(10), |a| {
         !a.search_loading

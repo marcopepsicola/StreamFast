@@ -7,7 +7,10 @@ use eframe::egui::{self, Align, Color32, Layout, Pos2, Rect, RichText, Sense, Ve
 use crate::cache;
 use crate::config;
 use crate::theme;
-use crate::tmdb::{state_text, ATTRIBUTION, ATTRIBUTION_IT, KEY_MEMORY, KEY_PURPOSE, KEY_WHERE};
+use crate::title_index::TitleIndex;
+use crate::tmdb::{
+    state_text, TmdbKeyState, ATTRIBUTION, ATTRIBUTION_IT, KEY_MEMORY, KEY_PURPOSE, KEY_WHERE,
+};
 use crate::updater;
 use crate::widgets::{
     check_box, loading_line, plain_icon_button, primary_button, secondary_button, section_header,
@@ -482,6 +485,57 @@ impl StreamFastApp {
                 // Original intent: turn labels on the posters ("Nuova uscita", "Con X", ...) on and off.
                 // Why disabled: nothing draws the labels, so the option had no effect.
                 // Re-enable if: the poster labels are drawn and read `poster_labels_enabled`.
+                ui.add_space(theme::SETTINGS_BLOCK_GAP);
+                body_text(ui, "Ricerca su TMDB", theme::TEXT_PRIMARY);
+                body_text(
+                    ui,
+                    "Mentre scrivi, StreamFast cerca anche su TMDB. Questi filtri valgono solo per i titoli trovati lì, non per quelli dei tuoi cataloghi.",
+                    theme::TEXT_MUTED,
+                );
+                if matches!(
+                    self.tmdb_key,
+                    TmdbKeyState::Missing | TmdbKeyState::Rejected
+                ) {
+                    body_text(
+                        ui,
+                        "Serve la chiave TMDB: vedi Informazioni.",
+                        theme::TEXT_MUTED,
+                    );
+                }
+                let mut filters_changed = false;
+                filters_changed |= check_box(
+                    ui,
+                    &mut self.tmdb_filters.languages,
+                    "Nascondi film e serie in lingue indiane",
+                )
+                .changed();
+                filters_changed |= check_box(
+                    ui,
+                    &mut self.tmdb_filters.little_known,
+                    "Nascondi i titoli poco conosciuti",
+                )
+                .changed();
+                filters_changed |= check_box(
+                    ui,
+                    &mut self.tmdb_filters.unreleased,
+                    "Nascondi i titoli non ancora usciti",
+                )
+                .changed();
+                filters_changed |= check_box(
+                    ui,
+                    &mut self.tmdb_filters.never_in_italy,
+                    "Nascondi i film mai usciti in Italia",
+                )
+                .changed();
+                if filters_changed {
+                    *changed = true;
+                    self.tmdb_index = TitleIndex::default();
+                    if !self.search_submitted.is_empty() {
+                        let q = self.search_submitted.clone();
+                        self.show_local_results(&q);
+                        self.trigger_search(ctx, true);
+                    }
+                }
             }
             5 => {
                 if let Some(p) = self

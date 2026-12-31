@@ -34,7 +34,7 @@ pub fn config_path() -> Option<PathBuf> {
     }
 }
 
-fn load_config_at(path: &std::path::Path) -> Option<AioConfig> {
+pub(crate) fn load_config_at(path: &std::path::Path) -> Option<AioConfig> {
     let bytes = fs::read(path).ok()?;
     let cfg: AioConfig = serde_json::from_slice(&bytes).ok()?;
     if cfg.base_url.trim().is_empty() {

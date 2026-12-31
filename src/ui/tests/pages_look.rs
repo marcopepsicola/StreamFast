@@ -901,7 +901,7 @@ fn test_page_messages_look_and_wrap() {
         let out = settle_browse(&mut app, &ctx, size, 4);
         check_page_message(
             &out,
-            "Ricerca su AIOStreams...",
+            "Ricerca in corso...",
             pad,
             right,
             theme::TEXT_MUTED,

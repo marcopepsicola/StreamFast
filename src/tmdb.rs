@@ -46,7 +46,7 @@ pub fn state_text(state: &TmdbKeyState) -> &'static str {
 }
 
 pub const KEY_PURPOSE: &str =
-    "Serve a trovare loghi, sfondi e immagini degli episodi quando la tua istanza non li ha.";
+    "Serve a trovare loghi, sfondi e immagini degli episodi quando la tua istanza non li ha, e a cercare titoli su TMDB mentre scrivi.";
 pub const KEY_WHERE: &str = "Si mette nella configurazione della tua istanza AIOStreams: menu Services, scheda TMDB, campo \"TMDB API Key\" oppure \"TMDB Read Access Token\". Salva e riapri StreamFast. La chiave si crea dal proprio account su themoviedb.org, nelle impostazioni, alla voce API.";
 pub const KEY_MEMORY: &str =
     "StreamFast la tiene solo in memoria e non la salva sul computer.";
@@ -217,7 +217,7 @@ mod tests {
         );
         assert_eq!(
             KEY_PURPOSE,
-            "Serve a trovare loghi, sfondi e immagini degli episodi quando la tua istanza non li ha."
+            "Serve a trovare loghi, sfondi e immagini degli episodi quando la tua istanza non li ha, e a cercare titoli su TMDB mentre scrivi."
         );
         assert_eq!(
             KEY_WHERE,

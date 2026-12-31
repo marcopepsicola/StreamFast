@@ -65,6 +65,24 @@ pub fn is_packed_id(id: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// True when the two items name the same title: equal ids, or both series or
+/// both not, sharing a non-empty IMDb or TMDB id.
+pub fn same_title(a: &CatalogItem, b: &CatalogItem) -> bool {
+    if a.id == b.id {
+        return true;
+    }
+    let a_series = a.media_type.eq_ignore_ascii_case("series");
+    let b_series = b.media_type.eq_ignore_ascii_case("series");
+    if a_series != b_series {
+        return false;
+    }
+    let shared = |x: &Option<String>, y: &Option<String>| match (x.as_deref(), y.as_deref()) {
+        (Some(x), Some(y)) => !x.is_empty() && x == y,
+        _ => false,
+    };
+    shared(&a.imdb_id, &b.imdb_id) || shared(&a.tmdb_id, &b.tmdb_id)
+}
+
 /// Today in UTC as YYYY-MM-DD.
 pub fn today() -> String {
     let secs = SystemTime::now()

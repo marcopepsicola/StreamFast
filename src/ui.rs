@@ -47,13 +47,14 @@ use crate::title_logo::TitleLogoWaits;
 use crate::title_index::{self, TitleIndex};
 use crate::types::{
     AioConfig, AudioCodec, CatalogItem, DynamicRange, Episode, ImageRgba, LastVersion, Manifest,
-    NextUp, PlaybackState, PlayerStatus, Profile, Season, StreamVersion, VideoCodec,
+    NextUp, PlaybackState, PlayerStatus, Profile, Season, StreamVersion, TmdbFilters, VideoCodec,
 };
 use crate::tmdb::{TmdbKeyState, MISSING_NOTICE};
 use crate::tmdb_search::{
     valid_imdb_id, valid_tmdb_id, Answer, Outcome, Query, Resolved, Subject, TmdbClient, TmdbHosts,
     TmdbSearches, Want,
 };
+use crate::tmdb_titles::{same_title, today, SearchEnd, TitleSearch};
 use crate::updater::{self, UpdateInfo};
 use crate::resume_recovery::load_resume;
 use crate::watch_positions::{
@@ -331,6 +332,22 @@ enum WorkerMsg {
         query: Query,
         outcome: Outcome,
     },
+    TmdbTitle {
+        conn: u64,
+        gen: u64,
+        owner: Option<String>,
+        read: u64,
+        item: CatalogItem,
+    },
+    TmdbTitlesEnd {
+        conn: u64,
+        gen: u64,
+        owner: Option<String>,
+        read: u64,
+        query: String,
+        ids: Vec<String>,
+        end: SearchEnd,
+    },
     UpdateChecked(Option<UpdateInfo>),
     UpdateFinished(Result<String, String>),
     LibmpvInstalled(Result<String, String>),
@@ -361,6 +378,9 @@ pub struct StreamFastApp {
     search_gen: u64,
     latest_search: Arc<AtomicU64>,
     title_index: TitleIndex,
+    tmdb_index: TitleIndex,
+    tmdb_titles: Arc<TitleSearch>,
+    tmdb_searching: bool,
     title_owner: Option<String>,
     titles_saver: Option<thread::JoinHandle<()>>,
     titles_discard: bool,
@@ -385,6 +405,7 @@ pub struct StreamFastApp {
     default_volume: u8,
     poster_labels_enabled: bool,
     prepare_ahead: bool,
+    tmdb_filters: TmdbFilters,
     settings_tab: usize,
     catalog_modal: Option<(String, String)>,
 
@@ -637,6 +658,7 @@ impl StreamFastApp {
         let mut default_volume = 100u8;
         let mut poster_labels_enabled = true;
         let mut prepare_ahead = true;
+        let mut tmdb_filters = TmdbFilters::default();
 
         let (base_url, uuid, password, active_profile_id) = if let Some(ref srv) = mock_server {
             let cfg = srv.default_config();
@@ -672,6 +694,7 @@ impl StreamFastApp {
                 if let Some(p) = saved.prepare_ahead {
                     prepare_ahead = p;
                 }
+                tmdb_filters = saved.tmdb_filters;
                 auto_login_pending = true;
                 (saved.base_url, saved.uuid, saved.password, saved.active_profile_id)
             } else {
@@ -753,6 +776,9 @@ impl StreamFastApp {
             search_gen: 0,
             latest_search: Arc::new(AtomicU64::new(0)),
             title_index: TitleIndex::default(),
+            tmdb_index: TitleIndex::default(),
+            tmdb_titles: Arc::new(TitleSearch::new()),
+            tmdb_searching: false,
             title_owner: None,
             titles_saver: None,
             titles_discard: false,
@@ -773,6 +799,7 @@ impl StreamFastApp {
             default_volume,
             poster_labels_enabled,
             prepare_ahead,
+            tmdb_filters,
             settings_tab: 0,
             catalog_modal: None,
             selected_instance_idx,
@@ -970,7 +997,7 @@ impl StreamFastApp {
             default_volume: Some(self.default_volume),
             poster_labels_enabled: Some(self.poster_labels_enabled),
             prepare_ahead: Some(self.prepare_ahead),
-            tmdb_filters: Default::default(),
+            tmdb_filters: self.tmdb_filters,
         }
     }
 
@@ -1142,6 +1169,8 @@ impl StreamFastApp {
         self.search_submitted.clear();
         self.search_error = None;
         self.search_loading = false;
+        self.tmdb_searching = false;
+        self.tmdb_index = TitleIndex::default();
         self.search_last_change = None;
         self.search_gen += 1;
         self.latest_search.store(self.search_gen, Ordering::Relaxed);
@@ -1577,6 +1606,8 @@ impl StreamFastApp {
     /// Drops the title index and its saved files; a save in progress is discarded.
     fn forget_title_index(&mut self) {
         self.title_index = TitleIndex::default();
+        self.tmdb_index = TitleIndex::default();
+        self.tmdb_searching = false;
         self.title_owner = None;
         if let Some(dir) = self.catalogs_dir.as_deref() {
             title_index::clear_in(dir);
@@ -1638,6 +1669,8 @@ impl StreamFastApp {
         self.search_error = None;
         self.search_last_change = None;
         self.search_loading = false;
+        self.tmdb_searching = false;
+        self.tmdb_index = TitleIndex::default();
         self.search_gen += 1;
         self.latest_search.store(self.search_gen, Ordering::Relaxed);
     }
@@ -1683,6 +1716,18 @@ impl StreamFastApp {
                 }
             }
         }
+        let add_known = |items: Vec<CatalogItem>, results: &mut Vec<CatalogItem>| {
+            for item in items {
+                if results.iter().any(|r| same_title(r, &item)) {
+                    continue;
+                }
+                results.push(item);
+            }
+        };
+        add_known(self.tmdb_index.matches(q, LOCAL_RESULTS), &mut results);
+        if let Some(past) = self.tmdb_index.past(q) {
+            add_known(past, &mut results);
+        }
         for it in &results {
             self.items_by_id
                 .entry(it.id.clone())
@@ -1694,11 +1739,22 @@ impl StreamFastApp {
     fn merge_search_page(&mut self, items: &[CatalogItem]) {
         for it in items {
             self.items_by_id.insert(it.id.clone(), it.clone());
-            if let Some(existing) = self.search_results.iter_mut().find(|r| r.id == it.id) {
-                let old_poster = existing.poster.clone();
-                *existing = it.clone();
-                if existing.poster.is_none() {
-                    existing.poster = old_poster;
+            let pos = self
+                .search_results
+                .iter()
+                .position(|r| r.id == it.id)
+                .or_else(|| {
+                    self.search_results.iter().position(|r| {
+                        same_title(r, it)
+                            && self.tmdb_index.contains_id(&r.id)
+                            && !self.title_index.contains_id(&r.id)
+                    })
+                });
+            if let Some(pos) = pos {
+                let old_poster = self.search_results[pos].poster.clone();
+                self.search_results[pos] = it.clone();
+                if self.search_results[pos].poster.is_none() {
+                    self.search_results[pos].poster = old_poster;
                 }
             } else {
                 self.search_results.push(it.clone());
@@ -1712,17 +1768,26 @@ impl StreamFastApp {
             self.search_submitted.clear();
             self.search_results.clear();
             self.search_loading = false;
+            self.tmdb_searching = false;
             self.search_error = None;
+            self.search_gen += 1;
+            self.latest_search.store(self.search_gen, Ordering::Relaxed);
             return;
         }
         if self.search_submitted != q {
             self.show_local_results(&q);
         }
+        self.search_gen += 1;
+        let sgen = self.search_gen;
+        self.latest_search.store(sgen, Ordering::Relaxed);
+        self.tmdb_searching = false;
         if !force && self.title_index.is_fresh(&q, Instant::now()) {
             self.search_loading = false;
+            self.search_tmdb_titles(&q, sgen, ctx);
             return;
         }
-        let Some(ref client) = self.client else {
+        let Some(client) = self.client.clone() else {
+            self.search_tmdb_titles(&q, sgen, ctx);
             return;
         };
         let catalogs = self
@@ -1731,9 +1796,6 @@ impl StreamFastApp {
             .map(|m| m.search_catalogs.clone())
             .unwrap_or_default();
 
-        self.search_gen += 1;
-        let sgen = self.search_gen;
-        self.latest_search.store(sgen, Ordering::Relaxed);
         self.search_submitted = q.clone();
         self.search_loading = true;
         self.search_error = None;
@@ -1743,15 +1805,15 @@ impl StreamFastApp {
             self.view = View::Browse;
         }
 
-        let client = Arc::clone(client);
         let tx = self.tx.clone();
-        let ctx = ctx.clone();
+        let thread_ctx = ctx.clone();
         let latest = Arc::clone(&self.latest_search);
         let conn = self.generation;
         let owner = self.title_owner.clone();
         let owner_part = owner.clone();
         let tx_part = tx.clone();
-        let ctx_part = ctx.clone();
+        let ctx_part = thread_ctx.clone();
+        self.search_tmdb_titles(&q, sgen, ctx);
         thread::spawn(move || {
             // Typing starts a new search after every 180 ms pause, and a replaced
             // search must stop asking catalogs.
@@ -1775,6 +1837,81 @@ impl StreamFastApp {
                 owner,
                 query: q,
                 res,
+            });
+            thread_ctx.request_repaint();
+        });
+    }
+
+    fn search_tmdb_titles(&mut self, q: &str, sgen: u64, ctx: &egui::Context) {
+        let Some(tmdb_client) = self.tmdb_client.clone() else {
+            return;
+        };
+        if !matches!(self.tmdb_key, TmdbKeyState::Present(_)) {
+            return;
+        }
+        let q = q.trim();
+        if q.chars().count() < 2 {
+            return;
+        }
+        let now = Instant::now();
+        if self.tmdb_searches.paused_for(now).is_some() {
+            return;
+        }
+        if self.tmdb_index.is_fresh(q, now) {
+            return;
+        }
+        let jellyfin = self.client.as_ref().is_some_and(|c| c.is_jellyfin());
+        // A Jellyfin instance that never gives a packed id could not open our titles.
+        if jellyfin && !self.title_index.has_packed_id() {
+            return;
+        }
+        let query = q.to_string();
+        let filters = self.tmdb_filters;
+        let day = today();
+        let latest = Arc::clone(&self.latest_search);
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let conn = self.generation;
+        let owner = self.title_owner.clone();
+        let read = self.tmdb_read;
+        let search = Arc::clone(&self.tmdb_titles);
+        self.tmdb_searching = true;
+        thread::spawn(move || {
+            let wanted = || latest.load(Ordering::Relaxed) == sgen;
+            let ids = Mutex::new(Vec::new());
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                search.find_each(
+                    &tmdb_client,
+                    &query,
+                    jellyfin,
+                    filters,
+                    &day,
+                    &wanted,
+                    &|item| {
+                        ids.lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push(item.id.clone());
+                        let _ = tx.send(WorkerMsg::TmdbTitle {
+                            conn,
+                            gen: sgen,
+                            owner: owner.clone(),
+                            read,
+                            item,
+                        });
+                        ctx.request_repaint();
+                    },
+                )
+            }));
+            let end = result.unwrap_or(SearchEnd::Failed);
+            let ids = ids.into_inner().unwrap_or_default();
+            let _ = tx.send(WorkerMsg::TmdbTitlesEnd {
+                conn,
+                gen: sgen,
+                owner,
+                read,
+                query,
+                ids,
+                end,
             });
             ctx.request_repaint();
         });
@@ -2980,6 +3117,61 @@ impl StreamFastApp {
                             .finish(&query, outcome, Instant::now());
                     }
                 }
+                WorkerMsg::TmdbTitle {
+                    conn,
+                    gen,
+                    owner,
+                    read,
+                    item,
+                } => {
+                    if conn == self.generation
+                        && owner == self.title_owner
+                        && read == self.tmdb_read
+                    {
+                        self.tmdb_index.add(std::slice::from_ref(&item));
+                        if gen == self.search_gen
+                            && !self.search_results.iter().any(|r| same_title(r, &item))
+                        {
+                            self.items_by_id
+                                .entry(item.id.clone())
+                                .or_insert_with(|| item.clone());
+                            self.search_results.push(item);
+                        }
+                    }
+                }
+                WorkerMsg::TmdbTitlesEnd {
+                    conn,
+                    gen,
+                    owner,
+                    read,
+                    query,
+                    ids,
+                    end,
+                } => {
+                    if gen == self.search_gen {
+                        self.tmdb_searching = false;
+                    }
+                    let live = conn == self.generation
+                        && owner == self.title_owner
+                        && read == self.tmdb_read;
+                    match end {
+                        SearchEnd::Done => {
+                            if live {
+                                self.tmdb_index.remember(&query, ids, Instant::now());
+                            }
+                        }
+                        SearchEnd::Limited(d) => {
+                            self.tmdb_searches.pause(d, Instant::now());
+                        }
+                        SearchEnd::Rejected => {
+                            if read == self.tmdb_read {
+                                self.tmdb_key = TmdbKeyState::Rejected;
+                                self.tmdb_client = None;
+                            }
+                        }
+                        SearchEnd::Failed | SearchEnd::Replaced => {}
+                    }
+                }
                 _ => {}
             }
         }
@@ -3318,7 +3510,8 @@ impl StreamFastApp {
             (Some(upd), false) => TopBarUpdate::Ready(upd.version.as_str()),
         };
         let settings = self.view != View::Login;
-        let loading = self.view != View::Profiles && (self.is_loading() || self.search_loading);
+        let loading = self.view != View::Profiles
+            && (self.is_loading() || self.search_loading || self.tmdb_searching);
         let search = if show_nav {
             Some(&mut self.search_query)
         } else {
@@ -3348,6 +3541,10 @@ impl StreamFastApp {
         if resp.brand && self.manifest.is_some() {
             self.search_query.clear();
             self.search_submitted.clear();
+            self.search_loading = false;
+            self.tmdb_searching = false;
+            self.search_gen += 1;
+            self.latest_search.store(self.search_gen, Ordering::Relaxed);
             self.show_detail_modal = false;
             self.show_versions_modal = false;
             self.view = View::Browse;
@@ -3366,6 +3563,10 @@ impl StreamFastApp {
                 self.search_query.clear();
                 self.search_submitted.clear();
                 self.search_results.clear();
+                self.search_loading = false;
+                self.tmdb_searching = false;
+                self.search_gen += 1;
+                self.latest_search.store(self.search_gen, Ordering::Relaxed);
                 self.show_detail_modal = false;
                 self.view = View::Browse;
             }
@@ -3377,6 +3578,7 @@ impl StreamFastApp {
                 self.search_gen += 1;
                 self.latest_search.store(self.search_gen, Ordering::Relaxed);
                 self.search_loading = false;
+                self.tmdb_searching = false;
                 self.search_scroll_top = true;
                 let query = self.search_query.clone();
                 if query.trim().is_empty() {
@@ -3662,11 +3864,14 @@ impl StreamFastApp {
                             ui.add_space(16.0);
                             page_message(ui, PageMessage::Error, err, pad);
                         }
-                    } else if self.search_loading || self.search_last_change.is_some() {
+                    } else if self.search_loading
+                        || self.search_last_change.is_some()
+                        || self.tmdb_searching
+                    {
                         page_message(
                             ui,
                             PageMessage::Loading,
-                            "Ricerca su AIOStreams...",
+                            "Ricerca in corso...",
                             pad,
                         );
                     } else if let Some(ref err) = self.search_error {
@@ -6704,6 +6909,9 @@ mod tests {
             search_gen: 0,
             latest_search: Arc::new(AtomicU64::new(0)),
             title_index: TitleIndex::default(),
+            tmdb_index: TitleIndex::default(),
+            tmdb_titles: Arc::new(TitleSearch::new()),
+            tmdb_searching: false,
             title_owner: None,
             titles_saver: None,
             titles_discard: false,
@@ -6724,6 +6932,7 @@ mod tests {
             default_volume: 100,
             poster_labels_enabled: true,
             prepare_ahead: true,
+            tmdb_filters: TmdbFilters::default(),
             settings_tab: 0,
             catalog_modal: None,
             selected_instance_idx: 0,
