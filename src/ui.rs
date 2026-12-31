@@ -337,6 +337,7 @@ enum WorkerMsg {
         gen: u64,
         owner: Option<String>,
         read: u64,
+        filters: TmdbFilters,
         item: CatalogItem,
     },
     TmdbTitlesEnd {
@@ -344,6 +345,7 @@ enum WorkerMsg {
         gen: u64,
         owner: Option<String>,
         read: u64,
+        filters: TmdbFilters,
         query: String,
         ids: Vec<String>,
         end: SearchEnd,
@@ -1896,6 +1898,7 @@ impl StreamFastApp {
                             gen: sgen,
                             owner: owner.clone(),
                             read,
+                            filters,
                             item,
                         });
                         ctx.request_repaint();
@@ -1909,6 +1912,7 @@ impl StreamFastApp {
                 gen: sgen,
                 owner,
                 read,
+                filters,
                 query,
                 ids,
                 end,
@@ -3122,11 +3126,14 @@ impl StreamFastApp {
                     gen,
                     owner,
                     read,
+                    filters,
                     item,
                 } => {
+                    // Titles asked for with other filters must not enter the memory.
                     if conn == self.generation
                         && owner == self.title_owner
                         && read == self.tmdb_read
+                        && filters == self.tmdb_filters
                     {
                         self.tmdb_index.add(std::slice::from_ref(&item));
                         if gen == self.search_gen
@@ -3144,6 +3151,7 @@ impl StreamFastApp {
                     gen,
                     owner,
                     read,
+                    filters,
                     query,
                     ids,
                     end,
@@ -3153,7 +3161,8 @@ impl StreamFastApp {
                     }
                     let live = conn == self.generation
                         && owner == self.title_owner
-                        && read == self.tmdb_read;
+                        && read == self.tmdb_read
+                        && filters == self.tmdb_filters;
                     match end {
                         SearchEnd::Done => {
                             if live {

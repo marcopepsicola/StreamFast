@@ -1224,3 +1224,38 @@ fn speed_tmdb_titles() {
         println!("dopo {run}: {first} ms {last} ms");
     }
 }
+
+#[test]
+fn tmdb_answers_asked_with_other_filters_do_not_enter_the_page_or_the_memory() {
+    let ctx = egui::Context::default();
+    let mut app = make_home_app(vec![], vec![]);
+    app.search_submitted = "alfa".into();
+    let old = app.tmdb_filters;
+    let send = |app: &StreamFastApp, filters: crate::types::TmdbFilters| {
+        app.tx
+            .send(WorkerMsg::TmdbTitle {
+                conn: app.generation,
+                gen: app.search_gen,
+                owner: app.title_owner.clone(),
+                read: app.tmdb_read,
+                filters,
+                item: CatalogItem {
+                    id: "tt0000001".into(),
+                    media_type: "movie".into(),
+                    name: "Alfa".into(),
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+    };
+    app.tmdb_filters.unreleased = !old.unreleased;
+    send(&app, old);
+    app.process_messages(&ctx);
+    assert!(app.search_results.is_empty());
+    assert!(app.tmdb_index.is_empty());
+    let current = app.tmdb_filters;
+    send(&app, current);
+    app.process_messages(&ctx);
+    assert_eq!(app.search_results.len(), 1);
+    assert_eq!(app.tmdb_index.len(), 1);
+}
