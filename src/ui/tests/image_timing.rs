@@ -640,7 +640,7 @@ fn test_jellyfin_demo_shows_home_resume_sheet_seasons_and_episodes() {
     let deadline = Instant::now() + HOME_DEADLINE;
     loop {
         let out = run_frame(&ctx, size, vec![], |ctx| app.draw_frame(ctx));
-        if app.streams.len() == 2 {
+        if app.streams.len() == 6 {
             break;
         }
         if Instant::now() >= deadline {
@@ -654,7 +654,7 @@ fn test_jellyfin_demo_shows_home_resume_sheet_seasons_and_episodes() {
         drop(out);
         thread::sleep(FRAME_INTERVAL);
     }
-    assert_eq!(app.streams.len(), 2, "il film deve avere due versioni");
+    assert_eq!(app.streams.len(), 6, "il film deve avere sei versioni");
 
     let instance_authority = server.origin().trim_start_matches("http://").to_string();
     let images_authority = server

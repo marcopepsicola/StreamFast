@@ -1885,6 +1885,105 @@ fn playback_info_json() -> Value {
                     {"Type": "Video", "Codec": "h264", "Width": 1920, "Height": 1080, "VideoRange": "SDR", "VideoRangeType": "SDR"},
                     {"Type": "Audio", "Codec": "eac3", "Language": "eng", "Channels": 6}
                 ]
+            },
+            {
+                "Id": "ms-probe",
+                "Name": "Versione Probe 4K (inventata)",
+                "Container": "mkv",
+                "Size": 17_179_869_184u64,
+                "DirectStreamUrl": "/media/sample.mp4",
+                "MediaStreams": [
+                    {"Type": "Video", "Codec": "hevc", "Width": 3840, "Height": 2160, "VideoRange": "HDR", "VideoRangeType": "DOVIWithHDR10"},
+                    {"Type": "Audio", "Codec": "truehd", "Language": "ita", "Channels": 8, "IsDefault": true},
+                    {"Type": "Audio", "Codec": "eac3", "Language": "eng", "Channels": 6},
+                    {"Type": "Audio", "Codec": "eac3", "Language": "jpn", "Channels": 6},
+                    {"Type": "Subtitle", "Language": "ita"},
+                    {"Type": "Subtitle", "Language": "eng"},
+                    {"Type": "Subtitle", "Language": "spa"},
+                    {"Type": "Subtitle", "Language": "fra"}
+                ],
+                "aiostreams": {
+                    "id": "aio-ms-probe",
+                    "release": "Film.2024.2160p.BluRay.REMUX.DV.HDR10.IMAX.HEVC.TrueHD.Atmos-ITA.ENG.JPN",
+                    "mediaInfoQuality": "probe",
+                    "quality": "BluRay REMUX",
+                    "editions": ["Extended"],
+                    "service": "torbox",
+                    "cached": true,
+                    "resolution": "2160p",
+                    "encode": "HEVC",
+                    "visualTags": ["DV", "HDR10", "IMAX"],
+                    "audioTags": ["Atmos", "TrueHD"],
+                    "audioChannels": ["7.1"],
+                    "languages": ["Italian", "English", "Japanese"]
+                }
+            },
+            {
+                "Id": "ms-indexer",
+                "Name": "Versione Indexer 1080p (inventata)",
+                "Container": "mkv",
+                "Size": 8_589_934_592u64,
+                "DirectStreamUrl": "/media/sample.mp4",
+                "MediaStreams": [
+                    {"Type": "Video", "Codec": "h264", "Width": 1920, "Height": 1080, "VideoRange": "SDR", "VideoRangeType": "SDR"}
+                ],
+                "aiostreams": {
+                    "id": "aio-ms-indexer",
+                    "release": "Film.2024.1080p.WEB-DL.AVC.DD+5.1-MULTI",
+                    "mediaInfoQuality": "indexer",
+                    "quality": "WEB-DL",
+                    "service": "torbox",
+                    "cached": false,
+                    "resolution": "1080p",
+                    "encode": "AVC",
+                    "audioTags": ["DD+"],
+                    "audioChannels": ["5.1"],
+                    "languages": ["Italian", "Portuguese (Brazil)", "Latino", "Multi"]
+                }
+            },
+            {
+                "Id": "ms-addon",
+                "Name": "Versione Addon 1080p (inventata)",
+                "Container": "mkv",
+                "Size": 6_442_450_944u64,
+                "DirectStreamUrl": "/media/sample.mp4",
+                "MediaStreams": [
+                    {"Type": "Video", "Codec": "hevc", "Width": 1920, "Height": 1080, "VideoRange": "HDR", "VideoRangeType": "HDR10"}
+                ],
+                "aiostreams": {
+                    "id": "aio-ms-addon",
+                    "release": "Film.2024.1080p.WEBRip.HDR10.10bit.HEVC.DTS-HD.MA-ENG.DEU",
+                    "mediaInfoQuality": "addon",
+                    "quality": "WEBRip",
+                    "service": "realdebrid",
+                    "cached": true,
+                    "resolution": "1080p",
+                    "encode": "HEVC",
+                    "visualTags": ["HDR10", "10bit"],
+                    "audioTags": ["DTS-HD MA"],
+                    "audioChannels": ["5.1"],
+                    "languages": ["English", "German", "Dual Audio"]
+                }
+            },
+            {
+                "Id": "ms-senza-qualita",
+                "Name": "Versione Senza Qualità 720p (inventata)",
+                "Container": "mkv",
+                "Size": 2_147_483_648u64,
+                "DirectStreamUrl": "/media/sample.mp4",
+                "MediaStreams": [
+                    {"Type": "Video", "Codec": "h264", "Width": 1280, "Height": 720, "VideoRange": "SDR", "VideoRangeType": "SDR"}
+                ],
+                "aiostreams": {
+                    "id": "aio-ms-senza-qualita",
+                    "release": "Film.2024.720p.HDTV.AVC.AAC-ITA",
+                    "quality": "HDTV",
+                    "resolution": "720p",
+                    "encode": "AVC",
+                    "audioTags": ["AAC"],
+                    "audioChannels": ["2.0"],
+                    "languages": ["Italian"]
+                }
             }
         ]
     })
@@ -3088,7 +3187,7 @@ mod tests {
         let streams = client
             .fetch_streams("movie", MOVIE_LOGO_WIDE)
             .expect("streams");
-        assert_eq!(streams.len(), 2);
+        assert_eq!(streams.len(), 6);
         for s in &streams {
             assert_eq!(s.url, format!("{}/media/sample.mp4", server.base_url()));
         }
@@ -3109,6 +3208,39 @@ mod tests {
             raw_http(auth, "GET", "/jellyfin/media/sample.mp4", &[], b"");
         assert_eq!(full_status, 200);
         assert!(full_body.len() > 100);
+    }
+
+    #[test]
+    fn client_gets_six_stream_versions_with_aiostreams_metadata() {
+        let server = MockJellyfinServer::start().expect("start mock jellyfin");
+        let client = AioStreamsClient::new(server.default_config());
+        let streams = client
+            .fetch_streams("movie", MOVIE_LOGO_WIDE)
+            .expect("streams");
+        assert_eq!(streams.len(), 6);
+        let qualities: Vec<Option<&str>> = streams
+            .iter()
+            .map(|s| s.media_info_quality.as_deref())
+            .collect();
+        assert_eq!(
+            qualities,
+            vec![None, None, Some("probe"), Some("indexer"), Some("addon"), None]
+        );
+        let was_read: Vec<bool> = streams.iter().map(|s| s.file_was_read()).collect();
+        assert_eq!(was_read, vec![true, true, true, false, false, false]);
+        assert_eq!(streams[0].name, "Versione 4K Remux (inventata)");
+        for s in &streams {
+            assert!(s.name.ends_with("(inventata)"), "nome: {:?}", s.name);
+        }
+        let probe = &streams[2];
+        assert!(probe.visual_tags.iter().any(|t| t == "DV"));
+        assert!(probe.visual_tags.iter().any(|t| t == "HDR10"));
+        assert_eq!(probe.probed_audio_langs, vec!["IT", "EN", "JA"]);
+        let indexer = &streams[3];
+        assert_eq!(
+            indexer.probed_audio_langs,
+            vec!["IT", "PT-BR", "ES-419", "MULTI"]
+        );
     }
 
     #[test]
