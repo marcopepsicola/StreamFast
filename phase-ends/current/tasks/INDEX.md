@@ -16,3 +16,4 @@ T15 | done | Scheda delle serie: aprirsi sulla stagione e sull'episodio a cui si
 T14 | done | Flussi pronti dalla scheda: versioni cercate e primo flusso preparato prima di premere Riproduci | - | tasks/T14.md | logs/T14.md | R2.5-008,R2.5-009
 T10 | review | Confronto prima e dopo: guardare ogni schermata e mostrarle allo sviluppatore | - | tasks/T10.md | logs/T10.md | -
 T11 | done | Correzioni e prova completa: applicare le sue osservazioni, misurare e preparare l'exe | - | tasks/T11.md | logs/T11.md | -
+T12 | done | Phase cleanup: move what the repo still needs out of .run/2.5/ | - | tasks/T12.md | logs/T12.md | -
