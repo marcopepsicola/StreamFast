@@ -1809,6 +1809,82 @@ mod tests {
     }
 
     #[test]
+    fn facts_http_failures_keep_network_errors_apart_from_nothing() {
+        let find_query = FactsQuery::Find {
+            series: false,
+            imdb_id: "tt123".to_string(),
+        };
+        let title_query = FactsQuery::Title {
+            series: false,
+            tmdb_id: "123".to_string(),
+        };
+        let no_id = FactsOutcome::Answer(FactsAnswer::TmdbId(None));
+        let no_dates = FactsOutcome::Answer(FactsAnswer::Dates(TitleDates::default()));
+
+        let (addr, handle) = serve_once("404 Not Found", Vec::new(), "{}");
+        assert_eq!(local_client(addr).ask_facts(&title_query), no_dates);
+        handle.join().expect("404 title listener");
+
+        let (addr, handle) = serve_once("404 Not Found", Vec::new(), "{}");
+        assert_eq!(local_client(addr).ask_facts(&find_query), no_id);
+        handle.join().expect("404 find listener");
+
+        let (addr, handle) = serve_once("500 Internal Server Error", Vec::new(), "{}");
+        assert_eq!(
+            local_client(addr).ask_facts(&title_query),
+            FactsOutcome::Failed
+        );
+        handle.join().expect("500 listener");
+
+        let (addr, handle) = serve_once("200 OK", Vec::new(), "not json at all");
+        assert_eq!(
+            local_client(addr).ask_facts(&title_query),
+            FactsOutcome::Failed
+        );
+        handle.join().expect("garbage listener");
+
+        let (addr, handle) = serve_once("200 OK", Vec::new(), "[1, 2]");
+        assert_eq!(
+            local_client(addr).ask_facts(&title_query),
+            FactsOutcome::Failed
+        );
+        handle.join().expect("list title listener");
+
+        let (addr, handle) = serve_once("200 OK", Vec::new(), "[1, 2]");
+        assert_eq!(
+            local_client(addr).ask_facts(&find_query),
+            FactsOutcome::Failed
+        );
+        handle.join().expect("list find listener");
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind closed");
+        let closed = listener.local_addr().expect("closed addr");
+        drop(listener);
+        assert_eq!(
+            local_client(closed).ask_facts(&title_query),
+            FactsOutcome::Failed
+        );
+
+        let (addr, handle) = serve_once(
+            "429 Too Many Requests",
+            vec![("Retry-After", "7".to_string())],
+            "",
+        );
+        assert_eq!(
+            local_client(addr).ask_facts(&title_query),
+            FactsOutcome::Limited(Duration::from_secs(7))
+        );
+        handle.join().expect("429 listener");
+
+        let (addr, handle) = serve_once("401 Unauthorized", Vec::new(), "{}");
+        assert_eq!(
+            local_client(addr).ask_facts(&find_query),
+            FactsOutcome::Rejected
+        );
+        handle.join().expect("401 listener");
+    }
+
+    #[test]
     fn searches_walk_title_episode_and_still_fallback() {
         let t0 = Instant::now();
 
