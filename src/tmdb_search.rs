@@ -1885,6 +1885,47 @@ mod tests {
     }
 
     #[test]
+    fn facts_bad_ids_answer_nothing_without_requests() {
+        let server = MockJellyfinServer::start().expect("mock jellyfin");
+        let client = mock_client(&server, key(Some(MOCK_TMDB_API_KEY), None));
+        server.clear_requests();
+
+        for id in ["", "abc", "12a", " 12"] {
+            assert_eq!(
+                client.ask_facts(&FactsQuery::Title {
+                    series: false,
+                    tmdb_id: id.to_string(),
+                }),
+                FactsOutcome::Answer(FactsAnswer::Dates(TitleDates::default()))
+            );
+            assert_eq!(
+                client.ask_facts(&FactsQuery::Title {
+                    series: true,
+                    tmdb_id: id.to_string(),
+                }),
+                FactsOutcome::Answer(FactsAnswer::Dates(TitleDates::default()))
+            );
+        }
+        for id in ["", "123", "tt", "tt12a", "TT123"] {
+            assert_eq!(
+                client.ask_facts(&FactsQuery::Find {
+                    series: false,
+                    imdb_id: id.to_string(),
+                }),
+                FactsOutcome::Answer(FactsAnswer::TmdbId(None))
+            );
+            assert_eq!(
+                client.ask_facts(&FactsQuery::Find {
+                    series: true,
+                    imdb_id: id.to_string(),
+                }),
+                FactsOutcome::Answer(FactsAnswer::TmdbId(None))
+            );
+        }
+        assert!(server.requests().is_empty());
+    }
+
+    #[test]
     fn searches_walk_title_episode_and_still_fallback() {
         let t0 = Instant::now();
 
