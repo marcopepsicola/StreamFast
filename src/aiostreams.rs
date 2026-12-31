@@ -341,6 +341,8 @@ struct JfItem {
     run_time_ticks: Option<u64>,
     #[serde(default, rename = "PremiereDate", deserialize_with = "lenient")]
     premiere_date: Option<String>,
+    #[serde(default, rename = "Status", deserialize_with = "lenient")]
+    status: Option<String>,
     #[serde(default, rename = "ParentLogoItemId", deserialize_with = "lenient")]
     parent_logo_item_id: Option<String>,
     #[serde(default, rename = "ParentLogoImageTag", deserialize_with = "lenient")]
@@ -916,7 +918,7 @@ impl AioStreamsClient {
             .filter(|s| !s.is_empty())
             .unwrap_or(&sess.user_id);
         let url = format!(
-            "{}/Users/{}/Items/Resume?Recursive=true&IncludeItemTypes=Movie,Episode,Series&Fields=Overview,CommunityRating,ProductionYear,ImageTags,BackdropImageTags,Genres,People,ProviderIds&Limit=20",
+            "{}/Users/{}/Items/Resume?Recursive=true&IncludeItemTypes=Movie,Episode,Series&Fields=Overview,CommunityRating,ProductionYear,ImageTags,BackdropImageTags,Genres,People,ProviderIds,PremiereDate&Limit=20",
             self.config.base_url,
             percent_encode(uid),
         );
@@ -1764,7 +1766,7 @@ impl AioStreamsClient {
     fn jf_search(&self, query: &str) -> Result<Vec<CatalogItem>, String> {
         let sess = self.jf_ensure_session()?;
         let url = format!(
-            "{}/Users/{}/Items?SearchTerm={}&Recursive=true&IncludeItemTypes=Movie,Series&Fields=Overview,CommunityRating,ProductionYear,ImageTags,BackdropImageTags,Genres,People,ProviderIds&Limit=40",
+            "{}/Users/{}/Items?SearchTerm={}&Recursive=true&IncludeItemTypes=Movie,Series&Fields=Overview,CommunityRating,ProductionYear,ImageTags,BackdropImageTags,Genres,People,ProviderIds,PremiereDate&Limit=40",
             self.config.base_url,
             percent_encode(&sess.user_id),
             percent_encode(query),
@@ -1895,6 +1897,15 @@ impl AioStreamsClient {
             .and_then(|ud| ud.playback_position_ticks)
             .filter(|&ticks| ticks > 0.0)
             .map(|ticks| ticks / 10_000_000.0);
+        let directors: Vec<String> = it
+            .people
+            .iter()
+            .filter(|p| p.role_type.as_deref() == Some("Director"))
+            .map(|p| p.name.trim())
+            .filter(|name| !name.is_empty())
+            .take(5)
+            .map(str::to_string)
+            .collect();
         let cast: Vec<String> = it
             .people
             .into_iter()
@@ -1905,6 +1916,21 @@ impl AioStreamsClient {
             .take(5)
             .map(|p| p.name)
             .collect();
+        let release_date = if is_episode {
+            None
+        } else {
+            it.premiere_date
+                .as_deref()
+                .and_then(|s| s.get(..10))
+                .filter(|head| crate::tmdb_titles::days_between(head, head).is_some())
+                .map(str::to_string)
+        };
+        let series_ended = it.item_type.as_deref() == Some("Series")
+            && it
+                .status
+                .as_deref()
+                .map(|s| s.eq_ignore_ascii_case("Ended"))
+                .unwrap_or(false);
         let episode_of = is_episode.then(|| EpisodeOf {
             series_id: it.series_id.clone().unwrap_or_default(),
             season: it.parent_index_number,
@@ -1927,6 +1953,9 @@ impl AioStreamsClient {
             progress_percent,
             genres: it.genres.into_iter().take(4).collect(),
             cast,
+            release_date,
+            directors,
+            series_ended,
             poster_rgba: None,
             resume_position_secs,
             episode_of,
@@ -1941,7 +1970,7 @@ impl AioStreamsClient {
     ) -> Result<Vec<CatalogItem>, String> {
         let sess = self.jf_ensure_session()?;
         let mut url = format!(
-            "{}/Users/{}/Items?ParentId={}&Recursive=true&IncludeItemTypes=Movie,Series&Fields=Overview,CommunityRating,ProductionYear,ImageTags,BackdropImageTags,Genres,People,ProviderIds&Limit=60",
+            "{}/Users/{}/Items?ParentId={}&Recursive=true&IncludeItemTypes=Movie,Series&Fields=Overview,CommunityRating,ProductionYear,ImageTags,BackdropImageTags,Genres,People,ProviderIds,PremiereDate&Limit=60",
             self.config.base_url,
             percent_encode(&sess.user_id),
             percent_encode(catalog_id),
@@ -2660,6 +2689,9 @@ fn catalog_item_from_meta(m: CatalogMetaDto) -> CatalogItem {
         progress_percent: None,
         genres: Vec::new(),
         cast: Vec::new(),
+        release_date: None,
+        directors: Vec::new(),
+        series_ended: false,
         poster_rgba: None,
         resume_position_secs: None,
         episode_of: None,

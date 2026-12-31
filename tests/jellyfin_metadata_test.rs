@@ -2378,6 +2378,126 @@ fn resume_uses_560_poster_and_catalog_and_search_use_500() {
 }
 
 #[test]
+fn jellyfin_items_keep_release_date_directors_and_series_end_across_lists() {
+    let srv = ScriptedJellyfinServer::start(
+        NO_VIEWS,
+        r#"{"Items":[
+            {"Id":"film1","Name":"Film Uno","Type":"Movie",
+             "PremiereDate":"2026-12-01T00:00:00.000Z",
+             "People":[
+                {"Name":"Actor One","Type":"Actor"},
+                {"Name":"Director One","Type":"Director"},
+                {"Name":"Writer One","Type":"Writer"},
+                {"Name":"Director Two","Type":"Director"},
+                {"Name":"Untyped Person"}
+             ]},
+            {"Id":"series1","Name":"Serie Finita","Type":"Series","Status":"Ended"},
+            {"Id":"series2","Name":"Serie In Corso","Type":"Series","Status":"Continuing"},
+            {"Id":"series3","Name":"Serie Senza Stato","Type":"Series"}
+        ]}"#,
+    );
+    let client = srv.client();
+    let lists = vec![
+        client.fetch_catalog("movie", "v_movies").expect("catalog"),
+        client.search("x", &[]).expect("search"),
+        client.fetch_resume_list(None).expect("resume").items,
+    ];
+    for items in lists {
+        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, vec!["film1", "series1", "series2", "series3"]);
+        let film = &items[0];
+        assert_eq!(film.release_date.as_deref(), Some("2026-12-01"));
+        assert_eq!(
+            film.directors,
+            vec!["Director One".to_string(), "Director Two".to_string()]
+        );
+        assert_eq!(
+            film.cast,
+            vec!["Actor One".to_string(), "Untyped Person".to_string()]
+        );
+        assert!(!film.series_ended);
+        assert!(items[1].series_ended);
+        assert!(!items[2].series_ended);
+        assert!(!items[3].series_ended);
+    }
+}
+
+#[test]
+fn movie_with_status_ended_is_not_a_finished_series() {
+    let srv = ScriptedJellyfinServer::start(
+        NO_VIEWS,
+        r#"{"Items":[{"Id":"m1","Name":"Film","Type":"Movie","Status":"Ended"}]}"#,
+    );
+    let items = srv
+        .client()
+        .fetch_catalog("movie", "v_movies")
+        .expect("catalog");
+    assert_eq!(items.len(), 1);
+    assert!(!items[0].series_ended);
+}
+
+#[test]
+fn episode_premiere_date_is_not_the_title_release_date() {
+    let srv = ScriptedJellyfinServer::start(
+        NO_VIEWS,
+        r#"{"Items":[{
+            "Id":"e1","Name":"Episodio","Type":"Episode",
+            "SeriesId":"s1","SeriesName":"Serie","ParentIndexNumber":1,"IndexNumber":1,
+            "PremiereDate":"2026-12-01T00:00:00.000Z"
+        }]}"#,
+    );
+    let resume = srv.client().fetch_resume_list(None).expect("resume");
+    assert_eq!(resume.items.len(), 1);
+    assert_eq!(resume.items[0].release_date, None);
+}
+
+#[test]
+fn odd_metadata_shapes_lose_only_the_value_not_the_item() {
+    let srv = ScriptedJellyfinServer::start(
+        NO_VIEWS,
+        r#"{"Items":[
+            {"Id":"g1","Name":"Buono Prima","Type":"Movie","PremiereDate":"2026-12-01T00:00:00Z"},
+            {"Id":"b1","Name":"Data Numero","Type":"Movie","PremiereDate":123},
+            {"Id":"b2","Name":"Data Null","Type":"Movie","PremiereDate":null},
+            {"Id":"b3","Name":"Data Vuota","Type":"Movie","PremiereDate":""},
+            {"Id":"b4","Name":"Data Boh","Type":"Movie","PremiereDate":"boh"},
+            {"Id":"b5","Name":"Data Impossibile","Type":"Movie","PremiereDate":"2026-02-30T00:00:00Z"},
+            {"Id":"b6","Name":"Data Corta","Type":"Movie","PremiereDate":"2026-12"},
+            {"Id":"b7","Name":"Data Non Ascii","Type":"Movie","PremiereDate":"2026-12-0ééé"},
+            {"Id":"b8","Name":"Stato Numero","Type":"Series","Status":7},
+            {"Id":"b9","Name":"Stato Oggetto","Type":"Series","Status":{"Name":"Ended"}},
+            {"Id":"b10","Name":"Persone Stringa","Type":"Movie","People":"x"},
+            {"Id":"b11","Name":"Regista Vuoto","Type":"Movie",
+             "People":[{"Name":"   ","Type":"Director"},{"Name":"","Type":"Director"}]},
+            {"Id":"g2","Name":"Buono Dopo","Type":"Movie","PremiereDate":"2026-06-15T00:00:00Z"}
+        ]}"#,
+    );
+    let items = srv
+        .client()
+        .fetch_catalog("movie", "v_movies")
+        .expect("catalog");
+    let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            "g1", "b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9", "b10", "b11",
+            "g2"
+        ]
+    );
+    assert_eq!(items[0].release_date.as_deref(), Some("2026-12-01"));
+    for item in &items[1..8] {
+        assert_eq!(item.release_date, None, "{}", item.name);
+    }
+    assert!(!items[8].series_ended);
+    assert!(!items[9].series_ended);
+    assert!(items[10].cast.is_empty());
+    assert!(items[10].directors.is_empty());
+    assert!(items[11].cast.is_empty());
+    assert!(items[11].directors.is_empty());
+    assert_eq!(items[12].release_date.as_deref(), Some("2026-06-15"));
+}
+
+#[test]
 fn unexpected_shapes_lose_only_the_field_not_the_item() {
     let srv = ScriptedJellyfinServer::start(
         NO_VIEWS,

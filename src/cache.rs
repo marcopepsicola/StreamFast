@@ -226,6 +226,12 @@ pub(crate) struct CachedCatalogItem {
     imdb_id: Option<String>,
     #[serde(default)]
     tmdb_id: Option<String>,
+    #[serde(default)]
+    release_date: Option<String>,
+    #[serde(default)]
+    directors: Vec<String>,
+    #[serde(default)]
+    series_ended: bool,
 }
 
 impl From<&crate::types::CatalogItem> for CachedCatalogItem {
@@ -251,6 +257,9 @@ impl From<&crate::types::CatalogItem> for CachedCatalogItem {
                 .collect(),
             imdb_id: it.imdb_id.clone(),
             tmdb_id: it.tmdb_id.clone(),
+            release_date: it.release_date.clone(),
+            directors: it.directors.clone(),
+            series_ended: it.series_ended,
         }
     }
 }
@@ -274,6 +283,9 @@ impl From<CachedCatalogItem> for crate::types::CatalogItem {
             progress_percent: it.progress_percent,
             genres: it.genres,
             cast: it.cast,
+            release_date: it.release_date,
+            directors: it.directors,
+            series_ended: it.series_ended,
             poster_rgba: None,
             resume_position_secs: None,
             episode_of: None,

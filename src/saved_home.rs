@@ -324,6 +324,9 @@ mod tests {
         rich.progress_percent = Some(40.0);
         rich.genres = vec!["Drama".into()];
         rich.cast = vec!["Ada".into()];
+        rich.release_date = Some("2026-12-01".into());
+        rich.directors = vec!["Ada Director".into(), "Bo".into()];
+        rich.series_ended = true;
         let mut rows = HashMap::new();
         rows.insert("movies".to_string(), vec![rich, item("m2", "Second")]);
         rows.insert("series".to_string(), vec![item("s1", "Serie")]);
@@ -357,6 +360,12 @@ mod tests {
         assert_eq!(got.progress_percent, Some(40.0));
         assert_eq!(got.genres, vec!["Drama".to_string()]);
         assert_eq!(got.cast, vec!["Ada".to_string()]);
+        assert_eq!(got.release_date.as_deref(), Some("2026-12-01"));
+        assert_eq!(
+            got.directors,
+            vec!["Ada Director".to_string(), "Bo".to_string()]
+        );
+        assert!(got.series_ended);
         assert!(got.poster_rgba.is_none());
         assert!(got.resume_position_secs.is_none());
         assert!(got.episode_of.is_none());
@@ -375,6 +384,9 @@ mod tests {
         first.logo = Some("https://clean.example/l1.png".into());
         first.landscape = vec!["https://clean.example/land1.jpg".into()];
         first.progress_percent = Some(25.5);
+        first.release_date = Some("2026-12-01".into());
+        first.directors = vec!["Ada Director".into(), "Bo".into()];
+        first.series_ended = true;
         first.resume_position_secs = Some(1234.5);
         first.episode_of = Some(EpisodeOf {
             series_id: "s1".into(),
@@ -404,6 +416,12 @@ mod tests {
         assert_eq!(loaded[0].logo.as_deref(), Some("https://clean.example/l1.png"));
         assert_eq!(loaded[0].landscape, vec!["https://clean.example/land1.jpg".to_string()]);
         assert_eq!(loaded[0].progress_percent, Some(25.5));
+        assert_eq!(loaded[0].release_date.as_deref(), Some("2026-12-01"));
+        assert_eq!(
+            loaded[0].directors,
+            vec!["Ada Director".to_string(), "Bo".to_string()]
+        );
+        assert!(loaded[0].series_ended);
         assert_eq!(loaded[0].resume_position_secs, Some(1234.5));
         assert_eq!(
             loaded[0].episode_of,
@@ -431,6 +449,44 @@ mod tests {
         assert!(load_resume_in(&dir, &owner).is_empty());
         let raw = fs::read_to_string(resume_path(&dir, &owner)).expect("resume file");
         assert_eq!(raw, r#"{"items":[]}"#);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_resume_old_item_without_new_fields_yields_empty_values() {
+        let dir = temp_dir("resume_old_shape");
+        let owner = crate::title_index::owner_key("https://base.example", "uuid-1", "profile-1");
+        let old_shape = r#"{
+            "items": [{
+                "item": {
+                    "id": "m1",
+                    "media_type": "movie",
+                    "name": "Film 1",
+                    "poster": null,
+                    "backdrop": null,
+                    "poster_shape": null,
+                    "description": null,
+                    "release_info": null,
+                    "imdb_rating": null,
+                    "progress_percent": null,
+                    "genres": [],
+                    "cast": []
+                },
+                "resume_position_secs": 12.5,
+                "episode_of": null
+            }]
+        }"#;
+        let path = resume_path(&dir, &owner);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, old_shape).unwrap();
+        let loaded = load_resume_in(&dir, &owner);
+        assert_eq!(loaded.len(), 1);
+        let item = &loaded[0];
+        assert_eq!(item.name, "Film 1");
+        assert_eq!(item.resume_position_secs, Some(12.5));
+        assert_eq!(item.release_date, None);
+        assert!(item.directors.is_empty());
+        assert!(!item.series_ended);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -725,6 +781,9 @@ mod tests {
         assert!(loaded.manifest.search_catalogs.is_empty());
         assert_eq!(loaded.rows["movies"].len(), 1);
         assert_eq!(loaded.rows["movies"][0].name, "Film 1");
+        assert_eq!(loaded.rows["movies"][0].release_date, None);
+        assert!(loaded.rows["movies"][0].directors.is_empty());
+        assert!(!loaded.rows["movies"][0].series_ended);
         let _ = fs::remove_dir_all(&dir);
     }
 

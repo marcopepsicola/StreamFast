@@ -771,6 +771,9 @@ mod tests {
         rich.tmdb_id = Some("27".into());
         rich.genres = vec!["Drama".into()];
         rich.cast = vec!["Ada".into()];
+        rich.release_date = Some("2026-12-01".into());
+        rich.directors = vec!["Ada Director".into(), "Bo".into()];
+        rich.series_ended = true;
         index.add(&[rich, item("m2", "Second")]);
         let now = Instant::now();
         index.remember("élève", vec!["m2".into(), "m1".into()], now);
@@ -807,6 +810,12 @@ mod tests {
         assert_eq!(got.tmdb_id.as_deref(), Some("27"));
         assert_eq!(got.genres, vec!["Drama".to_string()]);
         assert_eq!(got.cast, vec!["Ada".to_string()]);
+        assert_eq!(got.release_date.as_deref(), Some("2026-12-01"));
+        assert_eq!(
+            got.directors,
+            vec!["Ada Director".to_string(), "Bo".to_string()]
+        );
+        assert!(got.series_ended);
         assert!(got.poster_rgba.is_none());
         assert!(got.resume_position_secs.is_none());
         assert_eq!(got.progress_percent, None);

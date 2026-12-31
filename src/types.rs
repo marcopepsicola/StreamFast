@@ -236,6 +236,11 @@ pub struct CatalogItem {
     pub progress_percent: Option<f32>,
     pub genres: Vec<String>,
     pub cast: Vec<String>,
+    /// Release of a film or first episode of a series, as YYYY-MM-DD; none on an episode card.
+    pub release_date: Option<String>,
+    pub directors: Vec<String>,
+    /// The server says the series has ended; false also when it says nothing.
+    pub series_ended: bool,
     pub poster_rgba: Option<ImageRgba>,
     pub resume_position_secs: Option<f64>,
     /// Series and episode numbers when this card is an episode.
