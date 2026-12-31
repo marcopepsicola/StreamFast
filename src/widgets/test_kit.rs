@@ -54,6 +54,21 @@ pub(super) fn default_screen() -> Rect {
     Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))
 }
 
+/// Small colour texture for card tests, loaded once per context and kept alive in its data.
+pub(super) fn test_texture(ctx: &egui::Context) -> egui::TextureHandle {
+    let key = egui::Id::new("widgets_test_texture");
+    if let Some(handle) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(key)) {
+        return handle;
+    }
+    let handle = ctx.load_texture(
+        "widgets_test_texture",
+        egui::ColorImage::new([4, 4], Color32::from_rgb(10, 20, 30)),
+        egui::TextureOptions::LINEAR,
+    );
+    ctx.data_mut(|d| d.insert_temp(key, handle.clone()));
+    handle
+}
+
 pub(super) fn run_ui_at<R>(
     ctx: &egui::Context,
     screen: Rect,

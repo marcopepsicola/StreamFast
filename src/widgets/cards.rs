@@ -9,7 +9,6 @@ use super::paint::{
 };
 
 pub(super) enum Art<'a> {
-    Gradient(Color32, Color32),
     Texture(&'a egui::TextureHandle, f32),
     Missing,
 }
@@ -27,11 +26,6 @@ pub(super) fn poster_card_impl(
         let focused = ui.is_enabled() && response.has_focus();
         let painter = ui.painter();
         match art {
-            Art::Gradient(top, bottom) => {
-                // Opaque two-colour placeholder: top fill, then a transparent->bottom fade over it.
-                painter.rect_filled(rect, Rounding::same(RADIUS_CARD), top);
-                paint_rounded_fade(painter, rect, RADIUS_CARD, bottom, 0.0);
-            }
             Art::Texture(tex, align_y) => {
                 paint_texture_cover(painter, rect, tex, RADIUS_CARD, align_y);
             }
@@ -109,11 +103,6 @@ pub(super) fn continue_card_impl(
         let img_rect = Rect::from_min_size(rect.min, Vec2::new(width, img_h));
         let painter = ui.painter();
         match art {
-            Art::Gradient(top, bottom) => {
-                // Opaque two-colour placeholder: top fill, then a transparent->bottom fade over it.
-                painter.rect_filled(img_rect, Rounding::same(RADIUS_CARD), top);
-                paint_rounded_fade(painter, img_rect, RADIUS_CARD, bottom, 0.0);
-            }
             Art::Texture(tex, align_y) => {
                 paint_texture_cover(painter, img_rect, tex, RADIUS_CARD, align_y);
             }
@@ -150,31 +139,6 @@ pub(super) fn continue_card_impl(
         }
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-/// 2:3 poster card with rounded vertical gradient; the name shows on hover or focus.
-pub fn poster_card(
-    ui: &mut egui::Ui,
-    size: Vec2,
-    top: Color32,
-    bottom: Color32,
-    name: &str,
-    progress: Option<f32>,
-) -> Response {
-    poster_card_impl(ui, size, Art::Gradient(top, bottom), name, progress)
-}
-
-/// 16:9 continue-watching card: gradient art, progress bar, title and subtitle.
-pub fn continue_card(
-    ui: &mut egui::Ui,
-    width: f32,
-    top: Color32,
-    bottom: Color32,
-    title: &str,
-    subtitle: &str,
-    progress: Option<f32>,
-) -> Response {
-    continue_card_impl(ui, width, Art::Gradient(top, bottom), title, subtitle, progress)
 }
 
 /// 16:9 continue-watching card with a flat surface placeholder picture.

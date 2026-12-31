@@ -974,7 +974,7 @@ pub(super) fn is_skipped(rel: &str, widget_test_mods: &[String]) -> bool {
 }
 
 #[test]
-fn test_no_hand_written_style_outside_theme_and_widgets() {
+fn test_no_hand_written_style_anywhere_in_src() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
     collect_rs_files(&root.join("src"), &mut files);

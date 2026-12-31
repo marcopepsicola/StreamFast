@@ -227,7 +227,8 @@ fn test_poster_name_hover_focus_rows_and_progress() {
     let _ = run_ui(&ctx, vec![], |_ui| {});
     let size = Vec2::new(POSTER_W, POSTER_H);
     let title = "Film d'autore";
-    let mut render = |ui: &mut egui::Ui| poster_card(ui, size, BG, SURFACE, title, None);
+    let tex = test_texture(&ctx);
+    let mut render = |ui: &mut egui::Ui| poster_card_texture(ui, size, &tex, title, None);
     let (r0, out0) = run_ui(&ctx, vec![], &mut render);
     assert!(
         text_shape(&clipped_shapes_of(&out0), title).is_none(),
@@ -265,7 +266,8 @@ fn test_poster_name_hover_focus_rows_and_progress() {
     );
 
     let long = "Nome lunghissimo ".repeat(20);
-    let mut render_long = |ui: &mut egui::Ui| poster_card(ui, size, BG, SURFACE, &long, None);
+    let mut render_long =
+        |ui: &mut egui::Ui| poster_card_texture(ui, size, &tex, &long, None);
     let (rl0, _) = run_ui(&ctx, vec![], &mut render_long);
     let (_, out_l) = run_ui(
         &ctx,
@@ -283,8 +285,9 @@ fn test_poster_name_hover_focus_rows_and_progress() {
     assert_shapes_inside(&out_l, rl0.rect, "poster hover long name");
 
     let ctx_some = egui::Context::default();
+    let tex_some = test_texture(&ctx_some);
     let (_, out_some) = run_ui(&ctx_some, vec![], |ui| {
-        poster_card(ui, size, BG, SURFACE, "Film", Some(0.5));
+        poster_card_texture(ui, size, &tex_some, "Film", Some(0.5));
     });
     let shapes_some = clipped_shapes_of(&out_some);
     assert!(
@@ -300,8 +303,9 @@ fn test_poster_name_hover_focus_rows_and_progress() {
         "Some progress must paint the fill"
     );
     let ctx_none = egui::Context::default();
+    let tex_none = test_texture(&ctx_none);
     let (_, out_none) = run_ui(&ctx_none, vec![], |ui| {
-        poster_card(ui, size, BG, SURFACE, "Film", None);
+        poster_card_texture(ui, size, &tex_none, "Film", None);
     });
     let shapes_none = clipped_shapes_of(&out_none);
     assert!(
@@ -455,7 +459,8 @@ fn test_hero_picture_left_edge_and_fade_overhang() {
 fn test_poster_hover_fade_starts_at_lower_55_percent() {
     let ctx = egui::Context::default();
     let size = Vec2::new(POSTER_W, POSTER_H);
-    let mut render = |ui: &mut egui::Ui| poster_card(ui, size, BG, SURFACE, "Film", None);
+    let tex = test_texture(&ctx);
+    let mut render = |ui: &mut egui::Ui| poster_card_texture(ui, size, &tex, "Film", None);
     let (r0, out0) = run_ui(&ctx, vec![], &mut render);
     assert!(
         !clipped_shapes_of(&out0)

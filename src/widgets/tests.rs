@@ -149,19 +149,12 @@ fn top_bar_renders_logo_nav_and_actions() {
 }
 
 #[test]
-fn poster_card_renders_gradient_mesh_without_text() {
-    let (_, output) = run_frame(|ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            let r = poster_card(
-                ui,
-                Vec2::new(160.0, 240.0),
-                Color32::from_rgb(40, 60, 120),
-                Color32::from_rgb(10, 10, 20),
-                "Film",
-                None,
-            );
-            assert_eq!(r.rect.size(), Vec2::new(160.0, 240.0));
-        });
+fn poster_card_renders_texture_without_text() {
+    let ctx = egui::Context::default();
+    let tex = test_texture(&ctx);
+    let (_, output) = run_ui(&ctx, vec![], |ui| {
+        let r = poster_card_texture(ui, Vec2::new(160.0, 240.0), &tex, "Film", None);
+        assert_eq!(r.rect.size(), Vec2::new(160.0, 240.0));
     });
     let shapes = shapes_of(&output);
     let textured = shapes
@@ -171,27 +164,27 @@ fn poster_card_renders_gradient_mesh_without_text() {
                 if r.fill_texture_id != egui::TextureId::default())
         })
         .count();
-    assert!(textured >= 1, "poster card should paint a textured gradient rect");
+    assert!(textured >= 1, "poster card should paint a textured picture rect");
     // No title/year under the poster card.
     assert!(!text_shapes(&shapes).iter().any(|t| t == "Film"));
 }
 
 #[test]
 fn continue_card_renders_progress_title_and_subtitle() {
-    let (_, output) = run_frame(|ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            let r = continue_card(
-                ui,
-                280.0,
-                Color32::from_rgb(90, 40, 110),
-                Color32::from_rgb(15, 15, 30),
-                "Episodio 1",
-                "S1 E1 · 42 min",
-                Some(0.45),
-            );
-            let expected_img_h = 280.0 * 9.0 / 16.0;
-            assert!(r.rect.height() > expected_img_h);
-        });
+    let ctx = egui::Context::default();
+    let tex = test_texture(&ctx);
+    let (_, output) = run_ui(&ctx, vec![], |ui| {
+        let r = continue_card_texture(
+            ui,
+            280.0,
+            &tex,
+            0.5,
+            "Episodio 1",
+            "S1 E1 · 42 min",
+            Some(0.45),
+        );
+        let expected_img_h = 280.0 * 9.0 / 16.0;
+        assert!(r.rect.height() > expected_img_h);
     });
     let shapes = shapes_of(&output);
     let texts = text_shapes(&shapes);
@@ -204,7 +197,7 @@ fn continue_card_renders_progress_title_and_subtitle() {
                 if r.fill_texture_id != egui::TextureId::default())
         })
         .count();
-    assert!(textured >= 1, "continue card image should be a textured gradient rect");
+    assert!(textured >= 1, "continue card image should be a textured picture rect");
     // BAR_TRACK + ACCENT fill.
     let bar_rects = shapes
         .iter()
@@ -333,17 +326,9 @@ fn test_long_text_elides_with_ellipsis_in_cards_and_buttons() {
     let long_title = "Episodio con un titolo davvero lunghissimo che non entra";
     let long_sub = "Stagione 1 Episodio 2 · 42 minuti rimanenti da vedere";
     let ctx = egui::Context::default();
+    let tex = test_texture(&ctx);
     let (card_rect, out) = run_ui(&ctx, vec![], |ui| {
-        continue_card(
-            ui,
-            180.0,
-            Color32::from_rgb(90, 40, 110),
-            Color32::from_rgb(15, 15, 30),
-            long_title,
-            long_sub,
-            Some(0.45),
-        )
-        .rect
+        continue_card_texture(ui, 180.0, &tex, 0.5, long_title, long_sub, Some(0.45)).rect
     });
     let shapes = clipped_shapes_of(&out);
     for text in [long_title, long_sub] {
@@ -354,16 +339,9 @@ fn test_long_text_elides_with_ellipsis_in_cards_and_buttons() {
     }
 
     let ctx_short = egui::Context::default();
+    let tex_short = test_texture(&ctx_short);
     let (_, out_short) = run_ui(&ctx_short, vec![], |ui| {
-        continue_card(
-            ui,
-            180.0,
-            Color32::from_rgb(90, 40, 110),
-            Color32::from_rgb(15, 15, 30),
-            "Ep",
-            "S1",
-            Some(0.45),
-        );
+        continue_card_texture(ui, 180.0, &tex_short, 0.5, "Ep", "S1", Some(0.45));
     });
     let short_shapes = clipped_shapes_of(&out_short);
     assert!(!text_shape(&short_shapes, "Ep").unwrap().galley.elided);
@@ -389,9 +367,7 @@ fn test_long_text_elides_with_ellipsis_in_cards_and_buttons() {
 enum CheckedComponent {
     PrimaryButton,
     SecondaryButton,
-    PosterGradient,
     PosterTexture,
-    ContinueGradient,
     ContinueTexture,
 }
 
@@ -400,19 +376,13 @@ fn test_components_paint_inside_their_rect_when_hovered_and_focused() {
     let kinds = [
         CheckedComponent::PrimaryButton,
         CheckedComponent::SecondaryButton,
-        CheckedComponent::PosterGradient,
         CheckedComponent::PosterTexture,
-        CheckedComponent::ContinueGradient,
         CheckedComponent::ContinueTexture,
     ];
     for kind in kinds {
         let ctx = egui::Context::default();
         ctx.style_mut(|s| s.interaction.tooltip_delay = 1000.0);
-        let tex = ctx.load_texture(
-            "test_art",
-            egui::ColorImage::new([4, 4], Color32::from_rgb(10, 20, 30)),
-            egui::TextureOptions::LINEAR,
-        );
+        let tex = test_texture(&ctx);
         let mut render = |ui: &mut egui::Ui| -> Response {
             match kind {
                 CheckedComponent::PrimaryButton => {
@@ -421,26 +391,9 @@ fn test_components_paint_inside_their_rect_when_hovered_and_focused() {
                 CheckedComponent::SecondaryButton => {
                     secondary_button(ui, "Dettagli", Some(Icon::Info))
                 }
-                CheckedComponent::PosterGradient => poster_card(
-                    ui,
-                    Vec2::new(160.0, 240.0),
-                    Color32::from_rgb(40, 60, 120),
-                    Color32::from_rgb(10, 10, 20),
-                    "Film",
-                    None,
-                ),
                 CheckedComponent::PosterTexture => {
                     poster_card_texture(ui, Vec2::new(160.0, 240.0), &tex, "Film", None)
                 }
-                CheckedComponent::ContinueGradient => continue_card(
-                    ui,
-                    240.0,
-                    Color32::from_rgb(90, 40, 110),
-                    Color32::from_rgb(15, 15, 30),
-                    "Episodio",
-                    "S1 E1",
-                    Some(0.45),
-                ),
                 CheckedComponent::ContinueTexture => continue_card_texture(
                     ui,
                     240.0,
@@ -476,11 +429,10 @@ fn test_focus_ring_and_enter_click() {
     assert_focus_and_enter(|ui| secondary_button(ui, "Info", None), "secondary");
     assert_focus_and_enter(
         |ui| {
-            poster_card(
+            poster_card_texture(
                 ui,
                 Vec2::new(160.0, 240.0),
-                Color32::from_rgb(40, 60, 120),
-                Color32::from_rgb(10, 10, 20),
+                &test_texture(ui.ctx()),
                 "Film",
                 None,
             )
@@ -489,11 +441,11 @@ fn test_focus_ring_and_enter_click() {
     );
     assert_focus_and_enter(
         |ui| {
-            continue_card(
+            continue_card_texture(
                 ui,
                 240.0,
-                Color32::from_rgb(90, 40, 110),
-                Color32::from_rgb(15, 15, 30),
+                &test_texture(ui.ctx()),
+                0.5,
                 "Episodio",
                 "S1 E1",
                 Some(0.45),
@@ -669,6 +621,7 @@ fn test_top_bar_keeps_every_item_and_stays_before_icons() {
 #[test]
 fn test_card_out_of_view_paints_nothing_and_reserves_height() {
     let ctx = egui::Context::default();
+    let tex = test_texture(&ctx);
     let mut card_rect = Rect::NOTHING;
     let mut poster_rect = Rect::NOTHING;
     let (_, out) = run_ui(&ctx, vec![], |ui| {
@@ -676,21 +629,20 @@ fn test_card_out_of_view_paints_nothing_and_reserves_height() {
             .max_height(120.0)
             .show(ui, |ui| {
                 ui.add_space(400.0);
-                let r = continue_card(
+                let r = continue_card_texture(
                     ui,
                     220.0,
-                    Color32::from_rgb(90, 40, 110),
-                    Color32::from_rgb(15, 15, 30),
+                    &tex,
+                    0.5,
                     "Hidden title",
                     "Hidden subtitle",
                     Some(0.5),
                 );
                 card_rect = r.rect;
-                let p = poster_card(
+                let p = poster_card_texture(
                     ui,
                     Vec2::new(120.0, 180.0),
-                    Color32::from_rgb(40, 60, 120),
-                    Color32::from_rgb(10, 10, 20),
+                    &tex,
                     "Hidden poster",
                     None,
                 );
@@ -746,9 +698,14 @@ fn textured_rect_ids(output: &egui::FullOutput) -> Vec<egui::TextureId> {
 #[test]
 fn test_ramp_texture_created_once_per_context() {
     let ctx = egui::Context::default();
+    let rects = [
+        Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(300.0, 200.0)),
+        Rect::from_min_size(Pos2::new(320.0, 0.0), Vec2::new(300.0, 200.0)),
+    ];
     let (_, out1) = run_ui(&ctx, vec![], |ui| {
-        poster_card(ui, Vec2::new(80.0, 120.0), ACCENT, BG, "A", None);
-        poster_card(ui, Vec2::new(80.0, 120.0), SURFACE, BG, "B", None);
+        for r in rects {
+            sheet_picture(ui.painter(), r, 0.0, None);
+        }
     });
     let created1 = ramp_sets(&out1);
     assert_eq!(created1.len(), 1, "one ramp texture on first frame");
@@ -757,8 +714,9 @@ fn test_ramp_texture_created_once_per_context() {
     assert!(ids1.iter().all(|id| *id == created1[0]));
 
     let (_, out2) = run_ui(&ctx, vec![], |ui| {
-        continue_card(ui, 160.0, ACCENT, BG, "T", "S", Some(0.3));
-        continue_card(ui, 160.0, SURFACE, BG, "T2", "S2", Some(0.6));
+        for r in rects {
+            sheet_picture(ui.painter(), r, 0.0, None);
+        }
     });
     assert!(ramp_sets(&out2).is_empty(), "second frame must not recreate ramp");
     let ids2 = textured_rect_ids(&out2);
@@ -770,15 +728,16 @@ fn test_ramp_texture_created_once_per_context() {
 fn test_font_weights_after_load_fonts() {
     let ctx = egui::Context::default();
     crate::theme::load_fonts(&ctx);
+    let tex = test_texture(&ctx);
     let _ = run_ui(&ctx, vec![], |_ui| {});
     let (_, out) = run_ui(&ctx, vec![], |ui| {
         section_header(ui, "Sezione");
         let _ = primary_button(ui, "Play", None);
-        let _ = continue_card(
+        let _ = continue_card_texture(
             ui,
             240.0,
-            Color32::from_rgb(90, 40, 110),
-            Color32::from_rgb(15, 15, 30),
+            &tex,
+            0.5,
             "Titolo",
             "Sottotitolo",
             Some(0.5),
