@@ -19046,6 +19046,7 @@ mod tests {
     mod settings_page;
     mod detail_sheet;
     mod versions_window;
+    mod versions_speed;
     mod pages_look;
     mod access_pages;
     mod player_controls;
