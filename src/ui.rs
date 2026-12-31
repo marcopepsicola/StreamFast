@@ -26,6 +26,7 @@ use crate::player::{create_player, MediaPlayer};
 use crate::image_fit::shrink_to_fit;
 use crate::posters::{ImageJob, ImageKey, ImageKind, ImageShelf, Priority};
 use crate::saved_home;
+use crate::saved_series::{Reached, Target};
 use crate::server_reports::{Report, ReportSchedule};
 use crate::start_screen::StartScreen;
 use crate::home_view::{
@@ -43,7 +44,7 @@ use crate::title_logo::TitleLogoWaits;
 use crate::title_index::{self, TitleIndex};
 use crate::types::{
     AioConfig, AudioCodec, CatalogItem, DynamicRange, Episode, ImageRgba, LastVersion, Manifest,
-    PlaybackState, PlayerStatus, Profile, Season, StreamVersion, VideoCodec,
+    NextUp, PlaybackState, PlayerStatus, Profile, Season, StreamVersion, VideoCodec,
 };
 use crate::tmdb::{TmdbKeyState, MISSING_NOTICE};
 use crate::tmdb_search::{
@@ -62,6 +63,7 @@ mod screens;
 pub use screens::run as run_screens;
 
 mod detail_view;
+mod series_open;
 mod settings_view;
 mod versions_view;
 mod catalog_view;
@@ -254,6 +256,7 @@ enum WorkerMsg {
         gen: u64,
         series_id: String,
         res: Result<Vec<Season>, String>,
+        prefetch: Vec<String>,
     },
     EpisodesLoaded {
         gen: u64,
@@ -261,6 +264,17 @@ enum WorkerMsg {
         season_id: String,
         res: Result<Vec<Episode>, String>,
     },
+    NextUpLoaded {
+        gen: u64,
+        profile_id: Option<String>,
+        series_id: String,
+        open_id: u64,
+        res: Result<Option<NextUp>, String>,
+    },
+    SeriesSaved {
+        series_id: String,
+    },
+    ReachedSaved,
     StreamsLoaded {
         gen: u64,
         item_id: String,
@@ -445,6 +459,32 @@ pub struct StreamFastApp {
     expanded_seasons: HashSet<String>,
     selected_episode_id: Option<String>,
     selected_episode_label: Option<String>,
+    // Point reached per series of the active profile, and series recorded in this run.
+    reached: HashMap<String, Reached>,
+    reached_owner: Option<String>,
+    reached_now: HashSet<String>,
+    reached_dirty: bool,
+    reached_saver: Option<thread::JoinHandle<()>>,
+    reached_discard: bool,
+    // Series sheet opening: target, place, saved data and background refresh.
+    reached_episode_id: Option<String>,
+    series_target: Option<Target>,
+    series_next_up: Option<NextUp>,
+    season_by_hand: bool,
+    open_id: u64,
+    series_held: Vec<series_open::HeldAnswer>,
+    series_list_engaged: bool,
+    series_last_pointer: Option<Pos2>,
+    series_episode_list_rect: Option<Rect>,
+    series_user_scrolled: bool,
+    series_scrolled_for: Option<String>,
+    series_account: Option<String>,
+    series_fresh: HashSet<String>,
+    episodes_fetching: HashSet<String>,
+    episodes_from_disk: HashSet<String>,
+    series_dirty: HashSet<String>,
+    series_savers: HashMap<String, thread::JoinHandle<()>>,
+    series_discard: bool,
 
     selected_item_id: Option<String>,
     streams: Vec<StreamVersion>,
@@ -766,6 +806,30 @@ impl StreamFastApp {
             expanded_seasons: HashSet::new(),
             selected_episode_id: None,
             selected_episode_label: None,
+            reached: HashMap::new(),
+            reached_owner: None,
+            reached_now: HashSet::new(),
+            reached_dirty: false,
+            reached_saver: None,
+            reached_discard: false,
+            reached_episode_id: None,
+            series_target: None,
+            series_next_up: None,
+            season_by_hand: false,
+            open_id: 0,
+            series_held: Vec::new(),
+            series_list_engaged: false,
+            series_last_pointer: None,
+            series_episode_list_rect: None,
+            series_user_scrolled: false,
+            series_scrolled_for: None,
+            series_account: None,
+            series_fresh: HashSet::new(),
+            episodes_fetching: HashSet::new(),
+            episodes_from_disk: HashSet::new(),
+            series_dirty: HashSet::new(),
+            series_savers: HashMap::new(),
+            series_discard: false,
             selected_item_id: None,
             streams: Vec::new(),
             versions_item_id: None,
@@ -923,6 +987,15 @@ impl StreamFastApp {
             return;
         }
         let account = saved_home::account_key(&cfg.base_url, &cfg.uuid);
+        if self.series_account.as_deref() != Some(account.as_str()) {
+            self.seasons_cache.clear();
+            self.episodes_cache.clear();
+            self.episodes_fetching.clear();
+            self.episodes_from_disk.clear();
+            self.series_fresh.clear();
+            self.series_dirty.clear();
+            self.series_account = Some(account.clone());
+        }
         let from_login = self.view == View::Login;
         self.generation += 1;
         self.tmdb_searches.new_connection();
@@ -946,6 +1019,10 @@ impl StreamFastApp {
             }
         }
         self.manifest = None;
+        self.flush_reached(true);
+        self.reached.clear();
+        self.reached_now.clear();
+        self.reached_owner = None;
         self.resume_items.clear();
         self.resume_positions.clear();
         self.catalog_rows.clear();
@@ -1114,6 +1191,11 @@ impl StreamFastApp {
             return;
         };
         let owner = title_index::owner_key(&self.base_url, &self.uuid, &profile);
+        self.flush_reached(true);
+        self.reached = crate::saved_series::load_reached_in(&dir, &owner);
+        self.reached_owner = Some(owner.clone());
+        self.reached_now.clear();
+        self.reached_dirty = false;
         let items = saved_home::load_resume_in(&dir, &owner);
         self.resume_positions.clear();
         for it in &items {
@@ -1314,6 +1396,11 @@ impl StreamFastApp {
         self.pending_profile_choice = None;
         self.title_index = TitleIndex::default();
         self.title_owner = None;
+        self.reached.clear();
+        self.reached_now.clear();
+        self.reached_owner = None;
+        self.forget_series_disk_state();
+        self.forget_series_memory();
     }
 
     fn retry_changed_picture(&mut self, kind: ImageKind, id: &str) {
@@ -1354,7 +1441,9 @@ impl StreamFastApp {
         if let Some(dir) = self.catalogs_dir.as_deref() {
             saved_home::clear_in(dir);
             title_index::clear_in(dir);
+            crate::saved_series::clear_in(dir);
         }
+        self.forget_series_disk_state();
         if self.catalogs_saver.is_some() {
             // The save still in progress would bring back the file once it ends.
             self.catalogs_discard = true;
@@ -1605,19 +1694,8 @@ impl StreamFastApp {
         });
     }
 
-    fn clear_series_state(&mut self) {
-        self.seasons.clear();
-        self.seasons_series_id = None;
-        self.selected_season_idx = 0;
-        self.selected_season_id = None;
-        self.episodes.clear();
-        self.episodes_loading = false;
-        self.episodes_error = None;
-        self.selected_episode_id = None;
-        self.selected_episode_label = None;
-    }
-
     fn open_detail(&mut self, item_id: String, ctx: &egui::Context) {
+        self.open_id = self.open_id.wrapping_add(1);
         self.selected_item_id = Some(item_id.clone());
         self.show_detail_modal = true;
         self.show_versions_modal = false;
@@ -1627,114 +1705,16 @@ impl StreamFastApp {
         self.versions_item_id = None;
         self.active_stream_idx = None;
         self.clear_series_state();
+        self.series_last_pointer = ctx.input(|i| i.pointer.hover_pos());
 
         if let Some(item) = self.items_by_id.get(&item_id).cloned() {
             if is_series(&item.media_type) {
-                self.load_seasons(&item.id, ctx);
+                self.open_series(&item.id, ctx);
             } else {
                 // Prefetch streams silently so clicking "Riproduci" is instant.
                 self.prefetch_streams(&item.media_type, &item.id, ctx);
             }
         }
-    }
-
-    fn load_seasons(&mut self, series_id: &str, ctx: &egui::Context) {
-        self.seasons_series_id = Some(series_id.to_string());
-        if let Some(cached) = self.seasons_cache.get(series_id).cloned() {
-            self.seasons = cached;
-            self.selected_season_idx = 0;
-            if let Some(first) = self.seasons.first().cloned() {
-                self.load_episodes(series_id, first, ctx);
-            } else {
-                self.episodes_loading = false;
-            }
-            return;
-        }
-        let Some(ref client) = self.client else {
-            return;
-        };
-        self.episodes_loading = true;
-        let gen = self.generation;
-        let client = Arc::clone(client);
-        let series_id = series_id.to_string();
-        let tx = self.tx.clone();
-        let ctx = ctx.clone();
-
-        thread::spawn(move || {
-            let res = client.fetch_seasons(&series_id);
-            let all_seasons: Vec<Season> = res
-                .as_ref()
-                .ok()
-                .map(|s| s.iter().take(12).cloned().collect())
-                .unwrap_or_default();
-            let _ = tx.send(WorkerMsg::SeasonsLoaded {
-                gen,
-                series_id: series_id.clone(),
-                res,
-            });
-            ctx.request_repaint();
-            // Prefetch all seasons' episodes in parallel so season switching is instant.
-            for season in all_seasons {
-                let c = Arc::clone(&client);
-                let sid = series_id.clone();
-                let season_id = season.id.clone();
-                let tx_e = tx.clone();
-                let ctx_e = ctx.clone();
-                thread::spawn(move || {
-                    let ep_res = c.fetch_episodes(&sid, &season);
-                    let _ = tx_e.send(WorkerMsg::EpisodesLoaded {
-                        gen,
-                        series_id: sid,
-                        season_id,
-                        res: ep_res,
-                    });
-                    ctx_e.request_repaint();
-                });
-            }
-        });
-    }
-
-    fn load_episodes(&mut self, series_id: &str, season: Season, ctx: &egui::Context) {
-        self.episodes_error = None;
-        self.streams_error = None;
-        self.selected_season_id = Some(season.id.clone());
-        let cache_key = format!("{series_id}:{}", season.id);
-        if let Some(cached) = self.episodes_cache.get(&cache_key).cloned() {
-            self.episodes = cached;
-            self.episodes_loading = false;
-            self.selected_episode_id = None;
-            self.selected_episode_label = None;
-            self.streams.clear();
-            self.versions_item_id = None;
-            return;
-        }
-        let Some(ref client) = self.client else {
-            return;
-        };
-        // Keep current episodes visible until new season arrives to avoid shrinking/jumping.
-        self.episodes_loading = true;
-        self.selected_episode_id = None;
-        self.selected_episode_label = None;
-        self.streams.clear();
-        self.versions_item_id = None;
-
-        let gen = self.generation;
-        let client = Arc::clone(client);
-        let series_id = series_id.to_string();
-        let season_id = season.id.clone();
-        let tx = self.tx.clone();
-        let ctx = ctx.clone();
-
-        thread::spawn(move || {
-            let res = client.fetch_episodes(&series_id, &season);
-            let _ = tx.send(WorkerMsg::EpisodesLoaded {
-                gen,
-                series_id,
-                season_id,
-                res,
-            });
-            ctx.request_repaint();
-        });
     }
 
     fn reload_for_profile(&mut self, mut profile: Profile, ctx: &egui::Context) {
@@ -2603,6 +2583,12 @@ impl StreamFastApp {
                         }
                     }
                 }
+                WorkerMsg::ReachedSaved => {
+                    self.on_reached_saved(ctx);
+                }
+                WorkerMsg::SeriesSaved { series_id } => {
+                    self.on_series_saved(&series_id, ctx);
+                }
                 WorkerMsg::SearchPart {
                     conn,
                     gen,
@@ -2676,37 +2662,9 @@ impl StreamFastApp {
                     gen,
                     series_id,
                     res,
+                    prefetch,
                 } if gen == self.generation && self.seasons_series_id.as_deref() == Some(&series_id) => {
-                    match res {
-                        Ok(seasons) => {
-                            self.episodes_error = None;
-                            self.seasons_cache.insert(series_id.clone(), seasons.clone());
-                            self.seasons = seasons;
-                            self.selected_season_idx = 0;
-                            if let Some(first) = self.seasons.first().cloned() {
-                                // Season 1 episodes are already being fetched in the same worker thread.
-                                self.selected_season_id = Some(first.id.clone());
-                                let cache_key = format!("{series_id}:{}", first.id);
-                                if let Some(cached) = self.episodes_cache.get(&cache_key).cloned() {
-                                    self.episodes = cached;
-                                    self.episodes_loading = false;
-                                } else {
-                                    // The worker is fetching them; an earlier failed answer may have set this to false.
-                                    self.episodes_loading = true;
-                                }
-                            } else {
-                                self.episodes_loading = false;
-                            }
-                        }
-                        Err(e) => {
-                            // If another request already brought the seasons, keep them.
-                            if !self.seasons_cache.contains_key(&series_id) {
-                                self.episodes_loading = false;
-                                self.episodes_error =
-                                    Some(format!("Impossibile caricare le stagioni. {e}"));
-                            }
-                        }
-                    }
+                    self.series_seasons_loaded(series_id, res, prefetch, ctx);
                 }
                 WorkerMsg::EpisodesLoaded {
                     gen,
@@ -2714,29 +2672,20 @@ impl StreamFastApp {
                     season_id,
                     res,
                 } if gen == self.generation && self.seasons_series_id.as_deref() == Some(&series_id) => {
-                    let is_current_season = self.selected_season_id.as_deref() == Some(&season_id);
-                    if is_current_season {
-                        self.episodes_loading = false;
-                    }
-                    match res {
-                        Ok(eps) => {
-                            let cache_key = format!("{series_id}:{season_id}");
-                            self.episodes_cache.insert(cache_key, eps.clone());
-                            if is_current_season {
-                                self.episodes_error = None;
-                                self.episodes = eps;
-                            }
-                        }
-                        Err(e) => {
-                            let cache_key = format!("{series_id}:{season_id}");
-                            if is_current_season && !self.episodes_cache.contains_key(&cache_key) {
-                                // These episodes belong to the previous season; do not show them under the new one.
-                                self.episodes.clear();
-                                self.episodes_error =
-                                    Some(format!("Impossibile caricare gli episodi. {e}"));
-                            }
-                        }
-                    }
+                    self.series_episodes_loaded(series_id, season_id, res, ctx);
+                }
+                WorkerMsg::NextUpLoaded {
+                    gen,
+                    profile_id,
+                    series_id,
+                    open_id,
+                    res,
+                } if gen == self.generation
+                    && open_id == self.open_id
+                    && profile_id == self.active_profile_id
+                    && self.seasons_series_id.as_deref() == Some(&series_id) =>
+                {
+                    self.series_next_up_loaded(&series_id, res, ctx);
                 }
                 WorkerMsg::StreamsLoaded { gen, item_id, res } if gen == self.generation => {
                     if self.streams_fetching_id.as_deref() == Some(&item_id) {
@@ -2879,6 +2828,9 @@ impl StreamFastApp {
             }
         }
         self.save_catalogs_if_idle(ctx);
+        self.save_reached_if_idle(ctx);
+        self.save_series_if_idle(ctx);
+        self.release_held_series_if_clear(ctx);
         self.update_search_ready();
     }
 
@@ -2961,11 +2913,13 @@ impl StreamFastApp {
                 if let Some((store, profile)) = self.watch_target() {
                     store.record(&profile, &item_id, position, status.duration_secs);
                 }
+                self.note_reached(&item_id, false);
             }
             WatchStep::Finished => {
                 if let Some((store, profile)) = self.watch_target() {
                     store.remove(&profile, &item_id);
                 }
+                self.note_reached(&item_id, true);
             }
             WatchStep::Nothing => {}
         }
@@ -4791,6 +4745,9 @@ impl StreamFastApp {
         } else if position.is_finite() && position >= 1.0 {
             self.resume_positions.insert(item_id.clone(), position);
         }
+        if finished || (position.is_finite() && position >= 1.0) {
+            self.note_reached(&item_id, finished);
+        }
         let mut keep = Vec::new();
         for rx in self.stop_reports.drain(..) {
             match rx.try_recv() {
@@ -4970,6 +4927,9 @@ impl StreamFastApp {
                     && profile_id == self.active_profile_id
                 {
                     self.resume_positions.remove(&item_id);
+                }
+                if profile_id == self.active_profile_id {
+                    self.apply_reached_item_action(&item_id, &action);
                 }
             }
             Err(e) => {
@@ -5590,6 +5550,8 @@ impl eframe::App for StreamFastApp {
             let status = self.player.status();
             self.close_playback_and_report(&status, false, None);
         }
+        self.flush_reached_on_exit();
+        self.flush_series_on_exit();
         if let Some(gl) = gl {
             self.player.destroy_gl(gl);
         }
@@ -6576,6 +6538,30 @@ mod tests {
             expanded_seasons: HashSet::new(),
             selected_episode_id: None,
             selected_episode_label: None,
+            reached: HashMap::new(),
+            reached_owner: None,
+            reached_now: HashSet::new(),
+            reached_dirty: false,
+            reached_saver: None,
+            reached_discard: false,
+            reached_episode_id: None,
+            series_target: None,
+            series_next_up: None,
+            season_by_hand: false,
+            open_id: 0,
+            series_held: Vec::new(),
+            series_list_engaged: false,
+            series_last_pointer: None,
+            series_episode_list_rect: None,
+            series_user_scrolled: false,
+            series_scrolled_for: None,
+            series_account: None,
+            series_fresh: HashSet::new(),
+            episodes_fetching: HashSet::new(),
+            episodes_from_disk: HashSet::new(),
+            series_dirty: HashSet::new(),
+            series_savers: HashMap::new(),
+            series_discard: false,
             selected_item_id: None,
             streams: Vec::new(),
             versions_item_id: None,
@@ -10817,11 +10803,20 @@ mod tests {
         series_id: &str,
         res: Result<Vec<Season>, String>,
     ) {
+        let prefetch = match &res {
+            Ok(seasons) => seasons
+                .iter()
+                .take(12)
+                .map(|season| season.id.clone())
+                .collect(),
+            Err(_) => Vec::new(),
+        };
         app.tx
             .send(WorkerMsg::SeasonsLoaded {
                 gen: app.generation,
                 series_id: series_id.to_string(),
                 res,
+                prefetch,
             })
             .unwrap();
         app.process_messages(ctx);
@@ -18626,5 +18621,6 @@ mod tests {
     mod instant_search;
     mod start_timing;
     mod saved_start;
+    mod series_open;
     mod still_mouse;
 }

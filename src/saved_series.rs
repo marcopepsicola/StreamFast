@@ -224,6 +224,25 @@ pub fn load_series_in(dir: &Path, account: &str, series_id: &str) -> Option<Save
     Some(SavedSeries { seasons, episodes })
 }
 
+/// Removes every saved series and point reached under `dir`.
+pub fn clear_in(dir: &Path) {
+    let _ = fs::remove_dir_all(series_dir(dir));
+    clear_reached_in(dir);
+}
+
+/// Removes only the saved points reached under `dir`.
+pub fn clear_reached_in(dir: &Path) {
+    let Ok(entries) = fs::read_dir(home_dir(dir)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("ser-") && name.ends_with(".json") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Where a profile stopped in one series.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reached {

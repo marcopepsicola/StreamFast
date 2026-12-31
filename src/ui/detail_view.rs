@@ -63,6 +63,9 @@ impl StreamFastApp {
         );
 
         let series_mode = is_series(&item.media_type);
+        if series_mode {
+            self.release_held_series_if_clear(ctx);
+        }
         let mut close = !self.show_versions_modal && ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut fetch_movie_versions = false;
         let mut next_season: Option<(usize, Season)> = None;
@@ -96,6 +99,11 @@ impl StreamFastApp {
         };
 
         let similar = select_similar_movies(&item, &self.items_by_id, theme::SHEET_SIMILAR_LIMIT);
+        let mut episode_list_rect: Option<Rect> = None;
+        let mut scroll_decided: Option<String> = None;
+        let highlight_episode = self.reached_episode_id.clone();
+        let series_can_scroll = !self.season_by_hand && !self.series_user_scrolled;
+        let scrolled_for = self.series_scrolled_for.clone();
 
         egui::Area::new(egui::Id::new("detail_modal_box"))
             .order(egui::Order::Foreground)
@@ -115,7 +123,7 @@ impl StreamFastApp {
                         let viewport =
                             Rect::from_min_size(ui.cursor().min, Vec2::new(modal_w, modal_h));
                         egui::ScrollArea::vertical()
-                            .id_salt(("detail_modal_scroll", &item.id))
+                            .id_salt(("detail_modal_scroll", &item.id, self.open_id))
                             .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
                             .max_height(modal_h)
                             .scroll_bar_rect(viewport.shrink2(Vec2::new(
@@ -228,7 +236,10 @@ impl StreamFastApp {
                                             for (idx, ep) in
                                                 episodes.iter().take(visible_count).enumerate()
                                             {
-                                                wide_block(
+                                                let is_reached = highlight_episode
+                                                    .as_deref()
+                                                    == Some(ep.id.as_str());
+                                                let row_rect = wide_block(
                                                     ui,
                                                     theme::WINDOW_PAD,
                                                     theme::ITEM_PAD,
@@ -239,25 +250,74 @@ impl StreamFastApp {
                                                             &item,
                                                             ep,
                                                             idx,
+                                                            is_reached,
                                                             &mut clicked_ep,
-                                                        );
+                                                        )
                                                     },
                                                 );
+                                                let clip = ui.clip_rect();
+                                                let visible = row_rect.intersect(clip);
+                                                if visible.width() > 0.0 && visible.height() > 0.0 {
+                                                    episode_list_rect = Some(match episode_list_rect
+                                                    {
+                                                        Some(rect) => rect.union(visible),
+                                                        None => visible,
+                                                    });
+                                                }
+                                                if is_reached && !ui.is_sizing_pass() {
+                                                    let fresh = series_can_scroll
+                                                        && scrolled_for.as_deref()
+                                                            != Some(ep.id.as_str());
+                                                    if fresh {
+                                                        let fully_visible =
+                                                            row_rect.min.y >= clip.top()
+                                                                && row_rect.max.y <= clip.bottom()
+                                                                && row_rect.min.x >= clip.left()
+                                                                && row_rect.max.x <= clip.right();
+                                                        if idx > 0 && !fully_visible {
+                                                            ui.scroll_to_rect_animation(
+                                                                row_rect,
+                                                                None,
+                                                                egui::style::ScrollAnimation::none(),
+                                                            );
+                                                        }
+                                                        scroll_decided = Some(ep.id.clone());
+                                                    }
+                                                }
                                                 ui.add_space(theme::EPISODE_ROW_GAP);
                                             }
                                             if has_more {
                                                 ui.add_space(theme::EPISODE_EXPAND_GAP);
                                                 let expanded_now = is_expanded;
                                                 let mut toggle = false;
-                                                padded_block(ui, theme::WINDOW_PAD, |ui| {
-                                                    ui.push_id(("ep_expand", &season_key), |ui| {
-                                                        if expand_button(ui, expanded_now)
-                                                            .clicked()
-                                                        {
-                                                            toggle = true;
-                                                        }
+                                                let expand_rect = padded_block(
+                                                    ui,
+                                                    theme::WINDOW_PAD,
+                                                    |ui| {
+                                                        ui.push_id(
+                                                            ("ep_expand", &season_key),
+                                                            |ui| {
+                                                                let resp =
+                                                                    expand_button(ui, expanded_now);
+                                                                if resp.clicked() {
+                                                                    toggle = true;
+                                                                }
+                                                                resp.rect
+                                                            },
+                                                        )
+                                                        .inner
+                                                    },
+                                                );
+                                                let visible = expand_rect.intersect(ui.clip_rect());
+                                                if visible.width() > 0.0
+                                                    && visible.height() > 0.0
+                                                {
+                                                    episode_list_rect = Some(match episode_list_rect
+                                                    {
+                                                        Some(old) => old.union(visible),
+                                                        None => visible,
                                                     });
-                                                });
+                                                }
                                                 if toggle {
                                                     if expanded_now {
                                                         expanded.remove(&season_key);
@@ -289,6 +349,12 @@ impl StreamFastApp {
                     });
             });
 
+        if series_mode {
+            if let Some(id) = scroll_decided {
+                self.series_scrolled_for = Some(id);
+            }
+            self.note_series_list_pointer(ctx, episode_list_rect);
+        }
         if let Some(next_id) = switch_detail_id {
             self.open_detail(next_id, ctx);
             return;
@@ -307,8 +373,7 @@ impl StreamFastApp {
             self.load_streams(&item.media_type, &item.id, &item.name, yr, ctx);
         }
         if let Some((idx, s)) = next_season {
-            self.selected_season_idx = idx;
-            self.load_episodes(&item.id, s, ctx);
+            self.pick_season(&item.id, idx, s, ctx);
         }
         if let Some(ep) = clicked_ep {
             let lbl = format!(
@@ -575,8 +640,9 @@ fn episode_row(
     item: &CatalogItem,
     ep: &Episode,
     idx: usize,
+    highlighted: bool,
     clicked_ep: &mut Option<Episode>,
-) {
+) -> Rect {
     let avail_w = ui.available_width().max(0.0);
     let column_w = (avail_w - 2.0 * theme::ITEM_PAD).max(0.0);
     let text_w = (column_w
@@ -665,18 +731,23 @@ fn episode_row(
         .unwrap_or(name_size.y * 0.5);
 
     ui.push_id(("ep_row", idx, &ep.id), |ui| {
-        let row = list_row(ui, min_h, false, |ui| {
+        let row = list_row(ui, min_h, highlighted, |ui| {
             let rect = ui.max_rect();
             let inner = Rect::from_min_size(rect.min, Vec2::new(rect.width().max(0.0), min_h));
             let center_y = inner.center().y;
             let painter = ui.painter();
 
+            let number_color = if highlighted {
+                theme::TEXT_PRIMARY
+            } else {
+                theme::TEXT_MUTED
+            };
             painter.text(
                 Pos2::new(inner.left() + theme::EPISODE_NUM_W * 0.5, center_y),
                 Align2::CENTER_CENTER,
                 format!("{}", ep.episode_number),
                 FontId::new(theme::FONT_BODY, theme::semi_family(ui.ctx())),
-                theme::TEXT_MUTED,
+                number_color,
             );
 
             let picture = Rect::from_min_size(
@@ -779,7 +850,9 @@ fn episode_row(
         if row.response.clicked() {
             *clicked_ep = Some(ep.clone());
         }
-    });
+        row.response.rect
+    })
+    .inner
 }
 
 fn detail_similar(

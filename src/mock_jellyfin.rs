@@ -901,11 +901,14 @@ struct ServerState {
     catalog_changed: AtomicBool,
     /// While true catalog queries list the titles in reverse order.
     catalog_reversed: AtomicBool,
+    /// While true `Shows/.../Episodes` answers names with a ` - Nuovo` suffix.
+    episodes_changed: AtomicBool,
     /// Resume list per user id (a key with an empty list answers nothing).
     profile_resume: Mutex<HashMap<String, Vec<String>>>,
     /// Chosen `Shows/NextUp` episode per series id.
     series_next_up: Mutex<HashMap<String, String>>,
     next_up_delay_nanos: AtomicU64,
+    next_up_unstarted: AtomicBool,
     fail_next_up_requests: AtomicUsize,
 }
 
@@ -1049,9 +1052,11 @@ impl MockJellyfinServer {
             refuse_unauthorized: AtomicBool::new(false),
             catalog_changed: AtomicBool::new(false),
             catalog_reversed: AtomicBool::new(false),
+            episodes_changed: AtomicBool::new(false),
             profile_resume: Mutex::new(HashMap::new()),
             series_next_up: Mutex::new(HashMap::new()),
             next_up_delay_nanos: AtomicU64::new(0),
+            next_up_unstarted: AtomicBool::new(false),
             fail_next_up_requests: AtomicUsize::new(0),
         });
         let instance_stop = Arc::clone(&stop);
@@ -1224,6 +1229,11 @@ impl MockJellyfinServer {
         self.state.catalog_reversed.store(on, Ordering::Release);
     }
 
+    /// While on, `Shows/.../Episodes` answers append ` - Nuovo` to episode names.
+    pub fn set_episodes_changed(&self, on: bool) {
+        self.state.episodes_changed.store(on, Ordering::Release);
+    }
+
     /// Resume list of one user id; an empty `ids` answers no items.
     pub fn set_profile_resume(&self, user_id: &str, ids: &[&str]) {
         self.state
@@ -1255,6 +1265,11 @@ impl MockJellyfinServer {
     /// The next `n` `GET /Shows/NextUp` queries answer 500.
     pub fn fail_next_up_requests(&self, n: usize) {
         self.state.fail_next_up_requests.store(n, Ordering::Release);
+    }
+
+    /// While on, `GET /Shows/NextUp` answers with zero playback ticks (not started).
+    pub fn set_next_up_unstarted(&self, on: bool) {
+        self.state.next_up_unstarted.store(on, Ordering::Release);
     }
 }
 
@@ -2350,13 +2365,20 @@ fn dispatch_instance(
                 return Action::Response(HttpResponse::empty("404 Not Found", "text/plain"));
             };
             let mut items = Vec::with_capacity(8);
+            let changed = state.episodes_changed.load(Ordering::Acquire);
             for ep in 1..=8u32 {
                 if let Some(ep_id) = dataset
                     .episode_index
                     .get(&(series.id.clone(), season_num, ep))
                     .and_then(|id| dataset.episodes.get(id))
                 {
-                    items.push(episode_json(dataset, ep_id));
+                    let mut obj = episode_json(dataset, ep_id);
+                    if changed {
+                        if let Some(name) = obj["Name"].as_str() {
+                            obj["Name"] = json!(format!("{name} - Nuovo"));
+                        }
+                    }
+                    items.push(obj);
                 }
             }
             return Action::Response(HttpResponse::json("200 OK", json!({"Items": items})));
@@ -2384,15 +2406,23 @@ fn dispatch_instance(
                 let user_id = query_param(target, "UserId").unwrap_or_default();
                 state.profile_resume.lock().unwrap().get(&user_id).cloned()
             };
-            return Action::Response(HttpResponse::json(
-                "200 OK",
-                next_up_json(
-                    dataset,
-                    &series_id,
-                    override_ids.as_deref(),
-                    chosen.as_deref(),
-                ),
-            ));
+            let mut payload = next_up_json(
+                dataset,
+                &series_id,
+                override_ids.as_deref(),
+                chosen.as_deref(),
+            );
+            if state.next_up_unstarted.load(Ordering::Acquire) {
+                if let Some(items) = payload["Items"].as_array_mut() {
+                    for item in items {
+                        item["UserData"] = json!({
+                            "PlayedPercentage": 0.0,
+                            "PlaybackPositionTicks": 0,
+                        });
+                    }
+                }
+            }
+            return Action::Response(HttpResponse::json("200 OK", payload));
         }
     }
 

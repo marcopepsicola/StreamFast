@@ -536,6 +536,9 @@ impl StreamFastApp {
                     self.streams_cache.clear();
                     self.seasons_cache.clear();
                     self.episodes_cache.clear();
+                    self.episodes_from_disk.clear();
+                    self.episodes_fetching.clear();
+                    self.series_fresh.clear();
                     self.open_title_index();
                 }
             }
