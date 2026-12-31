@@ -6,7 +6,7 @@ use eframe::egui::{self, Color32, FontId, Pos2, Rect, Response, Rounding, Sense,
 use crate::theme::*;
 
 use super::form::paint_option_row;
-use super::paint::{one_line, paint_focus};
+use super::paint::{one_line, paint_focus, paint_focus_outside, paint_texture_cover};
 
 fn body_font() -> FontId {
     FontId::new(FONT_BODY, egui::FontFamily::Proportional)
@@ -153,7 +153,7 @@ pub fn menu_item(ui: &mut egui::Ui, label: &str) -> Response {
     };
     let width = natural_w.max(available_w);
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, MIN_HIT), Sense::click());
-    paint_option_row(ui, rect, response, label, false)
+    paint_option_row(ui, rect, response, label, false, 0.0)
 }
 
 /// Menu separator: 1 px line in `BORDER`, full width, `MENU_SEPARATOR_GAP` above and below. It
@@ -252,6 +252,118 @@ pub fn loading_line(ui: &mut egui::Ui, text: &str) -> Response {
             rect.center().y - galley.size().y * 0.5,
         );
         ui.painter().galley(text_pos, galley, TEXT_MUTED);
+    }
+    response
+}
+
+/// Profile tile of the profile page: a `side` square picture above the centred name, the whole
+/// `side` wide and `side + PROFILE_NAME_GAP + one row of FONT_BODY` tall. Picture: cover-cropped
+/// with radius `RADIUS_CARD`, never dimmed; without picture a `SURFACE` square (`SURFACE_HOVER`
+/// on hover) with the first letter of the name (`'U'` if empty) in `FONT_HERO_TITLE` bold
+/// `TEXT_PRIMARY`. No border at rest; on hover or keyboard focus a focus ring just outside the
+/// picture. Name: `FONT_BODY`, one line cut with an ellipsis at `side`, `TEXT_MUTED` at rest and
+/// `TEXT_PRIMARY` on hover or focus. Pointing hand.
+pub fn profile_tile(
+    ui: &mut egui::Ui,
+    name: &str,
+    picture: Option<&egui::TextureHandle>,
+    side: f32,
+) -> Response {
+    let enabled = ui.is_enabled();
+    let name_font = body_font();
+    let name_row_h = ui.fonts(|f| f.row_height(&name_font));
+    let height = side + PROFILE_NAME_GAP + name_row_h;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(side, height), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let hovered = enabled && response.hovered();
+        let focused = enabled && response.has_focus();
+        let pic_rect = Rect::from_min_size(rect.min, Vec2::splat(side));
+        let painter = ui.painter();
+        if let Some(tex) = picture {
+            paint_texture_cover(painter, pic_rect, tex, RADIUS_CARD, 0.5);
+        } else {
+            painter.rect_filled(
+                pic_rect,
+                Rounding::same(RADIUS_CARD),
+                if hovered { SURFACE_HOVER } else { SURFACE },
+            );
+            let initial = name.chars().next().unwrap_or('U').to_string();
+            painter.text(
+                pic_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                initial,
+                FontId::new(FONT_HERO_TITLE, bold_family(ui.ctx())),
+                TEXT_PRIMARY,
+            );
+        }
+        if hovered || focused {
+            paint_focus_outside(painter, pic_rect, RADIUS_CARD);
+        }
+        let color = if hovered || focused {
+            TEXT_PRIMARY
+        } else {
+            TEXT_MUTED
+        };
+        let galley = one_line(painter, name, name_font, color, side);
+        let pos = Pos2::new(
+            pic_rect.center().x - galley.size().x * 0.5,
+            pic_rect.bottom() + PROFILE_NAME_GAP,
+        );
+        painter.galley(pos, galley, color);
+    }
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+/// Entry of the profile drop-down: like `menu_item` (same height, width, fills, radius, text and
+/// focus) with a square picture of side `PROFILE_MENU_PIC` at `ITEM_PAD`, radius
+/// `RADIUS_CONTROL`, vertically centred, and the name `PROFILE_MENU_PIC_GAP` after it. Without
+/// picture a `CONTROL` square with the first letter (`'U'` when the name is empty) in
+/// `FONT_META` semi-family. `selected` fills `SELECTION`. Long names are cut with an ellipsis.
+pub fn profile_menu_item(
+    ui: &mut egui::Ui,
+    name: &str,
+    picture: Option<&egui::TextureHandle>,
+    selected: bool,
+) -> Response {
+    let text_offset = PROFILE_MENU_PIC + PROFILE_MENU_PIC_GAP;
+    let available_w = ui.available_width().max(0.0);
+    let width = if available_w > 0.0 {
+        available_w
+    } else {
+        one_line(ui.painter(), name, body_font(), TEXT_PRIMARY, f32::INFINITY)
+            .size()
+            .x
+            + 2.0 * ITEM_PAD
+            + text_offset
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, MIN_HIT), Sense::click());
+    let response = paint_option_row(ui, rect, response, name, selected, text_offset);
+    if ui.is_rect_visible(rect) {
+        let pic_rect = Rect::from_min_size(
+            Pos2::new(
+                rect.left() + ITEM_PAD,
+                rect.center().y - PROFILE_MENU_PIC * 0.5,
+            ),
+            Vec2::splat(PROFILE_MENU_PIC),
+        );
+        let painter = ui.painter();
+        if let Some(tex) = picture {
+            paint_texture_cover(painter, pic_rect, tex, RADIUS_CONTROL, 0.5);
+        } else {
+            painter.rect_filled(pic_rect, Rounding::same(RADIUS_CONTROL), CONTROL);
+            let initial = name.chars().next().unwrap_or('U').to_string();
+            painter.text(
+                pic_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                initial,
+                FontId::new(FONT_META, semi_family(ui.ctx())),
+                TEXT_PRIMARY,
+            );
+        }
     }
     response
 }

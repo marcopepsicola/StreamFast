@@ -41,7 +41,8 @@ pub use form::{check_box, field_label, select, slider, text_field, SelectRespons
 pub use hero::{hero, hero_facts, hero_name, hero_overview, sheet_picture, HeroPicture};
 pub use icons::{draw_icon, Icon};
 pub use items::{
-    list_row, loading_line, menu_item, menu_separator, sidebar_item, tag, tag_strong, ListRow,
+    list_row, loading_line, menu_item, menu_separator, profile_menu_item, profile_tile,
+    sidebar_item, tag, tag_strong, ListRow,
 };
 pub use notice::{notice, NoticeKind, NoticeResponse};
 pub use paint::{cover_uv, paint_horizontal_gradient, paint_texture_cover, paint_vertical_gradient};

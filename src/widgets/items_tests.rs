@@ -949,3 +949,323 @@ fn tag_strong_look_ellipsis_and_borderless() {
         .iter()
         .any(|(_, s)| matches!(s, egui::Shape::Text(t) if t.galley.elided)));
 }
+
+#[test]
+fn profile_tile_look_initial_picture_hover_focus_click_and_ellipsis() {
+    let ctx = egui::Context::default();
+    load_fonts(&ctx);
+    let scr = screen(300.0, 260.0);
+    let side = 120.0_f32;
+    let (r, out) = run_ui_at(&ctx, scr, vec![], |ui| profile_tile(ui, "Alice", None, side));
+    let name_font = FontId::proportional(FONT_BODY);
+    let expected_h = side + PROFILE_NAME_GAP + ctx.fonts(|f| f.row_height(&name_font));
+    assert!(approx(r.rect.width(), side));
+    assert!(approx(r.rect.height(), expected_h));
+    let pic = Rect::from_min_size(r.rect.min, Vec2::splat(side));
+    let shapes = clipped_shapes_of(&out);
+    let fill = shapes
+        .iter()
+        .find_map(|(_, s)| match s {
+            egui::Shape::Rect(rr) if rr.fill == SURFACE => Some(*rr),
+            _ => None,
+        })
+        .expect("placeholder fill");
+    assert!(approx(fill.rect.left(), pic.left()));
+    assert!(approx(fill.rect.top(), pic.top()));
+    assert!(approx(fill.rect.width(), side));
+    assert!(approx(fill.rect.height(), side));
+    assert_eq!(fill.rounding, Rounding::same(RADIUS_CARD));
+    assert_eq!(fill.stroke.width, 0.0);
+
+    let initial = find_text(&shapes, "A");
+    let (size, family, color) = font_of(initial);
+    assert!(approx(size, FONT_HERO_TITLE));
+    assert_eq!(family, bold_family(&ctx));
+    assert_eq!(color, TEXT_PRIMARY);
+
+    let name = find_text(&shapes, "Alice");
+    let (size, family, color) = font_of(name);
+    assert!(approx(size, FONT_BODY));
+    assert_eq!(family, egui::FontFamily::Proportional);
+    assert_eq!(color, TEXT_MUTED);
+    assert!(approx(name.pos.y, pic.bottom() + PROFILE_NAME_GAP));
+    assert!(approx(name.pos.x + name.galley.size().x * 0.5, pic.center().x));
+    assert_eq!(out.platform_output.cursor_icon, CursorIcon::Default);
+    assert_no_color(&out, ACCENT);
+
+    // Empty name shows 'U'.
+    let (_, out_e) = run_ui_at(&ctx, scr, vec![], |ui| profile_tile(ui, "", None, side));
+    assert!(text_shapes(&shapes_of(&out_e)).iter().any(|t| t == "U"));
+
+    // Hover: SURFACE_HOVER fill, outside focus ring, TEXT_PRIMARY name, pointing hand.
+    let mut render = |ui: &mut egui::Ui| profile_tile(ui, "Alice", None, side);
+    let (r0, _) = run_ui_at(&ctx, scr, vec![], &mut render);
+    let (_, out_h) = run_ui_at(
+        &ctx,
+        scr,
+        vec![egui::Event::PointerMoved(r0.rect.center())],
+        &mut render,
+    );
+    assert!(has_rect(&out_h, |rr| rr.fill == SURFACE_HOVER
+        && rr.rounding == Rounding::same(RADIUS_CARD)));
+    let sh = clipped_shapes_of(&out_h);
+    let ring = sh
+        .iter()
+        .find_map(|(_, s)| match s {
+            egui::Shape::Rect(rr)
+                if rr.stroke.width == FOCUS_WIDTH && rr.stroke.color == TEXT_PRIMARY =>
+            {
+                Some(rr.rect)
+            }
+            _ => None,
+        })
+        .expect("hover ring");
+    assert!(approx(ring.left(), pic.left() - FOCUS_WIDTH * 0.5));
+    assert!(approx(ring.right(), pic.right() + FOCUS_WIDTH * 0.5));
+    assert!(approx(ring.top(), pic.top() - FOCUS_WIDTH * 0.5));
+    assert!(approx(ring.bottom(), pic.bottom() + FOCUS_WIDTH * 0.5));
+    assert_eq!(font_of(find_text(&sh, "Alice")).2, TEXT_PRIMARY);
+    assert_eq!(out_h.platform_output.cursor_icon, CursorIcon::PointingHand);
+
+    // Click.
+    let ctx2 = egui::Context::default();
+    let mut render2 = |ui: &mut egui::Ui| profile_tile(ui, "Alice", None, side);
+    let (r_c, _) = run_ui_at(&ctx2, scr, vec![], &mut render2);
+    assert!(click_at(&ctx2, r_c.rect.center(), &mut render2).clicked());
+
+    // Keyboard focus and Enter, no ring at rest.
+    let ctx3 = egui::Context::default();
+    load_fonts(&ctx3);
+    let mut render3 = |ui: &mut egui::Ui| profile_tile(ui, "Alice", None, side);
+    let (rf, out_rest) = run_ui_at(&ctx3, scr, vec![], &mut render3);
+    assert!(!clipped_shapes_of(&out_rest).iter().any(|(_, s)| matches!(
+        s,
+        egui::Shape::Rect(rr) if rr.stroke.width == FOCUS_WIDTH && rr.stroke.color == TEXT_PRIMARY
+    )));
+    rf.request_focus();
+    let (rf2, out_f) = run_ui_at(&ctx3, scr, vec![], &mut render3);
+    assert!(rf2.has_focus());
+    let shf = clipped_shapes_of(&out_f);
+    assert!(shf.iter().any(|(_, s)| matches!(
+        s,
+        egui::Shape::Rect(rr) if rr.stroke.width == FOCUS_WIDTH && rr.stroke.color == TEXT_PRIMARY
+    )));
+    assert_eq!(font_of(find_text(&shf, "Alice")).2, TEXT_PRIMARY);
+    let (r_enter, _) = run_ui_at(&ctx3, scr, vec![key_event(egui::Key::Enter)], &mut render3);
+    assert!(r_enter.clicked());
+
+    // With picture: textured square with RADIUS_CARD and no placeholder fill.
+    let tex = ctx.load_texture(
+        "profile_tile_test",
+        egui::ColorImage {
+            size: [2, 2],
+            pixels: vec![SURFACE; 4],
+        },
+        egui::TextureOptions::LINEAR,
+    );
+    let (_, out_p) = run_ui_at(&ctx, scr, vec![], |ui| {
+        profile_tile(ui, "Alice", Some(&tex), side)
+    });
+    let shp = clipped_shapes_of(&out_p);
+    assert!(shp.iter().any(|(_, s)| matches!(
+        s,
+        egui::Shape::Rect(rr)
+            if rr.fill_texture_id == tex.id()
+                && rr.rounding == Rounding::same(RADIUS_CARD)
+                && approx(rr.rect.width(), side)
+    )));
+    assert!(!has_rect(&out_p, |rr| rr.fill == SURFACE));
+    assert_no_color(&out_p, ACCENT);
+
+    // Long name is elided within the tile width.
+    let long = "Nome molto lungo che non entra nella tessera";
+    let (_, out_l) = run_ui_at(&ctx, scr, vec![], |ui| profile_tile(ui, long, None, side));
+    let shl = clipped_shapes_of(&out_l);
+    let t = find_text(&shl, long);
+    assert!(t.galley.elided, "long name not elided");
+    assert!(t.galley.size().x <= side + 0.5);
+
+    // Disabled: no hover fill or ring, no hand cursor, no click.
+    let ctx_d = egui::Context::default();
+    let mut render_d = |ui: &mut egui::Ui| disabled(ui, |ui| profile_tile(ui, "Alice", None, side));
+    let (rd, _out_d) = run_ui_at(&ctx_d, scr, vec![], &mut render_d);
+    let (_, out_dh) = run_ui_at(
+        &ctx_d,
+        scr,
+        vec![egui::Event::PointerMoved(rd.rect.center())],
+        &mut render_d,
+    );
+    assert!(!has_rect(&out_dh, |rr| rr.fill == SURFACE_HOVER));
+    assert!(!clipped_shapes_of(&out_dh).iter().any(|(_, s)| matches!(
+        s,
+        egui::Shape::Rect(rr) if rr.stroke.width == FOCUS_WIDTH && rr.stroke.color == TEXT_PRIMARY
+    )));
+    assert_ne!(out_dh.platform_output.cursor_icon, CursorIcon::PointingHand);
+    assert!(!click_at(&ctx_d, rd.rect.center(), &mut render_d).clicked());
+}
+
+#[test]
+fn profile_menu_item_look_picture_selection_focus_and_click() {
+    let ctx = egui::Context::default();
+    load_fonts(&ctx);
+    let scr = screen(300.0, 120.0);
+    let (r, out) = run_ui_at(&ctx, scr, vec![], |ui| profile_menu_item(ui, "Voce", None, false));
+    assert!(approx(r.rect.width(), 300.0));
+    assert!(approx(r.rect.height(), MIN_HIT));
+    let shapes = clipped_shapes_of(&out);
+    let t = find_text(&shapes, "Voce");
+    let (size, family, color) = font_of(t);
+    assert!(approx(size, FONT_BODY));
+    assert_eq!(family, egui::FontFamily::Proportional);
+    assert_eq!(color, TEXT_PRIMARY);
+    let text_offset = PROFILE_MENU_PIC + PROFILE_MENU_PIC_GAP;
+    assert!(approx(t.pos.x, r.rect.left() + ITEM_PAD + text_offset));
+    let pic = shapes
+        .iter()
+        .find_map(|(_, s)| match s {
+            egui::Shape::Rect(rr) if rr.fill == CONTROL => Some(*rr),
+            _ => None,
+        })
+        .expect("placeholder square");
+    assert!(approx(pic.rect.width(), PROFILE_MENU_PIC));
+    assert!(approx(pic.rect.height(), PROFILE_MENU_PIC));
+    assert!(approx(pic.rect.left(), r.rect.left() + ITEM_PAD));
+    assert!(approx(pic.rect.center().y, r.rect.center().y));
+    assert_eq!(pic.rounding, Rounding::same(RADIUS_CONTROL));
+    assert_eq!(pic.stroke.width, 0.0);
+    let initial = find_text(&shapes, "V");
+    let (size, family, color) = font_of(initial);
+    assert!(approx(size, FONT_META));
+    assert_eq!(family, semi_family(&ctx));
+    assert_eq!(color, TEXT_PRIMARY);
+    assert_no_color(&out, ACCENT);
+
+    // Selected: SELECTION fill at row height with RADIUS_CONTROL, no stroke.
+    let (_, out_s) = run_ui_at(&ctx, scr, vec![], |ui| profile_menu_item(ui, "Voce", None, true));
+    let sel = clipped_shapes_of(&out_s)
+        .into_iter()
+        .find_map(|(_, s)| match s {
+            egui::Shape::Rect(rr) if rr.fill == SELECTION => Some(rr),
+            _ => None,
+        })
+        .expect("selection fill");
+    assert!(approx(sel.rect.width(), 300.0));
+    assert!(approx(sel.rect.height(), MIN_HIT));
+    assert_eq!(sel.rounding, Rounding::same(RADIUS_CONTROL));
+    assert_eq!(sel.stroke.width, 0.0);
+
+    // Hover fill, pointing hand, click.
+    let mut render = |ui: &mut egui::Ui| profile_menu_item(ui, "Voce", None, false);
+    let (r0, _) = run_ui_at(&ctx, scr, vec![], &mut render);
+    let (_, out_h) = run_ui_at(
+        &ctx,
+        scr,
+        vec![egui::Event::PointerMoved(r0.rect.center())],
+        &mut render,
+    );
+    assert!(has_rect(&out_h, |rr| rr.fill == CONTROL_HOVER
+        && rr.rounding == Rounding::same(RADIUS_CONTROL)));
+    assert_eq!(out_h.platform_output.cursor_icon, CursorIcon::PointingHand);
+    let ctx_c = egui::Context::default();
+    let mut render_c = |ui: &mut egui::Ui| profile_menu_item(ui, "Voce", None, false);
+    let (rc, _) = run_ui_at(&ctx_c, scr, vec![], &mut render_c);
+    assert!(click_at(&ctx_c, rc.rect.center(), &mut render_c).clicked());
+
+    // Keyboard focus: ring inside the row, Enter clicks, Space clicks.
+    let ctx3 = egui::Context::default();
+    let mut render3 = |ui: &mut egui::Ui| profile_menu_item(ui, "Voce", None, false);
+    let (rf, _) = run_ui_at(&ctx3, scr, vec![], &mut render3);
+    rf.request_focus();
+    let (rf2, out_f) = run_ui_at(&ctx3, scr, vec![], &mut render3);
+    assert!(rf2.has_focus());
+    assert!(has_focus_ring(&clipped_shapes_of(&out_f)));
+    let (r_enter, _) = run_ui_at(&ctx3, scr, vec![key_event(egui::Key::Enter)], &mut render3);
+    assert!(r_enter.clicked());
+    let (r_space, _) = run_ui_at(&ctx3, scr, vec![key_event(egui::Key::Space)], &mut render3);
+    assert!(r_space.clicked());
+
+    // Narrow available width: the row fills what it is given.
+    let ctx_n = egui::Context::default();
+    let narrow = screen(40.0, 120.0);
+    let (long, _) = run_ui_at(&ctx_n, narrow, vec![], |ui| {
+        profile_menu_item(ui, "Voce molto lunga", None, false)
+    });
+    assert!(approx(long.rect.width(), 40.0), "row fills narrow width {:?}", long.rect);
+    let narrow_fit = screen(120.0, 120.0);
+    let (short, _) = run_ui_at(&ctx_n, narrow_fit, vec![], |ui| {
+        profile_menu_item(ui, "Si", None, false)
+    });
+    assert!(approx(short.rect.width(), 120.0));
+
+    // Long name within available width is cut with an ellipsis.
+    let long_name = "Voce molto lunga che deve essere troncata con i puntini";
+    let (_, out_l) = run_ui_at(&ctx, scr, vec![], |ui| {
+        profile_menu_item(ui, long_name, None, false)
+    });
+    let shl = clipped_shapes_of(&out_l);
+    let tl = find_text(&shl, long_name);
+    assert!(tl.galley.elided, "long menu item not elided");
+    assert!(
+        tl.galley.size().x <= 300.0 - 2.0 * ITEM_PAD - text_offset + 0.5,
+        "long menu name escapes row: {}",
+        tl.galley.size().x
+    );
+
+    // Empty name shows 'U'; with picture a textured square is painted.
+    let (_, out_e) = run_ui_at(&ctx, scr, vec![], |ui| profile_menu_item(ui, "", None, false));
+    let she = clipped_shapes_of(&out_e);
+    assert!(text_shapes(&shapes_of(&out_e)).iter().any(|t| t == "U"));
+    let pic_e = she
+        .iter()
+        .find_map(|(_, s)| match s {
+            egui::Shape::Rect(rr) if rr.fill == CONTROL => Some(rr.rect),
+            _ => None,
+        })
+        .expect("empty placeholder");
+    assert!(approx(pic_e.width(), PROFILE_MENU_PIC));
+    let tex = ctx.load_texture(
+        "profile_menu_test",
+        egui::ColorImage {
+            size: [2, 2],
+            pixels: vec![SURFACE; 4],
+        },
+        egui::TextureOptions::LINEAR,
+    );
+    let (_, out_p) = run_ui_at(&ctx, scr, vec![], |ui| {
+        profile_menu_item(ui, "Voce", Some(&tex), false)
+    });
+    let shp = clipped_shapes_of(&out_p);
+    let textured = shp.iter().find_map(|(_, s)| match s {
+        egui::Shape::Rect(rr)
+            if rr.fill_texture_id == tex.id()
+                && rr.rounding == Rounding::same(RADIUS_CONTROL) =>
+        {
+            Some(rr.rect)
+        }
+        _ => None,
+    });
+    let textured = textured.expect("menu picture not textured");
+    assert!(approx(textured.width(), PROFILE_MENU_PIC));
+    assert!(approx(textured.height(), PROFILE_MENU_PIC));
+    assert!(approx(textured.left(), r.rect.left() + ITEM_PAD));
+    assert_no_color(&out_p, ACCENT);
+
+    // Disabled: faded text, no hover fill, cursor, ring or click.
+    let ctx_d = egui::Context::default();
+    let mut render_d = |ui: &mut egui::Ui| disabled(ui, |ui| profile_menu_item(ui, "Voce", None, false));
+    let (rd, out_d) = run_ui_at(&ctx_d, scr, vec![], &mut render_d);
+    assert_ne!(
+        find_text(&clipped_shapes_of(&out_d), "Voce").fallback_color,
+        TEXT_PRIMARY
+    );
+    let (_, out_dh) = run_ui_at(
+        &ctx_d,
+        scr,
+        vec![egui::Event::PointerMoved(rd.rect.center())],
+        &mut render_d,
+    );
+    assert!(!has_rect(&out_dh, |rr| rr.fill == CONTROL_HOVER));
+    assert_ne!(out_dh.platform_output.cursor_icon, CursorIcon::PointingHand);
+    assert!(!click_at(&ctx_d, rd.rect.center(), &mut render_d).clicked());
+    assert!(!has_focus_ring(&clipped_shapes_of(&out_dh)));
+}

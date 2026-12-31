@@ -1021,6 +1021,20 @@ fn test_closing_settings_keeps_catalog_home_and_scroll() {
     check_state(&mut app, "closed with the icon");
 }
 
+fn has_window_surface(out: &egui::FullOutput) -> bool {
+    fn walk(shape: &egui::epaint::Shape) -> bool {
+        match shape {
+            egui::epaint::Shape::Vec(v) => v.iter().any(walk),
+            egui::epaint::Shape::Rect(r) => {
+                r.fill == theme::SURFACE
+                    && r.rounding == egui::Rounding::same(theme::RADIUS_WINDOW)
+            }
+            _ => false,
+        }
+    }
+    out.shapes.iter().any(|cs| walk(&cs.shape))
+}
+
 #[test]
 fn test_versions_window_waits_while_settings_are_open() {
     let size = Vec2::new(1000.0, 700.0);
@@ -1029,7 +1043,7 @@ fn test_versions_window_waits_while_settings_are_open() {
     app.show_settings_modal = true;
     app.show_versions_modal = true;
     let out = run_settled_frame(&ctx, size, |ctx| app.draw_frame(ctx));
-    let (rects, texts) = collect_output(&out);
+    let (_, texts) = collect_output(&out);
     let version_texts: Vec<String> = texts
         .iter()
         .filter(|t| t.text == "Scegli versione" || t.text.contains("versioni"))
@@ -1040,7 +1054,7 @@ fn test_versions_window_waits_while_settings_are_open() {
         "versions window painted while settings open: {version_texts:?}"
     );
     assert!(
-        !rects.iter().any(|r| r.fill == BG_SURFACE),
+        !has_window_surface(&out),
         "versions window surface painted while settings open"
     );
     let _ = run_frame(

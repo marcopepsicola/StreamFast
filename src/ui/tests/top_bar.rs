@@ -514,7 +514,7 @@ fn test_apply_theme_uses_theme_tokens() {
     assert!(app.style_applied);
     let visuals = &ctx.style().visuals;
     assert_eq!(visuals.panel_fill, crate::theme::BG);
-    assert_eq!(visuals.window_fill, crate::theme::SURFACE);
+    assert_eq!(visuals.window_fill, crate::theme::SURFACE_HOVER);
     assert_eq!(visuals.faint_bg_color, crate::theme::SURFACE_HOVER);
     assert_eq!(
         visuals.widgets.noninteractive.bg_fill,
@@ -534,8 +534,5 @@ fn test_apply_theme_uses_theme_tokens() {
     );
     assert_eq!(visuals.widgets.open.bg_fill, crate::theme::CONTROL);
     assert_eq!(visuals.widgets.open.weak_bg_fill, crate::theme::CONTROL);
-    assert_eq!(
-        visuals.window_stroke,
-        Stroke::new(1.0_f32, crate::theme::BORDER)
-    );
+    assert_eq!(visuals.window_stroke, Stroke::NONE);
 }

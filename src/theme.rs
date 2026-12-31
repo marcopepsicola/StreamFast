@@ -334,6 +334,58 @@ pub const CATALOG_SCREEN_MIN: f32 = 240.0;
 pub const CATALOG_BAR_INSET: f32 = 4.0;
 /// Gap between the catalog caption and its titles grid.
 pub const CATALOG_CAPTION_GAP: f32 = 12.0;
+/// Width of the login column.
+pub const LOGIN_W: f32 = 440.0;
+/// Share of the free vertical room placed above the login column.
+pub const LOGIN_TOP_RATIO: f32 = 0.42;
+/// Minimum space above the login column.
+pub const LOGIN_TOP_MIN: f32 = 8.0;
+/// Gap between the login title and its subtitle.
+pub const LOGIN_TITLE_GAP: f32 = 4.0;
+/// Gap between the login subtitle and the first field label.
+pub const LOGIN_SUBTITLE_GAP: f32 = 18.0;
+/// Gap between consecutive fields of the login form.
+pub const LOGIN_FIELD_GAP: f32 = 12.0;
+/// Gap between the last field and the login buttons.
+pub const LOGIN_BUTTON_TOP_GAP: f32 = 16.0;
+/// Gap between the login buttons and before the loading spinner.
+pub const LOGIN_BUTTON_GAP: f32 = 10.0;
+/// Gap between the login buttons and the error line.
+pub const LOGIN_ERROR_GAP: f32 = 10.0;
+/// Gap before the login footer line.
+pub const LOGIN_FOOTER_GAP: f32 = 12.0;
+/// Gap between profile tiles and between profile rows.
+pub const PROFILE_GAP: f32 = 24.0;
+/// Minimum side of a profile tile.
+pub const PROFILE_TILE_MIN: f32 = 88.0;
+/// Maximum side of a profile tile.
+pub const PROFILE_TILE_MAX: f32 = 148.0;
+/// Horizontal room kept free on both sides of the profile rows.
+pub const PROFILE_SIDE_ROOM: f32 = 64.0;
+/// Gap between a profile picture and its name.
+pub const PROFILE_NAME_GAP: f32 = 10.0;
+/// Gap between the profile page title and its rows.
+pub const PROFILE_TITLE_GAP: f32 = 32.0;
+/// Vertical room reserved for the profile page title block in the top space.
+pub const PROFILE_TITLE_RESERVE: f32 = 90.0;
+/// Share of the free vertical room placed above the profile page title.
+pub const PROFILE_TOP_RATIO: f32 = 0.42;
+/// Minimum space above the profile page title.
+pub const PROFILE_TOP_MIN: f32 = 24.0;
+/// Minimum page width used by the profile page columns formula.
+pub const PROFILE_MIN_W: f32 = 320.0;
+/// Minimum page height used by the profile page top space formula.
+pub const PROFILE_MIN_H: f32 = 260.0;
+/// Width of the profile drop-down contents.
+pub const PROFILE_MENU_W: f32 = 240.0;
+/// Side of a profile picture in the drop-down.
+pub const PROFILE_MENU_PIC: f32 = 22.0;
+/// Gap between a drop-down profile picture and its name.
+pub const PROFILE_MENU_PIC_GAP: f32 = 8.0;
+/// Height of the fixed entries below the profile list (separator and three rows).
+pub const PROFILE_MENU_BELOW_H: f32 = 2.0 * MENU_SEPARATOR_GAP + 1.0 + 3.0 * MIN_HIT;
+/// Vertical padding of the profile drop-down frame, both sides.
+pub const PROFILE_MENU_PAD_V: f32 = 2.0 * POPUP_PAD;
 
 // Font sizes
 pub const FONT_BODY: f32 = 15.0; // was 14.0
@@ -425,7 +477,7 @@ pub fn apply_theme(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
 
     visuals.panel_fill = BG;
-    visuals.window_fill = SURFACE;
+    visuals.window_fill = SURFACE_HOVER;
     visuals.extreme_bg_color = SURFACE;
     visuals.faint_bg_color = SURFACE_HOVER;
     visuals.override_text_color = Some(TEXT_PRIMARY);
@@ -433,7 +485,7 @@ pub fn apply_theme(ctx: &egui::Context) {
     visuals.selection.stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     visuals.window_rounding = Rounding::same(RADIUS_WINDOW);
     visuals.menu_rounding = Rounding::same(RADIUS_BTN);
-    visuals.window_stroke = Stroke::new(1.0_f32, BORDER);
+    visuals.window_stroke = Stroke::NONE;
     visuals.window_shadow = egui::epaint::Shadow::NONE;
     visuals.popup_shadow = egui::epaint::Shadow::NONE;
 
@@ -531,7 +583,8 @@ mod tests {
 
         let visuals = &ctx.style().visuals;
         assert_eq!(visuals.panel_fill, BG);
-        assert_eq!(visuals.window_fill, SURFACE);
+        assert_eq!(visuals.window_fill, SURFACE_HOVER);
+        assert_eq!(visuals.window_stroke, Stroke::NONE);
         assert_eq!(visuals.extreme_bg_color, SURFACE);
         assert_eq!(visuals.override_text_color, Some(TEXT_PRIMARY));
         assert_eq!(visuals.selection.bg_fill, SELECTION);

@@ -376,13 +376,15 @@ pub struct SelectResponse {
 
 /// Paints an option row on `rect`: `ITEM_PAD` text in `FONT_BODY` `TEXT_PRIMARY` cut with an
 /// ellipsis, radius `RADIUS_CONTROL`, `CONTROL_HOVER` on hover and `SELECTION` when selected;
-/// focus ring inside with keyboard focus, hand cursor while enabled.
+/// focus ring inside with keyboard focus, hand cursor while enabled. `text_offset` shifts the
+/// text right of the left padding, leaving room for a leading picture.
 pub(super) fn paint_option_row(
     ui: &egui::Ui,
     rect: Rect,
     response: Response,
     label: &str,
     selected: bool,
+    text_offset: f32,
 ) -> Response {
     let enabled = ui.is_enabled();
     if ui.is_rect_visible(rect) {
@@ -397,7 +399,7 @@ pub(super) fn paint_option_row(
         if let Some(fill) = fill {
             painter.rect_filled(rect, Rounding::same(RADIUS_CONTROL), fill);
         }
-        let left = rect.left() + ITEM_PAD;
+        let left = rect.left() + ITEM_PAD + text_offset;
         let right = (rect.right() - ITEM_PAD).max(left);
         let row_font = font(FONT_BODY);
         // Lay it out once at infinite width: subtracting the padding can lose a hair and elide
@@ -426,7 +428,7 @@ pub(super) fn paint_option_row(
 pub(super) fn option_row(ui: &mut egui::Ui, label: &str, selected: bool) -> Response {
     let width = ui.available_width().max(0.0);
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, MIN_HIT), Sense::click());
-    paint_option_row(ui, rect, response, label, selected)
+    paint_option_row(ui, rect, response, label, selected, 0.0)
 }
 
 /// Select wrapping `egui::ComboBox::from_id_salt`: closed control `FIELD_HEIGHT` high and
