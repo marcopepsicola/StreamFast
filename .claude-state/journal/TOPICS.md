@@ -1,5 +1,5 @@
 # Journal records -- rebuilt by tools/records.py index; one line per outcome
-# filed through: 2026-12-31T10:50:17.243Z
+# filed through: 2026-12-31T11:42:11.205Z
 # id | date | kind | status | topic | first sentence | entry
 R1 | 2026-12-29 | decision | in force | Coder esterno: OpenCode Go | Plan tasks' code is always written by opencode-go/deepseek, one lane, never the Claude coder; on fa… | .claude-state/journal/2026-12-29.md#135636-054r-claude-record
 R2 | 2026-12-29 | finding | in force | Coder esterno: OpenCode Go | OpenCode Go rejects PA3's setup test as shipped (Cloudflare 403 `error code: 1010` on urllib's defa… | .claude-state/journal/2026-12-29.md#135636-054r-claude-record
@@ -116,3 +116,4 @@ R112 | 2026-12-31 | finding | in force | Prove della 2.5 sull'istanza vera e cor
 R113 | 2026-12-31 | decision | in force | Ricerca da TMDB | La ricerca diretta su TMDB entra subito nella 2.5, prima del nuovo exe, con filtri propri accesi di… | .claude-state/journal/2026-12-31/120536-021r-claude-record.md
 R114 | 2026-12-31 | open | in force | Ricerca da TMDB | Cataloghi generati da TMDB e righe "Perché hai visto" / "Potrebbero piacerti" restano per la Gen 3;… | .claude-state/journal/2026-12-31/120536-021r-claude-record.md
 R115 | 2026-12-31 | open | in force | Temi stagionali | Temi stagionali automatici segnati in INBOX per la Gen 3; se li vuole prima, consigliata una fase a… | .claude-state/journal/2026-12-31/120536-021r-claude-record.md
+R116 | 2026-12-31 | decision | in force | Nomi degli agenti | Scrivendogli, gli agenti si chiamano così: io Patrick, l'esperto Falstaff, il coder Michael, il pia… | .claude-state/journal/2026-12-31/123730-029r-claude-record.md
