@@ -1960,6 +1960,61 @@ mod tests {
     }
 
     #[test]
+    fn facts_mock_defaults_and_series_with_logo() {
+        let server = MockJellyfinServer::start().expect("mock jellyfin");
+        let client = mock_client(&server, key(None, Some(MOCK_TMDB_ACCESS_TOKEN)));
+
+        // Default film: empty release date, empty credits.
+        assert_eq!(
+            client.ask_facts(&FactsQuery::Title {
+                series: false,
+                tmdb_id: "500000".to_string(),
+            }),
+            FactsOutcome::Answer(FactsAnswer::Dates(TitleDates::default()))
+        );
+        // Default series: empty first air date, null last episode.
+        assert_eq!(
+            client.ask_facts(&FactsQuery::Title {
+                series: true,
+                tmdb_id: "500025".to_string(),
+            }),
+            FactsOutcome::Answer(FactsAnswer::Dates(TitleDates::default()))
+        );
+        // Series with logo: its premiere date and an episode 3 days ago.
+        let dates = match client.ask_facts(&FactsQuery::Title {
+            series: true,
+            tmdb_id: "500024".to_string(),
+        }) {
+            FactsOutcome::Answer(FactsAnswer::Dates(dates)) => dates,
+            other => panic!("expected dates, got {other:?}"),
+        };
+        assert_eq!(dates.release_date.as_deref(), Some("2024-01-26"));
+        let last = dates.last_episode_date.expect("last episode date");
+        assert_eq!(
+            crate::tmdb_titles::days_between(&last, &crate::tmdb_titles::today()),
+            Some(3)
+        );
+        assert!(dates.directors.is_empty());
+        assert!(dates.cast.is_empty());
+
+        // Unknown titles are 404, read as nothing.
+        assert_eq!(
+            client.ask_facts(&FactsQuery::Title {
+                series: false,
+                tmdb_id: "999999".to_string(),
+            }),
+            FactsOutcome::Answer(FactsAnswer::Dates(TitleDates::default()))
+        );
+        assert_eq!(
+            client.ask_facts(&FactsQuery::Title {
+                series: true,
+                tmdb_id: "999999".to_string(),
+            }),
+            FactsOutcome::Answer(FactsAnswer::Dates(TitleDates::default()))
+        );
+    }
+
+    #[test]
     fn searches_walk_title_episode_and_still_fallback() {
         let t0 = Instant::now();
 
