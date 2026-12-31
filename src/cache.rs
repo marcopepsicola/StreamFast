@@ -60,7 +60,7 @@ fn has_api_key_query(url: &str) -> bool {
     })
 }
 
-fn saved_image_url(url: Option<String>) -> Option<String> {
+pub(crate) fn saved_image_url(url: Option<String>) -> Option<String> {
     let url = url?;
     if !has_api_key_query(&url) {
         return Some(url);
@@ -79,7 +79,7 @@ fn contains_api_key(bytes: &[u8]) -> bool {
         .contains("api_key")
 }
 
-fn write_file_atomic(path: &Path, bytes: &[u8]) -> bool {
+pub(crate) fn write_file_atomic(path: &Path, bytes: &[u8]) -> bool {
     static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let Some(parent) = path.parent() else {
         return false;
@@ -199,7 +199,7 @@ pub fn clear_profiles() {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct CachedCatalogItem {
+pub(crate) struct CachedCatalogItem {
     id: String,
     media_type: String,
     name: String,
@@ -222,6 +222,59 @@ struct CachedCatalogItem {
     tmdb_id: Option<String>,
 }
 
+impl From<&crate::types::CatalogItem> for CachedCatalogItem {
+    fn from(it: &crate::types::CatalogItem) -> Self {
+        Self {
+            id: it.id.clone(),
+            media_type: it.media_type.clone(),
+            name: it.name.clone(),
+            poster: saved_image_url(it.poster.clone()),
+            backdrop: saved_image_url(it.backdrop.clone()),
+            poster_shape: it.poster_shape.clone(),
+            description: it.description.clone(),
+            release_info: it.release_info.clone(),
+            imdb_rating: it.imdb_rating.clone(),
+            progress_percent: it.progress_percent,
+            genres: it.genres.clone(),
+            cast: it.cast.clone(),
+            logo: saved_image_url(it.logo.clone()),
+            landscape: it
+                .landscape
+                .iter()
+                .filter_map(|url| saved_image_url(Some(url.clone())))
+                .collect(),
+            imdb_id: it.imdb_id.clone(),
+            tmdb_id: it.tmdb_id.clone(),
+        }
+    }
+}
+
+impl From<CachedCatalogItem> for crate::types::CatalogItem {
+    fn from(it: CachedCatalogItem) -> Self {
+        Self {
+            id: it.id,
+            media_type: it.media_type,
+            name: it.name,
+            poster: it.poster,
+            backdrop: it.backdrop,
+            logo: it.logo,
+            landscape: it.landscape,
+            poster_shape: it.poster_shape,
+            description: it.description,
+            release_info: it.release_info,
+            imdb_rating: it.imdb_rating,
+            imdb_id: it.imdb_id,
+            tmdb_id: it.tmdb_id,
+            progress_percent: it.progress_percent,
+            genres: it.genres,
+            cast: it.cast,
+            poster_rgba: None,
+            resume_position_secs: None,
+            episode_of: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CachedCatalogs {
     manifest: crate::types::Manifest,
@@ -240,31 +293,7 @@ pub fn save_catalogs_in(
     let ser_rows = rows
         .iter()
         .map(|(k, items)| {
-            let v = items
-                .iter()
-                .map(|it| CachedCatalogItem {
-                    id: it.id.clone(),
-                    media_type: it.media_type.clone(),
-                    name: it.name.clone(),
-                    poster: saved_image_url(it.poster.clone()),
-                    backdrop: saved_image_url(it.backdrop.clone()),
-                    poster_shape: it.poster_shape.clone(),
-                    description: it.description.clone(),
-                    release_info: it.release_info.clone(),
-                    imdb_rating: it.imdb_rating.clone(),
-                    progress_percent: it.progress_percent,
-                    genres: it.genres.clone(),
-                    cast: it.cast.clone(),
-                    logo: saved_image_url(it.logo.clone()),
-                    landscape: it
-                        .landscape
-                        .iter()
-                        .filter_map(|url| saved_image_url(Some(url.clone())))
-                        .collect(),
-                    imdb_id: it.imdb_id.clone(),
-                    tmdb_id: it.tmdb_id.clone(),
-                })
-                .collect();
+            let v = items.iter().map(CachedCatalogItem::from).collect();
             (k.clone(), v)
         })
         .collect();
@@ -334,27 +363,7 @@ pub fn load_catalogs_in(
         .map(|(k, items)| {
             let v = items
                 .into_iter()
-                .map(|it| crate::types::CatalogItem {
-                    id: it.id,
-                    media_type: it.media_type,
-                    name: it.name,
-                    poster: it.poster,
-                    backdrop: it.backdrop,
-                    logo: it.logo,
-                    landscape: it.landscape,
-                    poster_shape: it.poster_shape,
-                    description: it.description,
-                    release_info: it.release_info,
-                    imdb_rating: it.imdb_rating,
-                    imdb_id: it.imdb_id,
-                    tmdb_id: it.tmdb_id,
-                    progress_percent: it.progress_percent,
-                    genres: it.genres,
-                    cast: it.cast,
-                    poster_rgba: None,
-                    resume_position_secs: None,
-                    episode_of: None,
-                })
+                .map(crate::types::CatalogItem::from)
                 .collect();
             (k, v)
         })
