@@ -1,5 +1,5 @@
 # Journal records -- rebuilt by tools/records.py index; one line per outcome
-# filed through: 2026-12-31T09:52:21.341Z
+# filed through: 2026-12-31T10:25:59.655Z
 # id | date | kind | status | topic | first sentence | entry
 R1 | 2026-12-29 | decision | in force | Coder esterno: OpenCode Go | Plan tasks' code is always written by opencode-go/deepseek, one lane, never the Claude coder; on fa… | .claude-state/journal/2026-12-29.md#135636-054r-claude-record
 R2 | 2026-12-29 | finding | in force | Coder esterno: OpenCode Go | OpenCode Go rejects PA3's setup test as shipped (Cloudflare 403 `error code: 1010` on urllib's defa… | .claude-state/journal/2026-12-29.md#135636-054r-claude-record
@@ -107,3 +107,7 @@ R103 | 2026-12-31 | finding | in force | Velocità: tutto istantaneo | Ricerca a
 R104 | 2026-12-31 | decision | in force | Velocità: tutto istantaneo | Aprendo la scheda si prepara un solo flusso, non due, per non raddoppiare le richieste a TorBox e A… | .claude-state/journal/2026-12-31/110738-008r-claude-record.md
 R105 | 2026-12-31 | open | in force | Velocità: tutto istantaneo | Idee di velocità, TMDB, open source, audio da un'altra versione e sottotitoli segnate in INBOX.md p… | .claude-state/journal/2026-12-31/110738-008r-claude-record.md
 R106 | 2026-12-31 | open | in force | Coder esterno: OpenCode Go | DeepSeek ha reimparato `Bash(bash tools/run.sh:*)` e `Bash(cat:*)`; proposta: toglierli (costa qual… | .claude-state/journal/2026-12-31/110738-008r-claude-record.md
+R107 | 2026-12-31 | finding | in force | Chiusura della fase 2.5 | La 2.5 è completa e l'exe di prova è pronto (mostra ancora 1.3.0, non pubblicata); la velocità di d… | .claude-state/journal/2026-12-31/114130-012r-claude-record.md
+R108 | 2026-12-31 | finding | in force | Chiusura della fase 2.5 | Le immagini approvate della 2.5 si possono rifare identiche dal codice 9c9a827, utili come "prima"… | .claude-state/journal/2026-12-31/114130-012r-claude-record.md
+R109 | 2026-12-31 | open | in force | Chiusura della fase 2.5 | Chiusura della 2.5 e otto prove sulla sua istanza (tasks/T11.md) senza risposta -> aspettare la sua… | .claude-state/journal/2026-12-31/114130-012r-claude-record.md
+R110 | 2026-12-31 | open | in force | Chiusura della fase 2.5 | Difetti minori noti e lasciati: la finestra delle versioni scrive "0 versioni" mentre cerca ancora;… | .claude-state/journal/2026-12-31/114130-012r-claude-record.md

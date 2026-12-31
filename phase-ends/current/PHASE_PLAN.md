@@ -157,6 +157,7 @@ Da R2.5-001, R2.5-002, R2.5-003, R2.5-004, con i punti principali riletti nel co
   Le misure si confrontano con il codice di `f44056f`, alternando le due versioni.
   Prove per lui, in italiano semplice, con l'exe a percorso intero: giro di tutte le schermate, impostazioni con l'elenco dei cataloghi fino in fondo, scheda di un film e di una serie, versioni, un video con ogni comando, cambio profilo. "Disconnetti" solo se vuole rifare l'accesso. Questo exe prende il posto di quello della 2.4.
 - T12 | done | title: Phase cleanup: move what the repo still needs out of .run/2.5/ | coder: none | deps: T11 | done-when: ciò che serve ancora da `.run/2.5/` è al suo posto nel repo; nessuna immagine delle schermate è seguita da git; le tecniche nuove sono nel cookbook; `assets/libmpv-2.dll` non c'è; le cartelle `target/trial*` sono intatte
+- T18 | next | pa-expert | coder: opencode-go/deepseek | title: Misure adattate allo schermo: locandine più grandi e schede di film e serie che crescono con la finestra | files: — | done-when: Le locandine di Home, Film, Serie, ricerca e catalogo aperto sono di nuovo almeno grandi come nella 1.3.0 (212x312, oggi 188x282) e crescono con la finestra, così su uno schermo 2560x1440 ce ne sono meno e più grandi. La scheda di film e serie cresce in proporzione alla finestra invece di fermarsi a 860x820. Guardate le immagini a 900x560, 1920x1080 e 2560x1440 (schermate dello sviluppatore, se presenti, in .run/2.5/feedback), con le immagini richieste nella nuova misura. cargo test verde | verify: "$HOME/.cargo/bin/cargo.exe" test | reads: — | deps: — | est-ctx: — | review: no | wait-for: —
 
 ## Risks
 
@@ -191,3 +192,4 @@ Da R2.5-001, R2.5-002, R2.5-003, R2.5-004, con i punti principali riletti nel co
 - 2026-12-31 router: T10 next -> done
 - 2026-12-31 router: T11 next -> done
 - 2026-12-31 router: T12 next -> done
+- 2026-12-31 planner: added T18 — Misure adattate allo schermo: locandine più grandi e schede di film e serie che crescono con la finestra
