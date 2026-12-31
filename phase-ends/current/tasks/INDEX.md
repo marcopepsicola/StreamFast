@@ -5,3 +5,4 @@ T13 | done | Prove mute: i test del player non fanno più sentire bip | - | task
 T2 | done | Controlli comuni: creare caselle, tendine, campi, righe, voci di menu ed etichette nello stile approvato | - | tasks/T2.md | logs/T2.md | R2.5-002,R2.5-004
 T3 | done | Impostazioni a tutta finestra: stessa barra laterale di oggi, elenchi interi che scorrono, controlli nuovi | - | tasks/T3.md | logs/T3.md | R2.5-004,R2.5-002
 T4 | done | Scheda del titolo: rifare testata, trama, stagioni, episodi e titoli simili nello stile della Home | - | tasks/T4.md | logs/T4.md | R2.5-001
+T5 | done | Finestra delle versioni: elenco pulito senza riquadri, filtro e pulsanti nuovi, badge con angoli smussati | - | tasks/T5.md | logs/T5.md | R2.5-001

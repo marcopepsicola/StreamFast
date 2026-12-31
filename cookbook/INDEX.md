@@ -48,3 +48,4 @@ C0045 | Restyle egui check box, slider and drop-down: list height, side, keyboar
 C0046 | Clickable rows with buttons inside, right-click menu width, tags that wrap whole | ui,egui,widgets,menu,layout,click | 2026-12-30 | 2.5/T2 | -
 C0047 | Full-window page over the current one: columns, Esc with drop-downs, test of a cut list | ui,egui,layout,scroll,combobox,test | 2026-12-30 | 2.5/T3 | -
 C0048 | Round window with scrolling contents: picture under the corners, scroll bar, row hover | ui,egui,scroll,rounding,image,screenshot | 2026-12-31 | 2.5/T4 | -
+C0049 | Fixed-size window with window_frame, and list rows whose height comes from their text | ui,egui,area,layout,scroll,widgets | 2026-12-31 | 2.5/T5 | -
