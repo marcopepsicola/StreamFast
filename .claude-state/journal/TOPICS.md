@@ -1,5 +1,5 @@
 # Journal records -- rebuilt by tools/records.py index; one line per outcome
-# filed through: 2026-12-31T04:03:58.929Z
+# filed through: 2026-12-31T09:52:21.341Z
 # id | date | kind | status | topic | first sentence | entry
 R1 | 2026-12-29 | decision | in force | Coder esterno: OpenCode Go | Plan tasks' code is always written by opencode-go/deepseek, one lane, never the Claude coder; on fa… | .claude-state/journal/2026-12-29.md#135636-054r-claude-record
 R2 | 2026-12-29 | finding | in force | Coder esterno: OpenCode Go | OpenCode Go rejects PA3's setup test as shipped (Cloudflare 403 `error code: 1010` on urllib's defa… | .claude-state/journal/2026-12-29.md#135636-054r-claude-record
@@ -89,7 +89,7 @@ R85 | 2026-12-30 | decision | in force | Fase 2.5: stile ovunque | Piano della 2
 R86 | 2026-12-30 | decision | in force | Fase 2.5: stile ovunque | I test del player devono girare muti, senza cambiare volume o comportamento dell'app: lavoro aggiun… | .claude-state/journal/2026-12-30.md#213203-160r-claude-record
 R87 | 2026-12-30 | decision | in force | BambuUI come libreria di interfaccia | Consigliato di non adottarlo e restare su egui; se gli interessa l'aspetto o le animazioni, si rifa… | .claude-state/journal/2026-12-30.md#235731-186r-claude-record
 R88 | 2026-12-30 | open | in force | BambuUI come libreria di interfaccia | Non ha detto cosa lo ha colpito di BamboUI (animazioni, effetti, aspetto) né se ha accettato il con… | .claude-state/journal/2026-12-30.md#235731-186r-claude-record
-R89 | 2026-12-31 | decision | in force | Notte del 31 dicembre: fino alle schermate e spegnimento del PC | Quando arriva la sosta delle schermate (T10 della 2.5): controllare che tutto sia salvato, non anda… | .claude-state/journal/2026-12-31/014522-234r-claude-record.md
+R89 | 2026-12-31 | decision | retired by .claude-state/journal/2026-12-31/110738-008r-claude-record.md (la sosta delle schermate è passata e lui ha risposto) | Notte del 31 dicembre: fino alle schermate e spegnimento del PC | Quando arriva la sosta delle schermate (T10 della 2.5): controllare che tutto sia salvato, non anda… | .claude-state/journal/2026-12-31/014522-234r-claude-record.md
 R90 | 2026-12-31 | decision | in force | Velocità: tutto istantaneo | Aggiunti alla 2.5, prima della sosta T10, quattro lavori (dopo T9): ricerca istantanea sull'indice… | .claude-state/journal/2026-12-31/014522-234r-claude-record.md
 R91 | 2026-12-31 | open | in force | Velocità: tutto istantaneo | Il resto della velocità (tempi visibili, riapertura sull'ultima schermata, video preparato, 60 fps… | .claude-state/journal/2026-12-31/014522-234r-claude-record.md
 R92 | 2026-12-31 | open | in force | Cataloghi e ricerca da TMDB, consigli personali | Dopo la 2.5: cataloghi generati dall'app da TMDB (consigliati al posto degli addon aggiunti a mano)… | .claude-state/journal/2026-12-31/014522-234r-claude-record.md
@@ -101,4 +101,9 @@ R97 | 2026-12-31 | decision | in force | AIOMux e audio da un'altra versione | S
 R98 | 2026-12-31 | open | in force | AIOMux e audio da un'altra versione | Esperimento "video di una versione, audio di un'altra" con spostamento manuale, da provare su film… | .claude-state/journal/2026-12-31/014522-234r-claude-record.md
 R99 | 2026-12-31 | finding | in force | Sottotitoli | L'app non carica alcun sottotitolo esterno (mostra solo quelli dentro il video), e gli addon della… | .claude-state/journal/2026-12-31/014522-234r-claude-record.md
 R100 | 2026-12-31 | open | in force | Sottotitoli | Dopo la 2.5: l'app cerca i sottotitoli da sola senza chiavi (addon OpenSubtitles di Stremio, uso da… | .claude-state/journal/2026-12-31/014522-234r-claude-record.md
-R101 | 2026-12-31 | open | in force | Coder esterno: OpenCode Go | Durante la 2.5 (T7.c1) il giudice ha reimparato `Bash(bash tools/run.sh:*)`, fatto togliere con R84… | .claude-state/journal/2026-12-31/020932-238r-claude-record.md
+R101 | 2026-12-31 | open | superseded by R106 | Coder esterno: OpenCode Go | Durante la 2.5 (T7.c1) il giudice ha reimparato `Bash(bash tools/run.sh:*)`, fatto togliere con R84… | .claude-state/journal/2026-12-31/020932-238r-claude-record.md
+R102 | 2026-12-31 | decision | in force | Revisione delle schermate 2.5 (T10) | Schermate della 2.5 approvate così come sono; il disegno dei badge delle versioni resta alla 2.6. | .claude-state/journal/2026-12-31/110738-008r-claude-record.md
+R103 | 2026-12-31 | finding | in force | Velocità: tutto istantaneo | Ricerca a ogni lettera, avvio da disco, serie sulla stagione raggiunta e flusso preparato dalla sch… | .claude-state/journal/2026-12-31/110738-008r-claude-record.md
+R104 | 2026-12-31 | decision | in force | Velocità: tutto istantaneo | Aprendo la scheda si prepara un solo flusso, non due, per non raddoppiare le richieste a TorBox e A… | .claude-state/journal/2026-12-31/110738-008r-claude-record.md
+R105 | 2026-12-31 | open | in force | Velocità: tutto istantaneo | Idee di velocità, TMDB, open source, audio da un'altra versione e sottotitoli segnate in INBOX.md p… | .claude-state/journal/2026-12-31/110738-008r-claude-record.md
+R106 | 2026-12-31 | open | in force | Coder esterno: OpenCode Go | DeepSeek ha reimparato `Bash(bash tools/run.sh:*)` e `Bash(cat:*)`; proposta: toglierli (costa qual… | .claude-state/journal/2026-12-31/110738-008r-claude-record.md
