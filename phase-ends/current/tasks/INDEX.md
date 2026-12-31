@@ -7,3 +7,4 @@ T3 | done | Impostazioni a tutta finestra: stessa barra laterale di oggi, elench
 T4 | done | Scheda del titolo: rifare testata, trama, stagioni, episodi e titoli simili nello stile della Home | - | tasks/T4.md | logs/T4.md | R2.5-001
 T5 | done | Finestra delle versioni: elenco pulito senza riquadri, filtro e pulsanti nuovi, badge con angoli smussati | - | tasks/T5.md | logs/T5.md | R2.5-001
 T6 | done | Film, Serie, ricerca e catalogo aperto: titoli, messaggi, menu col tasto destro e barra di scorrimento | - | tasks/T6.md | logs/T6.md | R2.5-001,R2.5-004
+T7 | done | Accesso, profili e tendina del profilo: portarli allo stile nuovo con le stesse funzioni | - | tasks/T7.md | logs/T7.md | R2.5-004

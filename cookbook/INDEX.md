@@ -50,3 +50,4 @@ C0047 | Full-window page over the current one: columns, Esc with drop-downs, tes
 C0048 | Round window with scrolling contents: picture under the corners, scroll bar, row hover | ui,egui,scroll,rounding,image,screenshot | 2026-12-31 | 2.5/T4 | -
 C0049 | Fixed-size window with window_frame, and list rows whose height comes from their text | ui,egui,area,layout,scroll,widgets | 2026-12-31 | 2.5/T5 | -
 C0050 | Scroll bar beside a grid in window_frame, and messages that never move the page | ui,egui,scroll,window,layout,messages | 2026-12-31 | 2.5/T6 | -
+C0051 | Form that keeps its button on a short window, centred rows, menu with a growing list | ui,egui,layout,form,menu,scroll,test | 2026-12-31 | 2.5/T7 | -
