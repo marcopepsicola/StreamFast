@@ -4045,10 +4045,13 @@ impl StreamFastApp {
             }
             self.page_errors_h.insert(NavFilter::Home, home_resume_h_now);
             self.home_loading_h = home_loading_h_now;
+            // The blocks were painted at old_offset; the corrected scroll moves them by the offset delta.
+            let content_top_after_scroll =
+                home_content_top_now - (final_offset - old_offset);
             let hover_pos = ctx.pointer_hover_pos();
             let current_hover =
                 if let (Some(pos), Some(clip), Some(content_top)) =
-                    (hover_pos, home_clip_now, Some(home_content_top_now))
+                    (hover_pos, home_clip_now, Some(content_top_after_scroll))
                 {
                     let layer_ok = ctx.layer_id_at(pos) == Some(page_layer);
                     if clip.contains(pos) && layer_ok && !content_top.is_nan() {
@@ -4075,7 +4078,7 @@ impl StreamFastApp {
             });
             self.home_blocks = home_blocks_drawn;
             self.home_clip = home_clip_now;
-            self.home_content_top = home_content_top_now;
+            self.home_content_top = content_top_after_scroll;
             self.home_layer = Some(page_layer);
             self.home_frame_size = Some(window_size);
             self.home_scroll = final_offset;
@@ -18616,4 +18619,5 @@ mod tests {
     mod instant_search;
     mod start_timing;
     mod saved_start;
+    mod still_mouse;
 }

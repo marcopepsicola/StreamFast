@@ -21,30 +21,30 @@ const GIULIA: &str = "Giulia";
 const FIRST_CATALOG: &str = "catalogo-film-01";
 const FIRST_CATALOG_NAME: &str = "Film d'Azione";
 
-fn new_ctx() -> egui::Context {
+pub(super) fn new_ctx() -> egui::Context {
     let ctx = egui::Context::default();
     crate::theme::load_fonts(&ctx);
     ctx
 }
 
-fn temp_dir(name: &str) -> PathBuf {
+pub(super) fn temp_dir(name: &str) -> PathBuf {
     image_cache_test_dir(name)
 }
 
-fn account_of(app: &StreamFastApp) -> String {
+pub(super) fn account_of(app: &StreamFastApp) -> String {
     saved_home::account_key(&app.base_url, &app.uuid)
 }
 
-fn resume_owner(app: &StreamFastApp, profile_id: &str) -> String {
+pub(super) fn resume_owner(app: &StreamFastApp, profile_id: &str) -> String {
     title_index::owner_key(&app.base_url, &app.uuid, profile_id)
 }
 
 /// Tall enough that the banner, "Continua a guardare" and the first catalog row are in view.
-fn screen_size() -> Vec2 {
+pub(super) fn screen_size() -> Vec2 {
     Vec2::new(1240.0, 1500.0)
 }
 
-fn frame(
+pub(super) fn frame(
     app: &mut StreamFastApp,
     ctx: &egui::Context,
     events: Vec<egui::Event>,
@@ -52,7 +52,7 @@ fn frame(
     run_frame(ctx, screen_size(), events, |ctx| app.draw_frame(ctx))
 }
 
-fn frames_until(
+pub(super) fn frames_until(
     app: &mut StreamFastApp,
     ctx: &egui::Context,
     timeout: Duration,
@@ -71,12 +71,12 @@ fn frames_until(
     }
 }
 
-fn painted_texts(out: &egui::FullOutput) -> Vec<String> {
+pub(super) fn painted_texts(out: &egui::FullOutput) -> Vec<String> {
     let (_, texts) = collect_output(out);
     texts.into_iter().map(|t| t.text).collect()
 }
 
-fn delta_texture_names(ctx: &egui::Context, out: &egui::FullOutput) -> Vec<String> {
+pub(super) fn delta_texture_names(ctx: &egui::Context, out: &egui::FullOutput) -> Vec<String> {
     out.textures_delta
         .set
         .iter()
@@ -85,13 +85,13 @@ fn delta_texture_names(ctx: &egui::Context, out: &egui::FullOutput) -> Vec<Strin
 }
 
 /// All text painted and all textures uploaded over `frames` frames.
-struct Painted {
-    texts: Vec<String>,
-    textures: Vec<String>,
-    in_view_textures: Vec<String>,
+pub(super) struct Painted {
+    pub(super) texts: Vec<String>,
+    pub(super) textures: Vec<String>,
+    pub(super) in_view_textures: Vec<String>,
 }
 
-fn paint_frames(
+pub(super) fn paint_frames(
     app: &mut StreamFastApp,
     ctx: &egui::Context,
     frames: usize,
@@ -118,7 +118,7 @@ fn paint_frames(
 }
 
 /// Moves to the text, presses and releases: a real click on the next three frames.
-fn click_painted_text(app: &mut StreamFastApp, ctx: &egui::Context, label: &str) {
+pub(super) fn click_painted_text(app: &mut StreamFastApp, ctx: &egui::Context, label: &str) {
     let out = frame(app, ctx, Vec::new());
     let (_, texts) = collect_output(&out);
     // Skip the top bar (it can paint the same profile name as a tile).
@@ -152,7 +152,7 @@ fn click_painted_text(app: &mut StreamFastApp, ctx: &egui::Context, label: &str)
 }
 
 /// An app reopened on `dir`: profiles and saved Home come from disk, like `build` does.
-fn reopened_app(server: &MockJellyfinServer, dir: &Path) -> StreamFastApp {
+pub(super) fn reopened_app(server: &MockJellyfinServer, dir: &Path) -> StreamFastApp {
     let mut app = jellyfin_test_app(server);
     app.profile_picked = false;
     app.view = View::Profiles;
@@ -165,7 +165,7 @@ fn reopened_app(server: &MockJellyfinServer, dir: &Path) -> StreamFastApp {
     app
 }
 
-fn upload_profile_textures(app: &mut StreamFastApp, ctx: &egui::Context) {
+pub(super) fn upload_profile_textures(app: &mut StreamFastApp, ctx: &egui::Context) {
     for p in &app.profiles {
         if let Some(ref img) = p.avatar_rgba {
             let tex = texture_from_rgba(ctx, &format!("avatar_{}", p.id), img);
@@ -174,13 +174,13 @@ fn upload_profile_textures(app: &mut StreamFastApp, ctx: &egui::Context) {
     }
 }
 
-fn has_picture(app: &StreamFastApp, item_id: &str) -> bool {
+pub(super) fn has_picture(app: &StreamFastApp, item_id: &str) -> bool {
     app.images.get(ImageKind::Poster, item_id).is_some()
         || app.images.get(ImageKind::Logo, item_id).is_some()
 }
 
 /// First opening: loads Home, resume and images, and waits for the saved files.
-fn first_session(server: &MockJellyfinServer, dir: &Path) -> StreamFastApp {
+pub(super) fn first_session(server: &MockJellyfinServer, dir: &Path) -> StreamFastApp {
     let ctx = new_ctx();
     let mut app = jellyfin_test_app(server);
     app.catalogs_dir = Some(dir.to_path_buf());
