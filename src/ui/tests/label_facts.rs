@@ -298,6 +298,23 @@ fn reopened_file_app(server: &MockJellyfinServer, dir: &Path) -> (StreamFastApp,
     app.connect(&ctx);
     wait_login_ready(&mut app, &ctx);
     wait_key_state(&mut app, &ctx, |s| matches!(s, TmdbKeyState::Present(_)));
+    // The manifest shown from disk lets wait_login_ready return before the server's arrives;
+    // wait until that one is applied so it cannot overwrite the rows the test sets next.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        app.process_messages(&ctx);
+        if !app.manifest_from_disk && app.held_manifest.is_none() && !app.is_loading() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "server manifest not applied: from_disk={} held={} loading={}",
+            app.manifest_from_disk,
+            app.held_manifest.is_some(),
+            app.is_loading()
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
     (app, ctx)
 }
 
