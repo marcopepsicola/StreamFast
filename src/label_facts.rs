@@ -663,6 +663,15 @@ mod tests {
             );
         }
 
+        // An empty dates answer is still Known, not asked.
+        let mut facts = LabelFacts::default();
+        store_title(&mut facts, true, "20", NOW, TitleDates::default());
+        let until = NOW + SERIES_FRESH_SECS;
+        assert_eq!(
+            facts.next_step(&title_ref(true, Some("20"), None), until - 1, now),
+            Step::Known { until }
+        );
+
         // `at` in the future is not fresh.
         let mut facts = LabelFacts::default();
         store_title(&mut facts, true, "10", NOW + 100, dates("2026-01-02"));

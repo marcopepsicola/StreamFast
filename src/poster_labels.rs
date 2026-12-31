@@ -1521,11 +1521,20 @@ mod tests {
         item.imdb_id = Some("tt5".to_string());
         item.release_date = Some("2020-05-05".to_string());
         assert!(!needs_facts(&item, false, false, false, TODAY));
-        item.series_ended = true;
+        item.release_date = None;
+        item.release_info = Some("2026".to_string());
+        assert!(needs_facts(&item, false, false, false, TODAY));
+        item.release_info = None;
+        item.release_date = Some("2020-05-05".to_string());
         item.media_type = "series".to_string();
+        assert!(needs_facts(&item, false, false, false, TODAY));
+        item.series_ended = true;
         assert!(!needs_facts(&item, false, false, false, TODAY));
         item.media_type = "movie".to_string();
         item.series_ended = false;
+        item.release_date = None;
+        item.release_info = Some("2026".to_string());
+        assert!(needs_facts(&item, false, false, false, TODAY));
         item.episode_of = Some(crate::types::EpisodeOf {
             series_id: "s".to_string(),
             season: Some(1),
