@@ -124,6 +124,10 @@ impl StreamPrep {
         Gate::Now
     }
 
+    pub fn list_in_flight(&self, item_id: &str) -> bool {
+        self.lists_in_flight.iter().any(|id| id == item_id)
+    }
+
     pub fn list_started(&mut self, item_id: &str, now: Instant) {
         self.prune_lists(now);
         self.list_window.push(now);

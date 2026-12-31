@@ -29,6 +29,7 @@ use crate::saved_home;
 use crate::saved_series::{Reached, Target};
 use crate::server_reports::{Report, ReportSchedule};
 use crate::start_screen::StartScreen;
+use crate::stream_prep::StreamPrep;
 use crate::home_view::{
     draw_banner, draw_catalog_row, draw_continue_row, draw_poster_grid, page_message, page_title,
     BannerClick, PageMessage, CATALOG_ROW_H, NEAR_CARDS_W,
@@ -63,6 +64,7 @@ mod screens;
 pub use screens::run as run_screens;
 
 mod detail_view;
+mod prepare_ahead;
 mod series_open;
 mod settings_view;
 mod versions_view;
@@ -279,6 +281,11 @@ enum WorkerMsg {
         gen: u64,
         item_id: String,
         res: Result<Vec<StreamVersion>, String>,
+    },
+    // Carries only the open id and its outcome, never an address.
+    StreamPrepared {
+        id: u64,
+        outcome: aiostreams::PrepareOutcome,
     },
     TmdbKeyRead {
         read: u64,
@@ -503,6 +510,11 @@ pub struct StreamFastApp {
     last_versions: cache::LastVersions,
     streams_fetching_id: Option<String>,
     pending_auto_play_item_id: Option<String>,
+    // Asking versions ahead and preparing one stream; never changes what is shown.
+    prep: StreamPrep,
+    prep_list_asked: Option<String>,
+    prep_next: Option<(String, String)>,
+    prep_next_loaded_for: Option<String>,
     // Title clicked in "Continua a guardare": shows the start screen while the list
     // loads and until the first video frame (or until it is cancelled).
     start_screen: Option<StartScreen>,
@@ -851,6 +863,10 @@ impl StreamFastApp {
             },
             streams_fetching_id: None,
             pending_auto_play_item_id: None,
+            prep: StreamPrep::new(),
+            prep_list_asked: None,
+            prep_next: None,
+            prep_next_loaded_for: None,
             start_screen: None,
             active_stream_idx: None,
             player: create_player(),
@@ -1006,6 +1022,11 @@ impl StreamFastApp {
         let from_login = self.view == View::Login;
         self.episodes_fetching.clear();
         self.generation += 1;
+        self.prep.reset();
+        self.prep_list_asked = None;
+        self.prep_next = None;
+        self.prep_next_loaded_for = None;
+        self.streams_cache.clear();
         self.tmdb_searches.new_connection();
         self.manifest_loading = true;
         self.catalog_queue.clear();
@@ -1724,11 +1745,9 @@ impl StreamFastApp {
         if let Some(item) = self.items_by_id.get(&item_id).cloned() {
             if is_series(&item.media_type) {
                 self.open_series(&item.id, ctx);
-            } else {
-                // Prefetch streams silently so clicking "Riproduci" is instant.
-                self.prefetch_streams(&item.media_type, &item.id, ctx);
             }
         }
+        ctx.request_repaint();
     }
 
     fn reload_for_profile(&mut self, mut profile: Profile, ctx: &egui::Context) {
@@ -1745,6 +1764,11 @@ impl StreamFastApp {
         let account_changed = (!profile.uuid.is_empty() && profile.uuid != self.uuid)
             || matches!(profile.password.as_deref(), Some(pw) if pw != self.password);
         self.active_profile_id = Some(profile.id);
+        self.prep.reset();
+        self.prep_list_asked = None;
+        self.prep_next = None;
+        self.prep_next_loaded_for = None;
+        self.streams_cache.clear();
         if !profile.uuid.is_empty() {
             self.uuid = profile.uuid;
         }
@@ -1984,34 +2008,6 @@ impl StreamFastApp {
         }
     }
 
-    fn prefetch_streams(&mut self, media_type: &str, item_id: &str, ctx: &egui::Context) {
-        if self.streams_cache.contains_key(item_id)
-            || self.streams_fetching_id.as_deref() == Some(item_id)
-        {
-            return;
-        }
-        let Some(ref client) = self.client else {
-            return;
-        };
-        self.streams_fetching_id = Some(item_id.to_string());
-        let gen = self.generation;
-        let client = Arc::clone(client);
-        let media_type = media_type.to_string();
-        let item_id = item_id.to_string();
-        let tx = self.tx.clone();
-        let ctx = ctx.clone();
-
-        thread::spawn(move || {
-            let res = client.fetch_streams(&media_type, &item_id);
-            let _ = tx.send(WorkerMsg::StreamsLoaded {
-                gen,
-                item_id,
-                res,
-            });
-            ctx.request_repaint();
-        });
-    }
-
     fn load_streams(
         &mut self,
         media_type: &str,
@@ -2094,10 +2090,13 @@ impl StreamFastApp {
         }
         self.status_text = format!("Caricamento versioni: {label}...");
 
-        if self.streams_fetching_id.as_deref() == Some(item_id) {
+        if self.streams_fetching_id.as_deref() == Some(item_id)
+            || self.prep.list_in_flight(item_id)
+        {
             return;
         }
         self.streams_fetching_id = Some(item_id.to_string());
+        self.prep.note_user_list(Instant::now());
 
         let gen = self.generation;
         let client = Arc::clone(client);
@@ -2701,7 +2700,11 @@ impl StreamFastApp {
                 {
                     self.series_next_up_loaded(&series_id, res, ctx);
                 }
+                WorkerMsg::StreamPrepared { id, outcome } => {
+                    self.prep.open_finished(id, outcome, Instant::now());
+                }
                 WorkerMsg::StreamsLoaded { gen, item_id, res } if gen == self.generation => {
+                    self.prep.list_finished(&item_id, res.is_ok(), Instant::now());
                     if self.streams_fetching_id.as_deref() == Some(&item_id) {
                         self.streams_fetching_id = None;
                     }
@@ -2727,7 +2730,13 @@ impl StreamFastApp {
                             if is_selected || is_auto_play {
                                 self.streams_error = None;
                             }
-                            self.streams_cache.insert(item_id.clone(), streams.clone());
+                            if !streams.is_empty()
+                                || is_selected
+                                || is_auto_play
+                                || is_resume_start
+                            {
+                                self.streams_cache.insert(item_id.clone(), streams.clone());
+                            }
                             if is_resume_start {
                                 self.status_text = format!("{} versioni", streams.len());
                                 if let Some(idx) = start_index(
@@ -5453,6 +5462,7 @@ impl StreamFastApp {
             }
         }
 
+        self.step_prepare(&status, ctx);
         self.render_notice(ctx);
         self.run_pending_item_action(ctx);
         self.search_missing_pictures(ctx);
@@ -6588,6 +6598,10 @@ mod tests {
             last_versions: cache::LastVersions::new(),
             streams_fetching_id: None,
             pending_auto_play_item_id: None,
+            prep: StreamPrep::new(),
+            prep_list_asked: None,
+            prep_next: None,
+            prep_next_loaded_for: None,
             start_screen: None,
             active_stream_idx: None,
             player,

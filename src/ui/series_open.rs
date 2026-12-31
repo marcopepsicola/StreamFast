@@ -217,7 +217,7 @@ impl StreamFastApp {
         self.spawn_seasons_fetch(client, series_id, ctx);
     }
 
-    fn load_series_from_disk(&self, series_id: &str) -> Option<SavedSeries> {
+    pub(super) fn load_series_from_disk(&self, series_id: &str) -> Option<SavedSeries> {
         let dir = self.catalogs_dir.clone()?;
         let account = saved_home::account_key(&self.base_url, &self.uuid);
         saved_series::load_series_in(&dir, &account, series_id)
@@ -230,7 +230,7 @@ impl StreamFastApp {
         self.spawn_seasons_fetch(client, series_id, ctx);
     }
 
-    fn spawn_seasons_fetch(
+    pub(super) fn spawn_seasons_fetch(
         &self,
         client: Arc<crate::aiostreams::AioStreamsClient>,
         series_id: &str,
@@ -753,7 +753,7 @@ impl StreamFastApp {
         self.series_episode_list_rect = list_rect;
     }
 
-    fn episode_ref(&self, item_id: &str) -> Option<(String, u32, u32)> {
+    pub(super) fn episode_ref(&self, item_id: &str) -> Option<(String, u32, u32)> {
         for (series_id, seasons) in &self.seasons_cache {
             for season in seasons {
                 let key = format!("{series_id}:{}", season.id);
