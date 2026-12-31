@@ -928,12 +928,28 @@ impl AioStreamsClient {
         catalogs: &[CatalogRef],
         wanted: &(dyn Fn() -> bool + Sync),
     ) -> Result<Vec<CatalogItem>, String> {
+        self.search_each(query, catalogs, wanted, &|_: &[CatalogItem]| {})
+    }
+
+    /// Like `search_while`, also handing each successful non-empty catalog answer to
+    /// `on_answer` from the worker right after it arrives.
+    pub fn search_each(
+        &self,
+        query: &str,
+        catalogs: &[CatalogRef],
+        wanted: &(dyn Fn() -> bool + Sync),
+        on_answer: &(dyn Fn(&[CatalogItem]) + Sync),
+    ) -> Result<Vec<CatalogItem>, String> {
         let q = query.trim();
         if q.is_empty() {
             return Ok(Vec::new());
         }
         if self.is_jellyfin {
-            return self.jf_search(q);
+            let items = self.jf_search(q)?;
+            if !items.is_empty() {
+                on_answer(&items);
+            }
+            return Ok(items);
         }
         let answers = Mutex::new(Vec::with_capacity(catalogs.len()));
         let next = AtomicUsize::new(0);
@@ -946,6 +962,11 @@ impl AioStreamsClient {
                         break;
                     }
                     let res = self.search_catalog(q, &catalogs[index]);
+                    if let Ok(items) = &res {
+                        if !items.is_empty() {
+                            on_answer(items);
+                        }
+                    }
                     answers.lock().unwrap().push((index, res));
                 });
             }

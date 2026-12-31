@@ -1216,14 +1216,14 @@ fn tick_scene(
         "ricerca" => {
             if st.stage == 0 && manifest_loaded(app) {
                 app.search_query = "Valdoro".to_string();
-                app.trigger_search(ctx);
+                app.trigger_search(ctx, true);
                 st.stage = 1;
             }
         }
         "ricerca-vuota" => {
             if st.stage == 0 && manifest_loaded(app) {
                 app.search_query = "Zzqnessunotitolo".to_string();
-                app.trigger_search(ctx);
+                app.trigger_search(ctx, true);
                 st.stage = 1;
             }
         }

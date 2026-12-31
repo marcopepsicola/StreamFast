@@ -218,6 +218,7 @@ impl StreamFastApp {
                 cache::clear_last_versions();
             }
             self.forget_saved_images();
+            self.forget_title_index();
             self.view = View::Login;
         }
     }

@@ -93,6 +93,16 @@ impl TitleIndex {
         }
     }
 
+    /// Adds the titles of another index, leaving searches and the other state alone.
+    pub fn absorb(&mut self, other: TitleIndex) {
+        let items: Vec<CatalogItem> = other
+            .titles
+            .into_iter()
+            .map(|entry| entry.item)
+            .collect();
+        self.add(&items);
+    }
+
     /// Titles whose folded name matches the query: prefixes first, then contains.
     pub fn matches(&self, query: &str, limit: usize) -> Vec<CatalogItem> {
         let q = fold(query);
@@ -396,12 +406,38 @@ fn has_sensitive_query(url: &str) -> bool {
     let Some((_, query)) = head.split_once('?') else {
         return false;
     };
-    const WORDS: [&str; 5] = ["key", "token", "auth", "password", "secret"];
-    query.split('&').any(|part| {
-        let name = part.split_once('=').map_or(part, |(name, _)| name);
-        let lower = name.to_ascii_lowercase();
-        WORDS.iter().any(|word| lower.contains(word))
-    })
+    const WORDS: [&str; 6] = [
+        "key",
+        "token",
+        "auth",
+        "password",
+        "secret",
+        "ratingposterdb",
+    ];
+    let decoded = percent_decode(query);
+    let lower = decoded.to_ascii_lowercase();
+    WORDS.iter().any(|word| lower.contains(word))
+}
+
+/// Decodes `%XX` escapes so an encoded address inside a value is searched too.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn authority(url: &str) -> Option<&str> {
@@ -924,6 +960,48 @@ mod tests {
         assert!(loaded.is_empty());
         assert!(!path.exists(), "wrong shape file is deleted");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sensitive_query_words_are_found_in_values_and_encoded_addresses() {
+        for url in [
+            "https://cdn.example/p.jpg?url=https://other.example/x.jpg?token=abc",
+            "https://cdn.example/p.jpg?url=https%3A%2F%2Fother.example%2Fx.jpg%3Fapi_key%3Dabc",
+            "https://cdn.example/p.jpg?tag=secret-value",
+            "https://cdn.example/p.jpg?X-Api-Key=abc",
+            "https://cdn.example/p.jpg?%74oken=abc",
+            "https://cdn.example/p.jpg?fallback=https://ratingposterdb.com/x.jpg",
+            "https://cdn.example/p.jpg?host=ratingposterdb",
+        ] {
+            assert!(has_sensitive_query(url), "missed {url}");
+        }
+        for url in [
+            "https://cdn.example/p.jpg",
+            "https://cdn.example/p.jpg?w=300&h=450",
+            "https://cdn.example/p.jpg?url=https://other.example/x.jpg%3Fwidth%3D300",
+        ] {
+            assert!(!has_sensitive_query(url), "false positive {url}");
+        }
+        let scrubbed = scrub_url(Some(
+            "https://cdn.example/p.jpg?url=https%3A%2F%2Fother.example%2Fx.jpg%3Ftoken%3Dabc"
+                .into(),
+        ));
+        assert!(scrubbed.is_none(), "encoded token address kept");
+    }
+
+    #[test]
+    fn absorb_adds_titles_only() {
+        let mut other = TitleIndex::default();
+        other.add(&[item("a1", "Alpha"), item("a2", "Alps")]);
+        other.remember("alpha", vec!["a1".into()], Instant::now());
+        let mut target = TitleIndex::default();
+        target.add(&[item("t1", "Target")]);
+        target.absorb(other);
+        assert_eq!(ids(&target.matches("target", 10)), ["t1"]);
+        assert_eq!(ids(&target.matches("alps", 10)), ["a2"]);
+        assert_eq!(ids(&target.matches("alpha", 10)), ["a1"]);
+        assert!(target.past("alpha").is_none());
+        assert!(target.is_dirty());
     }
 
     #[test]

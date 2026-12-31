@@ -38,6 +38,7 @@ use crate::widgets::{
     TopBarProfile, TopBarUpdate,
 };
 use crate::title_logo::TitleLogoWaits;
+use crate::title_index::{self, TitleIndex};
 use crate::types::{
     AioConfig, AudioCodec, CatalogItem, DynamicRange, Episode, ImageRgba, LastVersion, Manifest,
     PlaybackState, PlayerStatus, Profile, Season, StreamVersion, VideoCodec,
@@ -69,6 +70,7 @@ use versions_view::draw_aiostreams_badges;
 
 const MAX_OPEN_CATALOGS: usize = 4;
 const FIRST_CATALOGS: usize = 4;
+const LOCAL_RESULTS: usize = 120;
 const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(90);
 const NOTICE_DURATION: Duration = Duration::from_secs(6);
 
@@ -183,10 +185,20 @@ enum WorkerMsg {
         res: Result<(), String>,
     },
     SearchLoaded {
+        conn: u64,
         gen: u64,
+        owner: Option<String>,
         query: String,
         res: Result<Vec<CatalogItem>, String>,
     },
+    SearchPart {
+        conn: u64,
+        gen: u64,
+        owner: Option<String>,
+        items: Vec<CatalogItem>,
+    },
+    // No gen: the saved title index matters even after a reconnection.
+    TitlesSaved,
     ImageLoaded {
         gen: u64,
         key: ImageKey,
@@ -252,6 +264,12 @@ pub struct StreamFastApp {
     search_error: Option<String>,
     search_gen: u64,
     latest_search: Arc<AtomicU64>,
+    title_index: TitleIndex,
+    title_owner: Option<String>,
+    titles_saver: Option<thread::JoinHandle<()>>,
+    titles_discard: bool,
+    titles_saved_at: Option<Instant>,
+    search_scroll_top: bool,
 
     // Overlays
     show_profile_menu: bool,
@@ -547,7 +565,7 @@ impl StreamFastApp {
             None
         };
 
-        Self {
+        let mut app = Self {
             mode,
             view: initial_view,
             nav: NavFilter::Home,
@@ -561,6 +579,12 @@ impl StreamFastApp {
             search_error: None,
             search_gen: 0,
             latest_search: Arc::new(AtomicU64::new(0)),
+            title_index: TitleIndex::default(),
+            title_owner: None,
+            titles_saver: None,
+            titles_discard: false,
+            titles_saved_at: None,
+            search_scroll_top: false,
             show_profile_menu: false,
             show_settings_modal: false,
             show_detail_modal: false,
@@ -687,7 +711,9 @@ impl StreamFastApp {
             rx,
             generation: 0,
             smoke,
-        }
+        };
+        app.open_title_index();
+        app
     }
 
     fn apply_theme(&mut self, ctx: &egui::Context) {
@@ -813,6 +839,7 @@ impl StreamFastApp {
         self.resume_positions.clear();
         self.catalog_rows.clear();
         self.page_titles.clear();
+        self.open_title_index();
         self.catalog_pages.clear();
         self.page_errors_h.clear();
         self.home_loading_h = 0.0;
@@ -826,6 +853,9 @@ impl StreamFastApp {
         self.search_submitted.clear();
         self.search_error = None;
         self.search_loading = false;
+        self.search_last_change = None;
+        self.search_gen += 1;
+        self.latest_search.store(self.search_gen, Ordering::Relaxed);
         self.clear_series_state();
         self.selected_item_id = None;
         self.streams.clear();
@@ -1023,11 +1053,118 @@ impl StreamFastApp {
         self.catalogs_dirty = false;
         if let Some(dir) = self.catalogs_dir.as_deref() {
             cache::clear_catalogs_in(dir);
+            title_index::clear_in(dir);
         }
         if self.catalogs_saver.is_some() {
             // The save still in progress would bring back the file once it ends.
             self.catalogs_discard = true;
         }
+        if self.titles_saver.is_some() {
+            // The save still in progress would bring back the titles file once it ends.
+            self.titles_discard = true;
+        }
+        self.title_index = TitleIndex::default();
+    }
+
+    fn save_title_index_if_idle(&mut self, ctx: &egui::Context) {
+        if !self.title_index.is_dirty()
+            || self.is_loading()
+            || self.search_loading
+            || self.titles_saver.is_some()
+        {
+            return;
+        }
+        let Some(dir) = self.catalogs_dir.clone() else {
+            return;
+        };
+        let Some(owner) = self.title_owner.clone() else {
+            return;
+        };
+        if let Some(at) = self.titles_saved_at {
+            let wait = Duration::from_secs(5);
+            let elapsed = at.elapsed();
+            if elapsed < wait {
+                ctx.request_repaint_after(wait - elapsed);
+                return;
+            }
+        }
+        let snapshot = self.title_index.snapshot();
+        self.titles_saved_at = Some(Instant::now());
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        self.titles_saver = Some(thread::spawn(move || {
+            snapshot.save_in(&dir, &owner);
+            let _ = tx.send(WorkerMsg::TitlesSaved);
+            ctx.request_repaint();
+        }));
+    }
+
+    /// Drops the title index and its saved files; a save in progress is discarded.
+    fn forget_title_index(&mut self) {
+        self.title_index = TitleIndex::default();
+        self.title_owner = None;
+        if let Some(dir) = self.catalogs_dir.as_deref() {
+            title_index::clear_in(dir);
+        }
+        if self.titles_saver.is_some() {
+            self.titles_discard = true;
+        }
+    }
+
+    fn open_title_index(&mut self) {
+        let owner = self
+            .active_profile_id
+            .as_ref()
+            .map(|p| title_index::owner_key(&self.base_url, &self.uuid, p));
+        let same_owner = owner == self.title_owner && owner.is_some();
+        if !same_owner {
+            let old_owner = self.title_owner.clone();
+            let old_was_some = old_owner.is_some();
+            if let Some(handle) = self.titles_saver.take() {
+                let _ = handle.join();
+            }
+            if self.titles_discard {
+                self.titles_discard = false;
+                if let Some(dir) = self.catalogs_dir.as_deref() {
+                    title_index::clear_in(dir);
+                }
+            } else if self.title_index.is_dirty() {
+                if let (Some(old), Some(dir)) =
+                    (old_owner.as_deref(), self.catalogs_dir.clone())
+                {
+                    let snapshot = self.title_index.snapshot();
+                    snapshot.save_in(&dir, old);
+                }
+            }
+            let mut loaded = match (&self.catalogs_dir, owner.as_deref()) {
+                (Some(dir), Some(key)) => title_index::load_in(dir, key),
+                _ => TitleIndex::default(),
+            };
+            if old_owner.is_none() && owner.is_some() {
+                loaded.absorb(std::mem::take(&mut self.title_index));
+            }
+            self.title_index = loaded;
+            self.title_owner = owner;
+            if old_was_some {
+                self.reset_search_for_profile();
+            }
+        }
+        for items in self.catalog_rows.values() {
+            self.title_index.add(items);
+        }
+        self.title_index.add(self.page_titles.titles(false));
+        self.title_index.add(self.page_titles.titles(true));
+    }
+
+    fn reset_search_for_profile(&mut self) {
+        self.search_query.clear();
+        self.search_submitted.clear();
+        self.search_results.clear();
+        self.search_error = None;
+        self.search_last_change = None;
+        self.search_loading = false;
+        self.search_gen += 1;
+        self.latest_search.store(self.search_gen, Ordering::Relaxed);
     }
 
     fn forget_saved_images(&mut self) {
@@ -1059,13 +1196,55 @@ impl StreamFastApp {
         });
     }
 
-    fn trigger_search(&mut self, ctx: &egui::Context) {
+    fn show_local_results(&mut self, q: &str) {
+        self.search_submitted = q.trim().to_string();
+        self.search_error = None;
+        let mut results = self.title_index.matches(q, LOCAL_RESULTS);
+        let mut seen: HashSet<String> = results.iter().map(|it| it.id.clone()).collect();
+        if let Some(past) = self.title_index.past(q) {
+            for item in past {
+                if seen.insert(item.id.clone()) {
+                    results.push(item);
+                }
+            }
+        }
+        for it in &results {
+            self.items_by_id
+                .entry(it.id.clone())
+                .or_insert_with(|| it.clone());
+        }
+        self.search_results = results;
+    }
+
+    fn merge_search_page(&mut self, items: &[CatalogItem]) {
+        for it in items {
+            self.items_by_id.insert(it.id.clone(), it.clone());
+            if let Some(existing) = self.search_results.iter_mut().find(|r| r.id == it.id) {
+                let old_poster = existing.poster.clone();
+                *existing = it.clone();
+                if existing.poster.is_none() {
+                    existing.poster = old_poster;
+                }
+            } else {
+                self.search_results.push(it.clone());
+            }
+        }
+    }
+
+    fn trigger_search(&mut self, ctx: &egui::Context, force: bool) {
         let q = self.search_query.trim().to_string();
         if q.is_empty() {
             self.search_submitted.clear();
             self.search_results.clear();
             self.search_loading = false;
             self.search_error = None;
+            return;
+        }
+        if self.search_submitted != q {
+            self.show_local_results(&q);
+        }
+        if !force && self.title_index.is_fresh(&q, Instant::now()) {
+            self.search_loading = false;
             return;
         }
         let Some(ref client) = self.client else {
@@ -1083,7 +1262,6 @@ impl StreamFastApp {
         self.search_submitted = q.clone();
         self.search_loading = true;
         self.search_error = None;
-        self.search_results.clear();
         self.show_detail_modal = false;
         self.show_versions_modal = false;
         if self.view != View::Browse {
@@ -1094,14 +1272,32 @@ impl StreamFastApp {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         let latest = Arc::clone(&self.latest_search);
+        let conn = self.generation;
+        let owner = self.title_owner.clone();
+        let owner_part = owner.clone();
+        let tx_part = tx.clone();
+        let ctx_part = ctx.clone();
         thread::spawn(move || {
             // Typing starts a new search after every 180 ms pause, and a replaced
             // search must stop asking catalogs.
-            let res = client.search_while(&q, &catalogs, &|| {
-                latest.load(Ordering::Relaxed) == sgen
-            });
+            let res = client.search_each(
+                &q,
+                &catalogs,
+                &|| latest.load(Ordering::Relaxed) == sgen,
+                &|items: &[CatalogItem]| {
+                    let _ = tx_part.send(WorkerMsg::SearchPart {
+                        conn,
+                        gen: sgen,
+                        owner: owner_part.clone(),
+                        items: items.to_vec(),
+                    });
+                    ctx_part.request_repaint();
+                },
+            );
             let _ = tx.send(WorkerMsg::SearchLoaded {
+                conn,
                 gen: sgen,
+                owner,
                 query: q,
                 res,
             });
@@ -1255,6 +1451,7 @@ impl StreamFastApp {
         self.show_profile_menu = false;
         self.save_preferences();
         if self.manifest.is_some() {
+            self.open_title_index();
             if self.client.is_some() {
                 let client = AioStreamsClient::new(self.current_config())
                     .with_image_cache(self.image_cache.clone());
@@ -1782,8 +1979,12 @@ impl StreamFastApp {
                                 self.profile_textures.insert(p.id.clone(), tex);
                             }
                         }
+                        let had_no_profile = self.active_profile_id.is_none();
                         if self.active_profile_id.is_none() {
                             self.active_profile_id = profiles.first().map(|p| p.id.clone());
+                        }
+                        if had_no_profile && self.active_profile_id.is_some() {
+                            self.open_title_index();
                         }
                         self.profiles = profiles;
                         if self.mode != AppMode::SmokeTest
@@ -1882,6 +2083,7 @@ impl StreamFastApp {
                                 items.iter().map(|it| it.id.clone()).collect();
                             self.catalog_pages.on_success(&catalog_id, 0, &ids, now);
                             self.page_titles.add(&items);
+                            self.title_index.add(&items);
                             self.catalog_errors.remove(&catalog_id);
                             for it in &items {
                                 self.items_by_id.insert(it.id.clone(), it.clone());
@@ -1913,6 +2115,7 @@ impl StreamFastApp {
                             self.catalog_pages
                                 .on_success(&catalog_id, start, &ids, now);
                             self.page_titles.add(&items);
+                            self.title_index.add(&items);
                             for it in &items {
                                 self.items_by_id
                                     .entry(it.id.clone())
@@ -1936,22 +2139,59 @@ impl StreamFastApp {
                     }
                     self.save_catalogs_if_idle(ctx);
                 }
-                WorkerMsg::SearchLoaded { gen, query, res } if gen == self.search_gen => {
-                    self.search_loading = false;
+                WorkerMsg::TitlesSaved => {
+                    self.titles_saver = None;
+                    if self.titles_discard {
+                        self.titles_discard = false;
+                        if let Some(dir) = self.catalogs_dir.as_deref() {
+                            title_index::clear_in(dir);
+                        }
+                    }
+                }
+                WorkerMsg::SearchPart {
+                    conn,
+                    gen,
+                    owner,
+                    items,
+                } => {
+                    if conn == self.generation && owner == self.title_owner {
+                        self.title_index.add(&items);
+                        if gen == self.search_gen {
+                            self.merge_search_page(&items);
+                        }
+                    }
+                }
+                WorkerMsg::SearchLoaded {
+                    conn,
+                    gen,
+                    owner,
+                    query,
+                    res,
+                } => {
+                    let live = conn == self.generation && owner == self.title_owner;
+                    let current = gen == self.search_gen;
+                    if current {
+                        self.search_loading = false;
+                    }
                     match res {
                         Ok(items) => {
-                            let mut seen: HashSet<String> =
-                                self.search_results.iter().map(|i| i.id.clone()).collect();
-                            for it in &items {
-                                self.items_by_id.insert(it.id.clone(), it.clone());
-                                if seen.insert(it.id.clone()) {
-                                    self.search_results.push(it.clone());
-                                }
+                            if live {
+                                self.title_index.add(&items);
                             }
-                            self.search_error = None;
+                            if current {
+                                if live {
+                                    self.merge_search_page(&items);
+                                    let ids: Vec<String> =
+                                        items.iter().map(|it| it.id.clone()).collect();
+                                    self.title_index.remember(&query, ids, Instant::now());
+                                }
+                                self.search_error = None;
+                            }
                         }
                         Err(e) => {
-                            self.search_error = Some(format!("Errore ricerca '{query}': {e}"));
+                            if current {
+                                self.search_error = Some(format!("Errore ricerca '{query}': {e}"));
+                            }
                         }
                     }
                 }
@@ -2549,21 +2789,18 @@ impl StreamFastApp {
         if let Some(search_resp) = resp.search {
             if search_resp.changed() {
                 self.search_last_change = Some(Instant::now());
-                let q = self.search_query.trim().to_ascii_lowercase();
-                if q.is_empty() {
+                self.search_gen += 1;
+                self.latest_search.store(self.search_gen, Ordering::Relaxed);
+                self.search_loading = false;
+                self.search_scroll_top = true;
+                let query = self.search_query.clone();
+                if query.trim().is_empty() {
                     self.search_submitted.clear();
                     self.search_results.clear();
                     self.search_error = None;
-                    self.search_loading = false;
                 } else {
-                    // Instant 0ms local results while remote AIOStreams search loads
-                    self.search_submitted = self.search_query.trim().to_string();
-                    self.search_results = self
-                        .items_by_id
-                        .values()
-                        .filter(|it| it.name.to_ascii_lowercase().contains(&q))
-                        .cloned()
-                        .collect();
+                    // Instant local results while the remote AIOStreams search loads
+                    self.show_local_results(&query);
                     self.show_detail_modal = false;
                     self.show_versions_modal = false;
                     if self.view != View::Browse {
@@ -2632,11 +2869,11 @@ impl StreamFastApp {
         }
         if submit_search {
             self.search_last_change = None;
-            self.trigger_search(ctx);
+            self.trigger_search(ctx, true);
         } else if let Some(changed_at) = self.search_last_change {
             if changed_at.elapsed() >= Duration::from_millis(180) {
                 self.search_last_change = None;
-                self.trigger_search(ctx);
+                self.trigger_search(ctx, false);
             } else {
                 ctx.request_repaint_after(Duration::from_millis(60));
             }
@@ -2791,10 +3028,15 @@ impl StreamFastApp {
         let mut home_loading_top_rel = 0.0_f32;
         let mut home_blocks_rendered = false;
 
-        let out = egui::ScrollArea::vertical()
+        let reset_scroll = std::mem::take(&mut self.search_scroll_top);
+        let mut scroll_area = egui::ScrollArea::vertical()
             .id_salt(("browse_scroll", self.nav, search_active))
             .auto_shrink([false, false])
-            .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
+            .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden);
+        if reset_scroll {
+            scroll_area = scroll_area.vertical_scroll_offset(0.0);
+        }
+        let out = scroll_area
             .show(ui, |ui| {
                 let content_top = ui.cursor().top();
                 if hero_item.is_none() {
@@ -2811,23 +3053,7 @@ impl StreamFastApp {
                     );
                     ui.add_space(16.0);
 
-                    if self.search_loading {
-                        page_message(
-                            ui,
-                            PageMessage::Loading,
-                            "Ricerca su AIOStreams...",
-                            pad,
-                        );
-                    } else if let Some(ref err) = self.search_error {
-                        page_message(ui, PageMessage::Error, err, pad);
-                    } else if self.search_results.is_empty() {
-                        page_message(
-                            ui,
-                            PageMessage::Empty,
-                            "Nessun risultato trovato.",
-                            pad,
-                        );
-                    } else {
+                    if !self.search_results.is_empty() {
                         let results = self.search_results.clone();
                         if let Some(id) = draw_poster_grid(
                             ui,
@@ -2838,6 +3064,26 @@ impl StreamFastApp {
                         ) {
                             open_detail_id = Some(id);
                         }
+                        if let Some(ref err) = self.search_error {
+                            ui.add_space(16.0);
+                            page_message(ui, PageMessage::Error, err, pad);
+                        }
+                    } else if self.search_loading || self.search_last_change.is_some() {
+                        page_message(
+                            ui,
+                            PageMessage::Loading,
+                            "Ricerca su AIOStreams...",
+                            pad,
+                        );
+                    } else if let Some(ref err) = self.search_error {
+                        page_message(ui, PageMessage::Error, err, pad);
+                    } else {
+                        page_message(
+                            ui,
+                            PageMessage::Empty,
+                            "Nessun risultato trovato.",
+                            pad,
+                        );
                     }
                     ui.add_space(28.0);
                     return;
@@ -4134,6 +4380,7 @@ impl StreamFastApp {
 
     fn draw_frame(&mut self, ctx: &egui::Context) {
         self.process_messages(ctx);
+        self.save_title_index_if_idle(ctx);
         let status = self.poll_player(ctx);
         if self.mode == AppMode::SmokeTest {
             self.step_smoke(&status, ctx);
@@ -4317,6 +4564,22 @@ impl eframe::App for StreamFastApp {
             self.catalogs_discard = false;
             if let Some(dir) = self.catalogs_dir.as_deref() {
                 cache::clear_catalogs_in(dir);
+            }
+        }
+        if let Some(handle) = self.titles_saver.take() {
+            let _ = handle.join();
+        }
+        if self.titles_discard {
+            self.titles_discard = false;
+            if let Some(dir) = self.catalogs_dir.as_deref() {
+                title_index::clear_in(dir);
+            }
+        } else if self.title_index.is_dirty() {
+            if let (Some(dir), Some(owner)) =
+                (self.catalogs_dir.clone(), self.title_owner.clone())
+            {
+                let snapshot = self.title_index.snapshot();
+                snapshot.save_in(&dir, &owner);
             }
         }
         if self.active_playback_item_id.is_some() {
@@ -5179,6 +5442,12 @@ mod tests {
             search_error: None,
             search_gen: 0,
             latest_search: Arc::new(AtomicU64::new(0)),
+            title_index: TitleIndex::default(),
+            title_owner: None,
+            titles_saver: None,
+            titles_discard: false,
+            titles_saved_at: None,
+            search_scroll_top: false,
             show_profile_menu: false,
             show_settings_modal: false,
             show_detail_modal: false,
@@ -9240,7 +9509,7 @@ mod tests {
         let ctx = egui::Context::default();
 
         app.search_query = "due parole".into();
-        app.trigger_search(&ctx);
+        app.trigger_search(&ctx, true);
         let deadline = Instant::now() + Duration::from_secs(10);
         while app.search_loading && Instant::now() < deadline {
             app.process_messages(&ctx);
@@ -9278,7 +9547,7 @@ mod tests {
         let ctx = egui::Context::default();
 
         app.search_query = "uno".into();
-        app.trigger_search(&ctx);
+        app.trigger_search(&ctx, true);
         let first_deadline = Instant::now() + Duration::from_secs(10);
         while !server
             .recorded()
@@ -9297,7 +9566,7 @@ mod tests {
         );
 
         app.search_query = "due".into();
-        app.trigger_search(&ctx);
+        app.trigger_search(&ctx, true);
         let deadline = Instant::now() + Duration::from_secs(10);
         while app.search_loading && Instant::now() < deadline {
             app.process_messages(&ctx);
@@ -17284,4 +17553,5 @@ mod tests {
     mod pages_look;
     mod access_pages;
     mod player_controls;
+    mod instant_search;
 }

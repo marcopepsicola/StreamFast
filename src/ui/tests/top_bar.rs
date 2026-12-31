@@ -255,22 +255,18 @@ fn test_typing_search_filters_at_once_and_enter_submits() {
     crate::theme::load_fonts(&ctx);
     let size = Vec2::new(900.0, 560.0);
     let mut app = make_home_app(vec![], vec![]);
-    app.items_by_id.insert(
-        "i1".into(),
+    app.title_index.add(&[
         CatalogItem {
             id: "i1".into(),
             name: "Film Alpha".into(),
             ..Default::default()
         },
-    );
-    app.items_by_id.insert(
-        "i2".into(),
         CatalogItem {
             id: "i2".into(),
             name: "Serie Beta".into(),
             ..Default::default()
         },
-    );
+    ]);
     app.view = View::Login;
 
     // Focus the search field by clicking its hint.
