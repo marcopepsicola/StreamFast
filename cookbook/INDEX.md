@@ -58,3 +58,4 @@ C0055 | Home drawn from disk at start, refreshed without moving under the mouse 
 C0056 | Series sheet opened on the episode reached, late answers never undo the user | series,seasons,episodes,cache,ui,concurrency,profiles,test | 2026-12-31 | 2.5/T15 | -
 C0057 | Prepare a debrid stream ahead of Play within AIOStreams and TorBox limits | streams,aiostreams,torbox,http,rate-limit,test | 2026-12-31 | 2.5/T14 | -
 C0058 | Side by side before and after pictures; album scenes overwritten by background answers; close button lost in a scrolled window | ui,egui,screenshot,verify,scroll | 2026-12-31 | 2.5/T10 | -
+C0059 | A UI test that fails now and then: wait for every server message it asserts | test,flaky,race,ui,mock | 2026-12-31 | 2.5/T11 | -
