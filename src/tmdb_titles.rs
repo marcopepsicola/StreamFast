@@ -9,17 +9,6 @@ use crate::aiostreams::percent_encode;
 use crate::tmdb_search::{valid_file_path, valid_imdb_id, valid_tmdb_id, Fetched, TmdbClient};
 use crate::types::{CatalogItem, TmdbFilters};
 
-/// Languages TMDB reports for titles the user asked never to see.
-const EXCLUDED_LANGUAGES: &[&str] = &[
-    "hi", "ta", "te", "ml", "kn", "bn", "mr", "pa", "gu", "or", "as", "ur",
-];
-
-/// A title with fewer votes than this and low popularity is little known.
-const MIN_VOTES: i64 = 20;
-
-/// A title with popularity below this and few votes is little known.
-const MIN_POPULARITY: f64 = 3.0;
-
 const MAX_REMEMBERED: usize = 2000;
 const MAX_DETAILS_OPEN: usize = 6;
 
@@ -122,12 +111,6 @@ fn valid_date(s: &str) -> bool {
         && b[8..].iter().all(|c| c.is_ascii_digit())
 }
 
-fn is_excluded_language(lang: &str) -> bool {
-    EXCLUDED_LANGUAGES
-        .iter()
-        .any(|code| code.eq_ignore_ascii_case(lang))
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Details {
     imdb_id: Option<String>,
@@ -169,7 +152,7 @@ impl TitleSearch {
         client: &TmdbClient,
         query: &str,
         jellyfin: bool,
-        filters: TmdbFilters,
+        filters: &TmdbFilters,
         today: &str,
         wanted: &(dyn Fn() -> bool + Sync),
         on_item: &(dyn Fn(CatalogItem) + Sync),
@@ -336,7 +319,7 @@ enum Slot {
     Settled(Option<Details>),
 }
 
-fn search_candidate(raw: &Value, filters: TmdbFilters, today: &str) -> Option<Candidate> {
+fn search_candidate(raw: &Value, filters: &TmdbFilters, today: &str) -> Option<Candidate> {
     let media_type = raw.get("media_type").and_then(Value::as_str)?;
     let series = match media_type {
         "movie" => false,
@@ -355,11 +338,18 @@ fn search_candidate(raw: &Value, filters: TmdbFilters, today: &str) -> Option<Ca
     if !valid_tmdb_id(&tmdb_id) {
         return None;
     }
-    let lang = raw.get("original_language").and_then(Value::as_str);
-    if filters.languages && lang.is_some_and(is_excluded_language) {
-        return None;
+    if let Some(lang) = raw.get("original_language").and_then(Value::as_str) {
+        if filters
+            .excluded_languages
+            .iter()
+            .any(|code| code.eq_ignore_ascii_case(lang))
+        {
+            return None;
+        }
     }
-    if filters.little_known {
+    let check_votes = filters.min_votes > 0;
+    let check_popularity = filters.min_popularity > 0;
+    if check_votes || check_popularity {
         let votes = raw
             .get("vote_count")
             .and_then(Value::as_f64)
@@ -368,12 +358,46 @@ fn search_candidate(raw: &Value, filters: TmdbFilters, today: &str) -> Option<Ca
             .get("popularity")
             .and_then(Value::as_f64)
             .unwrap_or(0.0);
-        if votes < MIN_VOTES as f64 && popularity < MIN_POPULARITY {
+        let reaches_votes = check_votes && votes >= f64::from(filters.min_votes);
+        let reaches_popularity =
+            check_popularity && popularity >= f64::from(filters.min_popularity);
+        if !reaches_votes && !reaches_popularity {
             return None;
         }
     }
+    if filters.min_rating_tenths > 0 {
+        let rating = raw
+            .get("vote_average")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        if rating < f64::from(filters.min_rating_tenths) / 10.0 {
+            return None;
+        }
+    }
+    let date_key = if series { "first_air_date" } else { "release_date" };
+    if filters.year_from.is_some() || filters.year_to.is_some() {
+        let date = raw.get(date_key).and_then(Value::as_str).unwrap_or("");
+        if !valid_date(date) {
+            return None;
+        }
+        let year: u16 = date[..4].parse().ok()?;
+        if filters.year_from.is_some_and(|from| year < from)
+            || filters.year_to.is_some_and(|to| year > to)
+        {
+            return None;
+        }
+    }
+    if !filters.excluded_genres.is_empty() {
+        if let Some(genres) = raw.get("genre_ids").and_then(Value::as_array) {
+            if genres.iter().any(|g| {
+                g.as_u64()
+                    .is_some_and(|id| filters.excluded_genres.contains(&(id as u32)))
+            }) {
+                return None;
+            }
+        }
+    }
     if filters.unreleased {
-        let date_key = if series { "first_air_date" } else { "release_date" };
         let date = raw.get(date_key).and_then(Value::as_str).unwrap_or("");
         if !valid_date(date) || date > today {
             return None;
@@ -447,7 +471,7 @@ fn build_item(
     candidate: &Candidate,
     details: &Details,
     jellyfin: bool,
-    filters: TmdbFilters,
+    filters: &TmdbFilters,
     images: &str,
 ) -> Option<CatalogItem> {
     if filters.never_in_italy && !candidate.series && details.released_in_italy == Some(false) {
@@ -504,7 +528,7 @@ fn flush_prefix(
     next: &mut usize,
     candidates: &[Candidate],
     jellyfin: bool,
-    filters: TmdbFilters,
+    filters: &TmdbFilters,
     images: &str,
     wanted: &(dyn Fn() -> bool + Sync),
     on_item: &(dyn Fn(CatalogItem) + Sync),
@@ -666,6 +690,7 @@ mod tests {
     use crate::tmdb::{from_user_answer, TmdbKey, TmdbKeyState};
     use crate::tmdb_search::TmdbHosts;
     use serde_json::json;
+    use std::collections::BTreeSet;
     use std::io::{BufRead, BufReader, Write as IoWrite};
     use std::net::{SocketAddr, TcpListener, TcpStream};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1080,7 +1105,7 @@ mod tests {
             client,
             query,
             jellyfin,
-            filters,
+            &filters,
             today,
             &|| true,
             &|item| items.lock().unwrap().push(item),
@@ -1251,17 +1276,14 @@ mod tests {
         let client = server_client(&server, Some("key"), None);
         let search = TitleSearch::new();
 
-        let on = TmdbFilters {
-            languages: true,
-            ..Default::default()
-        };
+        let on = TmdbFilters::default();
         let (end, items) = search_once(&client, &search, "q", false, on, "2025-01-01");
         assert_eq!(end, SearchEnd::Done);
         assert!(items.is_empty());
         assert_eq!(server.detail_requests(), 0);
 
         let off = TmdbFilters {
-            languages: false,
+            excluded_languages: BTreeSet::new(),
             ..Default::default()
         };
         let (end, items) = search_once(&client, &search, "q", false, off, "2025-01-01");
@@ -1294,10 +1316,7 @@ mod tests {
         let client = server_client(&server, Some("key"), None);
 
         let search = TitleSearch::new();
-        let on = TmdbFilters {
-            little_known: true,
-            ..Default::default()
-        };
+        let on = TmdbFilters::default();
         let (end, items) = search_once(&client, &search, "q", false, on, "2025-01-01");
         assert_eq!(end, SearchEnd::Done);
         let names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
@@ -1307,7 +1326,8 @@ mod tests {
         server.clear_requests();
         let search = TitleSearch::new();
         let off = TmdbFilters {
-            little_known: false,
+            min_votes: 0,
+            min_popularity: 0,
             ..Default::default()
         };
         let (end, items) = search_once(&client, &search, "q", false, off, "2025-01-01");
@@ -1463,16 +1483,218 @@ mod tests {
         let client = server_client(&server, Some("key"), None);
         let search = TitleSearch::new();
         let filters = TmdbFilters {
-            languages: false,
-            little_known: false,
+            excluded_languages: BTreeSet::new(),
+            min_votes: 0,
+            min_popularity: 0,
             unreleased: false,
             never_in_italy: false,
+            ..Default::default()
         };
         let (end, items) = search_once(&client, &search, "q", false, filters, "2025-01-01");
         assert_eq!(end, SearchEnd::Done);
         let names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
         assert_eq!(names, vec!["Tieni"]);
         assert_eq!(server.detail_requests(), 1);
+    }
+
+    #[test]
+    fn votes_threshold_alone_hides_popular_title_with_few_votes() {
+        let server = TestServer::start();
+        let entries = vec![
+            movie(400, "Poco votato", "en", 100, 1000.0, "2020-01-01"),
+            movie(401, "Molto votato", "en", 300, 0.0, "2020-01-01"),
+        ];
+        server.route(
+            "/3/search/multi",
+            200,
+            json!({"results": entries}).to_string(),
+        );
+        server.route("/3/movie/400", 200, movie_details("tt0400000", "en", &["IT"]));
+        server.route("/3/movie/401", 200, movie_details("tt0400001", "en", &["IT"]));
+        let client = server_client(&server, Some("key"), None);
+        let search = TitleSearch::new();
+        let filters = TmdbFilters {
+            min_votes: 200,
+            min_popularity: 0,
+            ..Default::default()
+        };
+        let (end, items) = search_once(&client, &search, "q", false, filters, "2025-01-01");
+        assert_eq!(end, SearchEnd::Done);
+        let names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, vec!["Molto votato"]);
+        assert_eq!(server.detail_requests(), 1);
+    }
+
+    #[test]
+    fn zero_vote_and_popularity_thresholds_hide_nothing() {
+        let server = TestServer::start();
+        server.route(
+            "/3/search/multi",
+            200,
+            json!({"results": [movie(402, "Zero", "en", 0, 0.0, "2020-01-01")]}).to_string(),
+        );
+        server.route("/3/movie/402", 200, movie_details("tt0402000", "en", &["IT"]));
+        let client = server_client(&server, Some("key"), None);
+        let search = TitleSearch::new();
+        let filters = TmdbFilters {
+            min_votes: 0,
+            min_popularity: 0,
+            ..Default::default()
+        };
+        let (end, items) = search_once(&client, &search, "q", false, filters, "2025-01-01");
+        assert_eq!(end, SearchEnd::Done);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].name, "Zero");
+        assert_eq!(server.detail_requests(), 1);
+    }
+
+    #[test]
+    fn rating_filter_keeps_threshold_and_hides_lower_or_unvoted_titles() {
+        let server = TestServer::start();
+        let mut low = movie(403, "Basso", "en", 100, 10.0, "2020-01-01");
+        low["vote_average"] = json!(6.9);
+        let mut exact = movie(404, "Esatto", "en", 100, 10.0, "2020-01-01");
+        exact["vote_average"] = json!(7.0);
+        let unvoted = movie(405, "Senza voti", "en", 100, 10.0, "2020-01-01");
+        server.route(
+            "/3/search/multi",
+            200,
+            json!({"results": [low, exact, unvoted]}).to_string(),
+        );
+        for id in 403..=405u64 {
+            let imdb = format!("tt{:07}", 4_030_000 + (id - 403));
+            server.route(&format!("/3/movie/{id}"), 200, movie_details(&imdb, "en", &["IT"]));
+        }
+        let client = server_client(&server, Some("key"), None);
+        let search = TitleSearch::new();
+        let filters = TmdbFilters {
+            min_rating_tenths: 70,
+            ..Default::default()
+        };
+        let (end, items) = search_once(&client, &search, "q", false, filters, "2025-01-01");
+        assert_eq!(end, SearchEnd::Done);
+        let names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, vec!["Esatto"]);
+        assert_eq!(server.detail_requests(), 1);
+    }
+
+    #[test]
+    fn year_filter_keeps_both_ends_hides_dateless_and_judges_series_by_first_air_date() {
+        let server = TestServer::start();
+        let mut dateless = movie(414, "Senza data", "en", 100, 10.0, "");
+        dateless.as_object_mut().unwrap().remove("release_date");
+        let mut series = tv(415, "Serie", "en", 100, 10.0, "1995-01-01");
+        series["release_date"] = json!("1980-01-01");
+        let entries = vec![
+            movie(410, "Prima del limite", "en", 100, 10.0, "1989-12-31"),
+            movie(411, "Dal limite", "en", 100, 10.0, "1990-01-01"),
+            series,
+            movie(412, "Al limite", "en", 100, 10.0, "2000-12-31"),
+            movie(413, "Dopo il limite", "en", 100, 10.0, "2001-01-01"),
+            dateless,
+        ];
+        server.route(
+            "/3/search/multi",
+            200,
+            json!({"results": entries}).to_string(),
+        );
+        for id in 410..=414u64 {
+            let imdb = format!("tt{:07}", 4_100_000 + (id - 410));
+            server.route(&format!("/3/movie/{id}"), 200, movie_details(&imdb, "en", &["IT"]));
+        }
+        server.route("/3/tv/415", 200, series_details("tt0415000"));
+        let client = server_client(&server, Some("key"), None);
+
+        let both = TmdbFilters {
+            year_from: Some(1990),
+            year_to: Some(2000),
+            ..Default::default()
+        };
+        let (end, items) = search_once(&client, &TitleSearch::new(), "q", false, both, "2025-01-01");
+        assert_eq!(end, SearchEnd::Done);
+        let names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, vec!["Dal limite", "Serie", "Al limite"]);
+
+        let from = TmdbFilters {
+            year_from: Some(2001),
+            ..Default::default()
+        };
+        let (end, items) = search_once(&client, &TitleSearch::new(), "q", false, from, "2025-01-01");
+        assert_eq!(end, SearchEnd::Done);
+        let names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, vec!["Dopo il limite"]);
+
+        let to = TmdbFilters {
+            year_to: Some(1989),
+            ..Default::default()
+        };
+        let (end, items) = search_once(&client, &TitleSearch::new(), "q", false, to, "2025-01-01");
+        assert_eq!(end, SearchEnd::Done);
+        let names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, vec!["Prima del limite"]);
+    }
+
+    #[test]
+    fn genre_filter_hides_excluded_genre_and_keeps_titles_without_genre_ids() {
+        let server = TestServer::start();
+        let mut horror = movie(420, "Con genere escluso", "en", 100, 10.0, "2020-01-01");
+        horror["genre_ids"] = json!([18, 27]);
+        let mut drama = movie(421, "Senza genere escluso", "en", 100, 10.0, "2020-01-01");
+        drama["genre_ids"] = json!([18]);
+        let missing = movie(422, "Senza generi", "en", 100, 10.0, "2020-01-01");
+        server.route(
+            "/3/search/multi",
+            200,
+            json!({"results": [horror, drama, missing]}).to_string(),
+        );
+        for id in 420..=422u64 {
+            let imdb = format!("tt{:07}", 4_200_000 + (id - 420));
+            server.route(&format!("/3/movie/{id}"), 200, movie_details(&imdb, "en", &["IT"]));
+        }
+        let client = server_client(&server, Some("key"), None);
+        let search = TitleSearch::new();
+        let filters = TmdbFilters {
+            excluded_genres: BTreeSet::from([27]),
+            ..Default::default()
+        };
+        let (end, items) = search_once(&client, &search, "q", false, filters, "2025-01-01");
+        assert_eq!(end, SearchEnd::Done);
+        let names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, vec!["Senza genere escluso", "Senza generi"]);
+        assert_eq!(server.detail_requests(), 2);
+    }
+
+    #[test]
+    fn default_filters_hide_19_votes_and_2_99_popularity_but_keep_both_edges() {
+        let server = TestServer::start();
+        let entries = vec![
+            movie(430, "Sotto soglia", "en", 19, 2.99, "2020-01-01"),
+            movie(431, "Venti voti", "en", 20, 2.99, "2020-01-01"),
+            movie(432, "Popolarita tre", "en", 19, 3.0, "2020-01-01"),
+        ];
+        server.route(
+            "/3/search/multi",
+            200,
+            json!({"results": entries}).to_string(),
+        );
+        for id in 430..=432u64 {
+            let imdb = format!("tt{:07}", 4_300_000 + (id - 430));
+            server.route(&format!("/3/movie/{id}"), 200, movie_details(&imdb, "en", &["IT"]));
+        }
+        let client = server_client(&server, Some("key"), None);
+        let search = TitleSearch::new();
+        let (end, items) = search_once(
+            &client,
+            &search,
+            "q",
+            false,
+            TmdbFilters::default(),
+            "2025-01-01",
+        );
+        assert_eq!(end, SearchEnd::Done);
+        let names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, vec!["Venti voti", "Popolarita tre"]);
+        assert_eq!(server.detail_requests(), 2);
     }
 
     #[test]
@@ -1626,7 +1848,7 @@ mod tests {
                     &client,
                     "q",
                     false,
-                    TmdbFilters::default(),
+                    &TmdbFilters::default(),
                     "2025-01-01",
                     &|| true,
                     &|item| names_thread.lock().unwrap().push(item.name),
@@ -1669,7 +1891,7 @@ mod tests {
                     &client,
                     "q",
                     false,
-                    TmdbFilters::default(),
+                    &TmdbFilters::default(),
                     "2025-01-01",
                     &|| true,
                     &|item| {
@@ -1712,7 +1934,7 @@ mod tests {
             &client,
             "q",
             false,
-            TmdbFilters::default(),
+            &TmdbFilters::default(),
             "2025-01-01",
             &|| wanted.load(Ordering::SeqCst),
             &|item| {
@@ -1756,7 +1978,7 @@ mod tests {
                     &client,
                     "q",
                     false,
-                    TmdbFilters::default(),
+                    &TmdbFilters::default(),
                     "2025-01-01",
                     &|| wanted_thread.load(Ordering::SeqCst),
                     &|item| names_thread.lock().unwrap().push(item.name),
@@ -1799,7 +2021,7 @@ mod tests {
                     &client,
                     "q",
                     false,
-                    TmdbFilters::default(),
+                    &TmdbFilters::default(),
                     "2025-01-01",
                     &|| true,
                     &|item| {
@@ -1837,7 +2059,7 @@ mod tests {
             &client,
             "q",
             false,
-            TmdbFilters::default(),
+            &TmdbFilters::default(),
             "2025-01-01",
             &|| true,
             &|item| items.lock().unwrap().push(item),
@@ -1874,7 +2096,7 @@ mod tests {
                     &client,
                     "q",
                     false,
-                    TmdbFilters::default(),
+                    &TmdbFilters::default(),
                     "2025-01-01",
                     &|| true,
                     &|item| {
@@ -1973,7 +2195,7 @@ mod tests {
                     &client,
                     "q",
                     false,
-                    TmdbFilters::default(),
+                    &TmdbFilters::default(),
                     "2025-01-01",
                     &|| true,
                     &|item| names_thread.lock().unwrap().push(item.name),

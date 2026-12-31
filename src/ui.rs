@@ -999,7 +999,7 @@ impl StreamFastApp {
             default_volume: Some(self.default_volume),
             poster_labels_enabled: Some(self.poster_labels_enabled),
             prepare_ahead: Some(self.prepare_ahead),
-            tmdb_filters: self.tmdb_filters,
+            tmdb_filters: self.tmdb_filters.clone(),
         }
     }
 
@@ -1868,7 +1868,7 @@ impl StreamFastApp {
             return;
         }
         let query = q.to_string();
-        let filters = self.tmdb_filters;
+        let filters = self.tmdb_filters.clone();
         let day = today();
         let latest = Arc::clone(&self.latest_search);
         let tx = self.tx.clone();
@@ -1886,7 +1886,7 @@ impl StreamFastApp {
                     &tmdb_client,
                     &query,
                     jellyfin,
-                    filters,
+                    &filters,
                     &day,
                     &wanted,
                     &|item| {
@@ -1898,7 +1898,7 @@ impl StreamFastApp {
                             gen: sgen,
                             owner: owner.clone(),
                             read,
-                            filters,
+                            filters: filters.clone(),
                             item,
                         });
                         ctx.request_repaint();

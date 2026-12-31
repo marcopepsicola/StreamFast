@@ -11,6 +11,7 @@ use crate::title_index::TitleIndex;
 use crate::tmdb::{
     state_text, TmdbKeyState, ATTRIBUTION, ATTRIBUTION_IT, KEY_MEMORY, KEY_PURPOSE, KEY_WHERE,
 };
+use crate::types::INDIAN_LANGUAGES;
 use crate::updater;
 use crate::widgets::{
     check_box, loading_line, plain_icon_button, primary_button, secondary_button, section_header,
@@ -444,18 +445,41 @@ impl StreamFastApp {
                     );
                 }
                 let mut filters_changed = false;
-                filters_changed |= check_box(
+                let mut indian_languages = INDIAN_LANGUAGES
+                    .iter()
+                    .all(|code| self.tmdb_filters.excluded_languages.contains(*code));
+                if check_box(
                     ui,
-                    &mut self.tmdb_filters.languages,
+                    &mut indian_languages,
                     "Nascondi film e serie in lingue indiane",
                 )
-                .changed();
-                filters_changed |= check_box(
+                .changed()
+                {
+                    for code in INDIAN_LANGUAGES {
+                        if indian_languages {
+                            self.tmdb_filters
+                                .excluded_languages
+                                .insert((*code).to_string());
+                        } else {
+                            self.tmdb_filters.excluded_languages.remove(*code);
+                        }
+                    }
+                    filters_changed = true;
+                }
+                let mut little_known =
+                    self.tmdb_filters.min_votes > 0 || self.tmdb_filters.min_popularity > 0;
+                if check_box(
                     ui,
-                    &mut self.tmdb_filters.little_known,
+                    &mut little_known,
                     "Nascondi i titoli poco conosciuti",
                 )
-                .changed();
+                .changed()
+                {
+                    let (votes, popularity) = if little_known { (20, 3) } else { (0, 0) };
+                    self.tmdb_filters.min_votes = votes;
+                    self.tmdb_filters.min_popularity = popularity;
+                    filters_changed = true;
+                }
                 filters_changed |= check_box(
                     ui,
                     &mut self.tmdb_filters.unreleased,

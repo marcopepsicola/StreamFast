@@ -6,3 +6,4 @@ I32 | R93 Prima di pianificare R92: provare se un titolo TMDB fuori dai catalogh
 I33 | R95 Open source: GPL-3.0 (licenza libmpv da verificare), licenza Inter, README pubblico, repository nuovo e pulito con i | 2026-12-31 | deferred:gen3 | phase-ends/current/discussions/inbox-20261231-114903.md
 I34 | R98 Esperimento "video di una versione, audio di un'altra" con spostamento manuale, se gli interessa -> Gen 3 | 2026-12-31 | deferred:gen3 | phase-ends/current/discussions/inbox-20261231-114903.md
 I35 | R100 Sottotitoli cercati dall'app senza chiavi (addon OpenSubtitles di Stremio, uso da verificare), lingua, ritardo manu | 2026-12-31 | deferred:gen3 | phase-ends/current/discussions/inbox-20261231-114903.md
+I36 | Temi stagionali automatici per data (Halloween, estate, Natale, autunno), disattivabili dalle Impostazioni: colori, neve | 2026-12-31 | deferred:gen3 | phase-ends/current/discussions/inbox-20261231-144820.md

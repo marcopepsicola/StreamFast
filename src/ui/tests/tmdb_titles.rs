@@ -839,15 +839,17 @@ fn filter_checkboxes_work_on_an_open_search_and_survive_save_and_load() {
             && !a.search_loading
             && !a.tmdb_searching
     }));
-    assert!(!app.tmdb_filters.languages);
-    assert!(app.tmdb_filters.little_known);
+    assert!(app.tmdb_filters.excluded_languages.is_empty());
+    assert_eq!(app.tmdb_filters.min_votes, 20);
+    assert_eq!(app.tmdb_filters.min_popularity, 3);
     let dir = temp_dir("tmdb_filters");
     let path = dir.join("config.json");
     crate::config::save_config_at(&path, &app.current_config()).expect("save config");
     let loaded = crate::config::load_config_at(&path).expect("load config");
     assert_eq!(loaded.tmdb_filters, app.tmdb_filters);
-    assert!(!loaded.tmdb_filters.languages);
-    assert!(loaded.tmdb_filters.little_known);
+    assert!(loaded.tmdb_filters.excluded_languages.is_empty());
+    assert_eq!(loaded.tmdb_filters.min_votes, 20);
+    assert_eq!(loaded.tmdb_filters.min_popularity, 3);
     assert!(loaded.tmdb_filters.unreleased);
     assert!(loaded.tmdb_filters.never_in_italy);
     let _ = std::fs::remove_dir_all(&dir);
@@ -1230,7 +1232,7 @@ fn tmdb_answers_asked_with_other_filters_do_not_enter_the_page_or_the_memory() {
     let ctx = egui::Context::default();
     let mut app = make_home_app(vec![], vec![]);
     app.search_submitted = "alfa".into();
-    let old = app.tmdb_filters;
+    let old = app.tmdb_filters.clone();
     let send = |app: &StreamFastApp, filters: crate::types::TmdbFilters| {
         app.tx
             .send(WorkerMsg::TmdbTitle {
@@ -1253,7 +1255,7 @@ fn tmdb_answers_asked_with_other_filters_do_not_enter_the_page_or_the_memory() {
     app.process_messages(&ctx);
     assert!(app.search_results.is_empty());
     assert!(app.tmdb_index.is_empty());
-    let current = app.tmdb_filters;
+    let current = app.tmdb_filters.clone();
     send(&app, current);
     app.process_messages(&ctx);
     assert_eq!(app.search_results.len(), 1);

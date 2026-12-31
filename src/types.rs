@@ -1,10 +1,22 @@
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+/// Languages TMDB reports for titles the user asked never to see.
+pub const INDIAN_LANGUAGES: &[&str] = &[
+    "hi", "ta", "te", "ml", "kn", "bn", "mr", "pa", "gu", "or", "as", "ur",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "TmdbFiltersRepr")]
 pub struct TmdbFilters {
-    pub languages: bool,
-    pub little_known: bool,
+    pub min_rating_tenths: u8,
+    pub min_votes: u32,
+    pub min_popularity: u32,
+    pub year_from: Option<u16>,
+    pub year_to: Option<u16>,
+    pub excluded_languages: BTreeSet<String>,
+    pub excluded_genres: BTreeSet<u32>,
     pub unreleased: bool,
     pub never_in_italy: bool,
 }
@@ -12,10 +24,59 @@ pub struct TmdbFilters {
 impl Default for TmdbFilters {
     fn default() -> Self {
         Self {
-            languages: true,
-            little_known: true,
+            min_rating_tenths: 0,
+            min_votes: 20,
+            min_popularity: 3,
+            year_from: None,
+            year_to: None,
+            excluded_languages: INDIAN_LANGUAGES.iter().map(|c| c.to_string()).collect(),
+            excluded_genres: BTreeSet::new(),
             unreleased: true,
             never_in_italy: true,
+        }
+    }
+}
+
+/// Deserializes both the current filter fields and the older `languages` and
+/// `little_known` booleans.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct TmdbFiltersRepr {
+    min_rating_tenths: Option<u8>,
+    min_votes: Option<u32>,
+    min_popularity: Option<u32>,
+    year_from: Option<u16>,
+    year_to: Option<u16>,
+    excluded_languages: Option<BTreeSet<String>>,
+    excluded_genres: Option<BTreeSet<u32>>,
+    unreleased: Option<bool>,
+    never_in_italy: Option<bool>,
+    languages: Option<bool>,
+    little_known: Option<bool>,
+}
+
+impl From<TmdbFiltersRepr> for TmdbFilters {
+    fn from(r: TmdbFiltersRepr) -> Self {
+        let d = TmdbFilters::default();
+        let old_known = r.little_known == Some(false);
+        Self {
+            min_rating_tenths: r.min_rating_tenths.unwrap_or(d.min_rating_tenths),
+            min_votes: r
+                .min_votes
+                .unwrap_or(if old_known { 0 } else { d.min_votes }),
+            min_popularity: r
+                .min_popularity
+                .unwrap_or(if old_known { 0 } else { d.min_popularity }),
+            year_from: r.year_from,
+            year_to: r.year_to,
+            excluded_languages: r.excluded_languages.unwrap_or(if r.languages == Some(false) {
+                BTreeSet::new()
+            } else {
+                d.excluded_languages
+            }),
+            excluded_genres: r.excluded_genres.unwrap_or(d.excluded_genres),
+            unreleased: r.unreleased.unwrap_or(d.unreleased),
+            never_in_italy: r.never_in_italy.unwrap_or(d.never_in_italy),
         }
     }
 }

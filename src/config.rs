@@ -203,8 +203,9 @@ mod tests {
     }
 
     #[test]
-    fn test_tmdb_filters_absent_loads_all_true_and_false_roundtrips() {
+    fn tmdb_filters_absent_gives_defaults_and_every_field_roundtrips() {
         use crate::types::TmdbFilters;
+        use std::collections::BTreeSet;
         let base = std::env::var_os("STREAMFAST_TEST_TMPDIR")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
@@ -227,29 +228,93 @@ mod tests {
         .unwrap();
 
         let old = load_config_at(&path).expect("old config should load");
-        assert_eq!(
-            old.tmdb_filters,
-            TmdbFilters {
-                languages: true,
-                little_known: true,
-                unreleased: true,
-                never_in_italy: true,
-            }
-        );
+        assert_eq!(old.tmdb_filters, TmdbFilters::default());
 
+        let changed = TmdbFilters {
+            min_rating_tenths: 75,
+            min_votes: 250,
+            min_popularity: 40,
+            year_from: Some(1990),
+            year_to: Some(2024),
+            excluded_languages: BTreeSet::from(["fr".to_string(), "de".to_string()]),
+            excluded_genres: BTreeSet::from([27, 53]),
+            unreleased: false,
+            never_in_italy: false,
+        };
         let saved = AioConfig {
-            tmdb_filters: TmdbFilters {
-                languages: false,
-                ..old.tmdb_filters
-            },
+            tmdb_filters: changed.clone(),
             ..old
         };
         save_config_at(&path, &saved).unwrap();
         let loaded = load_config_at(&path).expect("saved config should load");
-        assert!(!loaded.tmdb_filters.languages);
-        assert!(loaded.tmdb_filters.little_known);
-        assert!(loaded.tmdb_filters.unreleased);
-        assert!(loaded.tmdb_filters.never_in_italy);
+        assert_eq!(loaded.tmdb_filters, changed);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("\"languages\""));
+        assert!(!text.contains("\"little_known\""));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_tmdb_filter_booleans_convert_to_values() {
+        use crate::types::TmdbFilters;
+        use std::collections::BTreeSet;
+        let base = std::env::var_os("STREAMFAST_TEST_TMPDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = base.join(format!(
+            "sf_cfg_{}_{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let path = dir.join("config.json");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            &path,
+            r#"{
+                "base_url": "https://example.com/jellyfin",
+                "uuid": "user4",
+                "password": "pw4",
+                "active_profile_id": "prof4",
+                "tmdb_filters": {
+                    "languages": false,
+                    "little_known": false,
+                    "unreleased": false,
+                    "never_in_italy": true
+                }
+            }"#,
+        )
+        .unwrap();
+        let loaded = load_config_at(&path).expect("old filters should load");
+        assert_eq!(
+            loaded.tmdb_filters,
+            TmdbFilters {
+                min_votes: 0,
+                min_popularity: 0,
+                excluded_languages: BTreeSet::new(),
+                unreleased: false,
+                never_in_italy: true,
+                ..TmdbFilters::default()
+            }
+        );
+
+        fs::write(
+            &path,
+            r#"{
+                "base_url": "https://example.com/jellyfin",
+                "uuid": "user4",
+                "password": "pw4",
+                "active_profile_id": "prof4",
+                "tmdb_filters": {
+                    "languages": true,
+                    "little_known": true,
+                    "unreleased": true,
+                    "never_in_italy": true
+                }
+            }"#,
+        )
+        .unwrap();
+        let loaded = load_config_at(&path).expect("old all-true filters should load");
+        assert_eq!(loaded.tmdb_filters, TmdbFilters::default());
         let _ = fs::remove_dir_all(&dir);
     }
 }
