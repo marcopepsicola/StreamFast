@@ -11,7 +11,8 @@ use serde_json::{json, Value};
 
 use crate::image_cache::ImageCache;
 use crate::mock_jellyfin::{
-    MockJellyfinServer, TmdbKeys, MOCK_TMDB_ACCESS_TOKEN, MOCK_TMDB_API_KEY, MOVIE_LOGO_WIDE,
+    MockJellyfinServer, TmdbKeys, MOCK_TMDB_ACCESS_TOKEN, MOCK_TMDB_API_KEY, MOVIE_LOGO_DARK,
+    MOVIE_LOGO_TALL, MOVIE_LOGO_WIDE,
 };
 use crate::posters::ImageKind;
 use crate::tmdb::TmdbKeyState;
@@ -19,7 +20,7 @@ use crate::tmdb_search::Query;
 use crate::types::{CatalogItem, CatalogRef, Manifest};
 use crate::watch_positions::WatchStore;
 
-use super::saved_start::{frames_until, new_ctx, reopened_app, temp_dir};
+use super::saved_start::{frame, frames_until, new_ctx, reopened_app, temp_dir};
 use super::tmdb_fallback::{
     api_requests, fake_hosts, fallback_home_app, login_tmdb_app, request_path, run_draw_frame,
     wait_key_state, wait_login_ready,
@@ -1335,4 +1336,198 @@ fn new_episodes_label_from_tmdb_lands_on_the_right_poster_only() {
         !facts.iter().any(|p| p.contains("810004")),
         "film with a good date asked: {facts:?}"
     );
+}
+
+const USER1_ID: &str = "b1000000000000000000000000000001";
+const USER2_ID: &str = "b1000000000000000000000000000002";
+const MARCO: &str = "Marco";
+const GIULIA: &str = "Giulia";
+
+fn click_text_anywhere(
+    app: &mut StreamFastApp,
+    ctx: &egui::Context,
+    label: &str,
+) -> egui::FullOutput {
+    let out = frame(app, ctx, Vec::new());
+    let (_, texts) = collect_output(&out);
+    let pos = texts
+        .iter()
+        .find(|t| t.text == label)
+        .unwrap_or_else(|| panic!("text {label:?} not painted"))
+        .rect
+        .center();
+    let _ = frame(app, ctx, vec![egui::Event::PointerMoved(pos)]);
+    let _ = frame(
+        app,
+        ctx,
+        vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    frame(
+        app,
+        ctx,
+        vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    )
+}
+
+fn assert_no_marco_label(out: &egui::FullOutput) {
+    for t in collect_output(out).1 {
+        assert!(
+            !t.text.contains("Ludovico Ferrante"),
+            "Marco's director label painted for Giulia: {:?}",
+            t.text
+        );
+        assert!(
+            !t.text.contains("Corrado Lampredi"),
+            "Marco's actor label painted for Giulia: {:?}",
+            t.text
+        );
+    }
+}
+
+#[test]
+fn switching_profile_while_facts_request_is_in_flight_keeps_marco_people_off_giulia() {
+    let server = MockJellyfinServer::start().expect("mock jellyfin");
+    // MOVIE_LOGO_DARK (ordinal 2) has director Ludovico Ferrante; MOVIE_LOGO_TALL
+    // (ordinal 1) has director Giovanna Sartori.
+    server.set_profile_watched(USER1_ID, &[MOVIE_LOGO_DARK]);
+    server.set_profile_watched(USER2_ID, &[MOVIE_LOGO_TALL]);
+    tmdb_film_answer(
+        &server,
+        "960001",
+        &days_ago(400),
+        &["Ludovico Ferrante", "Giovanna Sartori"],
+        &[],
+    );
+    server.set_tmdb_facts_delay(Duration::from_millis(1200));
+    let dir = temp_dir("label_profile_in_flight");
+    let ctx = new_ctx();
+    let mut app = super::image_timing::jellyfin_test_app(&server);
+    app.catalogs_dir = Some(dir.clone());
+    app.image_cache = Some(Arc::new(ImageCache::new(dir.clone())));
+    app.watch_store = Some(WatchStore::open(dir.clone()));
+    app.tmdb_hosts = Some(fake_hosts(&server));
+    app.connect(&ctx);
+    wait_login_ready(&mut app, &ctx);
+    wait_key_state(&mut app, &ctx, |s| matches!(s, TmdbKeyState::Present(_)));
+
+    let mut target = film_item(&server, "free_film", "Film Libero", "960001");
+    target.release_date = Some(days_ago(400));
+    let mut ludo_film = film_item(&server, "ludo_film", "Film del Regista", "960002");
+    ludo_film.release_date = Some(days_ago(400));
+    ludo_film.directors = vec!["Ludovico Ferrante".into()];
+    ludo_film.cast = vec!["Attrice di Marco".into()];
+    let items = vec![hero_item(&server), ludo_film.clone(), target.clone()];
+    set_home_rows(&mut app, vec![("c0", "Film", items.clone())]);
+    app.profile_textures.clear();
+    let target_ref = crate::label_facts::TitleRef {
+        series: false,
+        tmdb_id: Some("960001".into()),
+        imdb_id: None,
+    };
+    let target_path = "/3/movie/960001".to_string();
+    let target_requests = |server: &MockJellyfinServer| {
+        facts_requests(server)
+            .iter()
+            .filter(|p| **p == target_path)
+            .count()
+    };
+
+    // Marco's question leaves while his director labels are on screen.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let out = frame(&mut app, &ctx, Vec::new());
+        if target_requests(&server) >= 1
+            && label_inside(&out, &app, &ludo_film.id, "Dal regista Ludovico Ferrante")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Marco's facts question did not leave: {:?}",
+            facts_requests(&server)
+        );
+        thread::sleep(Duration::from_millis(15));
+    }
+    assert_eq!(app.poster_labels.facts().open_count(), 1);
+    let _ = click_text_anywhere(&mut app, &ctx, MARCO);
+    assert!(app.show_profile_menu, "profile menu did not open");
+    let out = click_text_anywhere(&mut app, &ctx, GIULIA);
+    assert_eq!(
+        app.active_profile_id.as_deref(),
+        Some(USER2_ID),
+        "Giulia not picked"
+    );
+    assert_no_marco_label(&out);
+    let marco_answered = server
+        .requests()
+        .iter()
+        .find(|r| request_path(&r.target) == target_path && r.answered_at.is_some())
+        .is_some();
+    assert!(!marco_answered, "Marco's answer arrived before the switch");
+
+    // Wait for Giulia's connection, then put the same Home back under her profile.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let out = frame(&mut app, &ctx, Vec::new());
+        assert_no_marco_label(&out);
+        if app.manifest.is_some() && !app.home_from_disk {
+            break;
+        }
+        assert!(Instant::now() < deadline, "Giulia's home did not load");
+        thread::sleep(Duration::from_millis(15));
+    }
+    set_home_rows(&mut app, vec![("c0", "Film", items)]);
+
+    // The title is asked again only after the late answer is dropped: memory and
+    // the facts file stay empty, then Giulia's own answer labels it.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut saw_second_request = false;
+    loop {
+        let out = frame(&mut app, &ctx, Vec::new());
+        assert_no_marco_label(&out);
+        assert!(
+            !app.seen.titles.iter().flatten().any(|k| k.contains("500002")),
+            "Marco's watched film is in Giulia's seen"
+        );
+        if !saw_second_request && target_requests(&server) >= 2 {
+            saw_second_request = true;
+            assert!(
+                app.poster_labels.facts().dates_for(&target_ref).is_none(),
+                "the late answer changed the facts memory"
+            );
+            assert!(
+                !facts_file_path(&dir).exists(),
+                "the late answer wrote tmdb-labels.json"
+            );
+        }
+        if label_inside(&out, &app, &target.id, "Dal regista Giovanna Sartori") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Giulia's label never appeared: requests {:?}, dates {:?}",
+            facts_requests(&server),
+            app.poster_labels.facts().dates_for(&target_ref)
+        );
+        thread::sleep(Duration::from_millis(15));
+    }
+    assert!(saw_second_request, "the title was not asked again for Giulia");
+    assert_no_marco_label(&out);
+    assert!(
+        app.poster_labels.facts().dates_for(&target_ref).is_some(),
+        "Giulia's answer did not reach the facts memory"
+    );
+    assert_eq!(target_requests(&server), 2, "asked more than twice");
+    server.set_tmdb_facts_delay(Duration::from_millis(0));
+    let _ = fs::remove_dir_all(&dir);
 }

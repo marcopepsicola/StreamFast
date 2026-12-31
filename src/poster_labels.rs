@@ -415,6 +415,9 @@ pub struct PosterLabels {
     view: Vec<InView>,
     frame_no: u64,
     frame_at: Option<Instant>,
+    /// Bumped by `forget`: answers to questions started before a profile change are stale.
+    session: u64,
+    open_session: HashMap<FactsQuery, u64>,
     #[cfg(test)]
     worked_out: usize,
 }
@@ -439,6 +442,8 @@ impl PosterLabels {
             view: Vec::new(),
             frame_no: 0,
             frame_at: None,
+            session: 0,
+            open_session: HashMap::new(),
             #[cfg(test)]
             worked_out: 0,
         }
@@ -500,6 +505,7 @@ impl PosterLabels {
         now_secs: u64,
         now: Instant,
     ) -> bool {
+        self.open_session.remove(query);
         let changed = self.facts.finish(query, outcome, now_secs, now);
         if changed {
             self.known.clear();
@@ -508,7 +514,13 @@ impl PosterLabels {
     }
 
     pub fn drop_open(&mut self, query: &FactsQuery) {
+        self.open_session.remove(query);
         self.facts.drop_open(query);
+    }
+
+    /// Whether the question was started since the last `forget`.
+    pub fn answer_is_current(&self, query: &FactsQuery) -> bool {
+        self.open_session.get(query) == Some(&self.session)
     }
 
     pub fn begin_frame(&mut self, now: Instant) {
@@ -691,6 +703,7 @@ impl PosterLabels {
                 Step::Ask(query) => {
                     if can_ask && budget > 0 && self.facts.start(&query) {
                         budget -= 1;
+                        self.open_session.insert(query.clone(), self.session);
                         ask.push(query);
                     } else {
                         waiting = true;
@@ -713,6 +726,7 @@ impl PosterLabels {
         self.watched = WatchedTitles::default();
         self.has_director = false;
         self.has_actor = false;
+        self.session = self.session.wrapping_add(1);
     }
 
     pub fn forget_facts(&mut self) {

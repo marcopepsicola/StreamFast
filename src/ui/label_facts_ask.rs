@@ -106,7 +106,10 @@ impl StreamFastApp {
         query: FactsQuery,
         outcome: FactsOutcome,
     ) {
-        if gen != self.generation || read != self.tmdb_read {
+        if gen != self.generation
+            || read != self.tmdb_read
+            || !self.poster_labels.answer_is_current(&query)
+        {
             self.poster_labels.drop_open(&query);
             return;
         }
