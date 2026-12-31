@@ -11,6 +11,7 @@ use eframe::egui::{
 };
 
 use crate::home_view::draw_poster_card;
+use crate::poster_labels::PosterLabels;
 use crate::posters::{ImageKind, ImageShelf, Priority};
 use crate::theme;
 use crate::title_logo::{show_title, TitleLook, SHEET_LOGO_MAX};
@@ -335,6 +336,7 @@ impl StreamFastApp {
                                 if !similar.is_empty() {
                                     ui.add_space(theme::SHEET_SIMILAR_GAP);
                                     let images = &mut self.images;
+                                    let labels = &mut self.poster_labels;
                                     padded_block(ui, theme::WINDOW_PAD, |ui| {
                                         section_header(ui, "Altri titoli simili");
                                         ui.add_space(theme::SHEET_HEADING_GAP);
@@ -342,6 +344,7 @@ impl StreamFastApp {
                                             ui,
                                             &similar,
                                             images,
+                                            labels,
                                             &mut switch_detail_id,
                                         );
                                     });
@@ -894,6 +897,7 @@ fn detail_similar(
     ui: &mut egui::Ui,
     similar: &[CatalogItem],
     images: &mut ImageShelf,
+    labels: &mut PosterLabels,
     switch_detail_id: &mut Option<String>,
 ) {
     let avail_w = ui.available_width();
@@ -913,6 +917,7 @@ fn detail_similar(
                     ui,
                     sim,
                     images,
+                    labels,
                     Priority::Featured,
                     near,
                     Vec2::new(sim_w, sim_h),

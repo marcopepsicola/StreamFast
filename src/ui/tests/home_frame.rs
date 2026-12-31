@@ -291,7 +291,16 @@ fn scroll_to_middle(app: &mut StreamFastApp, ctx: &egui::Context) {
 }
 
 fn measure_scene(name: &str, scene: Scene) {
-    let (mut app, ctx) = scene_app();
+    let (app, ctx) = scene_app();
+    measure_scene_with(name, scene, app, ctx);
+}
+
+fn measure_scene_with(
+    name: &str,
+    scene: Scene,
+    mut app: StreamFastApp,
+    ctx: egui::Context,
+) {
     let size = window_size();
     if scene == Scene::Middle {
         scroll_to_middle(&mut app, &ctx);
@@ -345,6 +354,19 @@ fn measure_scene(name: &str, scene: Scene) {
     );
 }
 
+/// Ten days before today, or eleven when that falls on 1 January.
+fn ten_days_ago() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut days = (secs / 86_400) as i64 - 10;
+    if crate::tmdb_titles::date_from_days(days).ends_with("-01-01") {
+        days -= 1;
+    }
+    crate::tmdb_titles::date_from_days(days)
+}
+
 /// By-hand timing of one Home frame with 36 catalogs of 20 titles and 8 resume cards,
 /// in three scenes: still at the top, still at the middle, and scrolling.
 #[test]
@@ -353,4 +375,18 @@ fn speed_home_frame() {
     measure_scene("ferma in alto", Scene::Top);
     measure_scene("ferma a metà", Scene::Middle);
     measure_scene("scorrendo", Scene::Scrolling);
+    let recent = ten_days_ago();
+    for (name, enabled) in [
+        ("ferma in alto, etichette spente", false),
+        ("ferma in alto, etichetta su ogni poster", true),
+    ] {
+        let (mut app, ctx) = scene_app();
+        app.poster_labels_enabled = enabled;
+        for items in app.catalog_rows.values_mut() {
+            for item in items {
+                item.release_date = Some(recent.clone());
+            }
+        }
+        measure_scene_with(name, Scene::Top, app, ctx);
+    }
 }

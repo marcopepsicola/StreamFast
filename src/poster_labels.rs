@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use crate::tmdb_titles::days_between;
+use crate::types::CatalogItem;
 
 pub const NEW_RELEASE_DAYS: i64 = 45;
 pub const NEW_EPISODES_DAYS: i64 = 14;
@@ -114,6 +115,101 @@ pub fn pick_label(title: &TitleFacts<'_>, watched: &WatchedPeople, today: &str) 
         }
     }
     None
+}
+
+/// The facts a label text came from, with that text; `text` is `None` when no label applies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct KnownLabel {
+    is_series: bool,
+    release_date: Option<String>,
+    directors: Vec<String>,
+    cast: Vec<String>,
+    text: Option<String>,
+}
+
+impl KnownLabel {
+    fn matches(&self, item: &CatalogItem) -> bool {
+        self.is_series == (item.media_type == "series")
+            && self.release_date == item.release_date
+            && self.directors == item.directors
+            && self.cast == item.cast
+    }
+}
+
+/// The label text of each title, worked out once and redone when its facts, the day or the profile change.
+#[derive(Debug, Clone)]
+pub struct PosterLabels {
+    enabled: bool,
+    today: String,
+    watched: WatchedPeople,
+    known: HashMap<String, KnownLabel>,
+    #[cfg(test)]
+    worked_out: usize,
+}
+
+impl Default for PosterLabels {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PosterLabels {
+    /// Labels on, no day yet: the first `set_day` sets it and starts the memory empty.
+    pub fn new() -> Self {
+        Self {
+            enabled: true,
+            today: String::new(),
+            watched: WatchedPeople::default(),
+            known: HashMap::new(),
+            #[cfg(test)]
+            worked_out: 0,
+        }
+    }
+
+    pub fn set_day(&mut self, enabled: bool, today: &str) {
+        if self.today != today {
+            self.known.clear();
+        }
+        self.enabled = enabled;
+        self.today.clear();
+        self.today.push_str(today);
+    }
+
+    pub fn text_for(&mut self, item: &CatalogItem) -> Option<&str> {
+        if !self.enabled {
+            return None;
+        }
+        let hit = matches!(self.known.get(&item.id), Some(known) if known.matches(item));
+        if !hit {
+            let facts = TitleFacts {
+                is_series: item.media_type == "series",
+                already_watched: false,
+                release_date: item.release_date.as_deref(),
+                last_episode_date: None,
+                directors: &item.directors,
+                cast: &item.cast,
+            };
+            let text = pick_label(&facts, &self.watched, &self.today).map(|label| label.text());
+            #[cfg(test)]
+            {
+                self.worked_out += 1;
+            }
+            let known = KnownLabel {
+                is_series: facts.is_series,
+                release_date: item.release_date.clone(),
+                directors: item.directors.clone(),
+                cast: item.cast.clone(),
+                text,
+            };
+            self.known.insert(item.id.clone(), known);
+        }
+        self.known.get(&item.id).and_then(|known| known.text.as_deref())
+    }
+
+    pub fn forget(&mut self) {
+        self.known.clear();
+        self.watched = WatchedPeople::default();
+    }
 }
 
 fn recent_date(date: &str, today: &str, max_days: i64) -> bool {
@@ -573,5 +669,115 @@ mod tests {
             PosterLabel::WithActor("Alice".to_string()).text(),
             "Con Alice"
         );
+    }
+
+    fn cached_item(
+        id: &str,
+        release_date: Option<&str>,
+        directors: &[&str],
+        cast: &[&str],
+    ) -> CatalogItem {
+        CatalogItem {
+            id: id.to_string(),
+            media_type: "movie".to_string(),
+            name: id.to_string(),
+            release_date: release_date.map(|d| d.to_string()),
+            directors: names(directors),
+            cast: names(cast),
+            ..Default::default()
+        }
+    }
+
+    fn labels_on(today: &str) -> PosterLabels {
+        let mut labels = PosterLabels::new();
+        labels.set_day(true, today);
+        labels
+    }
+
+    #[test]
+    fn test_same_facts_worked_out_once() {
+        let mut labels = labels_on(TODAY);
+        let recent = cached_item("a", Some("2026-12-30"), &[], &[]);
+        let old = cached_item("b", Some("2020-01-01"), &[], &[]);
+        assert_eq!(labels.text_for(&recent), Some("Nuova uscita"));
+        assert_eq!(labels.worked_out, 1);
+        assert_eq!(labels.text_for(&recent), Some("Nuova uscita"));
+        assert_eq!(labels.worked_out, 1);
+        assert_eq!(labels.text_for(&old), None);
+        assert_eq!(labels.worked_out, 2);
+        assert_eq!(labels.text_for(&old), None);
+        assert_eq!(labels.worked_out, 2);
+    }
+
+    #[test]
+    fn test_changed_release_date_worked_out_again() {
+        let mut labels = labels_on(TODAY);
+        let mut movie = cached_item("a", Some("2026-12-30"), &[], &[]);
+        assert_eq!(labels.text_for(&movie), Some("Nuova uscita"));
+        movie.release_date = Some("2020-01-01".to_string());
+        assert_eq!(labels.text_for(&movie), None);
+        assert_eq!(labels.worked_out, 2);
+    }
+
+    #[test]
+    fn test_changed_directors_worked_out_again() {
+        let mut labels = labels_on(TODAY);
+        labels.watched.add_title(&names(&["Bea"]), &[]);
+        let mut movie = cached_item("a", Some("2020-01-01"), &[], &[]);
+        assert_eq!(labels.text_for(&movie), None);
+        movie.directors = names(&["Bea"]);
+        assert_eq!(labels.text_for(&movie), Some("Dal regista Bea"));
+        assert_eq!(labels.worked_out, 2);
+    }
+
+    #[test]
+    fn test_changed_cast_worked_out_again() {
+        let mut labels = labels_on(TODAY);
+        labels.watched.add_title(&[], &names(&["Alice"]));
+        labels.watched.add_title(&[], &names(&["Alice"]));
+        let mut movie = cached_item("a", Some("2020-01-01"), &[], &[]);
+        assert_eq!(labels.text_for(&movie), None);
+        movie.cast = names(&["Alice"]);
+        assert_eq!(labels.text_for(&movie), Some("Con Alice"));
+        assert_eq!(labels.worked_out, 2);
+    }
+
+    #[test]
+    fn test_new_day_worked_out_again_and_old_label_expires() {
+        let mut labels = labels_on(TODAY);
+        let movie = cached_item("a", Some("2026-11-16"), &[], &[]);
+        assert_eq!(labels.text_for(&movie), Some("Nuova uscita"));
+        assert_eq!(labels.worked_out, 1);
+        labels.set_day(true, "2027-01-01");
+        assert_eq!(labels.text_for(&movie), None);
+        assert_eq!(labels.worked_out, 2);
+    }
+
+    #[test]
+    fn test_disabled_gives_none_and_works_nothing_out() {
+        let mut labels = labels_on(TODAY);
+        let movie = cached_item("a", Some("2026-12-30"), &[], &[]);
+        labels.set_day(false, TODAY);
+        assert_eq!(labels.text_for(&movie), None);
+        assert_eq!(labels.worked_out, 0);
+        labels.set_day(true, TODAY);
+        assert_eq!(labels.text_for(&movie), Some("Nuova uscita"));
+        assert_eq!(labels.worked_out, 1);
+    }
+
+    #[test]
+    fn test_forget_empties_known_and_watched() {
+        let mut labels = labels_on(TODAY);
+        labels.watched.add_title(&names(&["Bea"]), &[]);
+        let recent = cached_item("a", Some("2026-12-30"), &["Bea"], &[]);
+        let directed = cached_item("b", Some("2020-01-01"), &["Bea"], &[]);
+        assert_eq!(labels.text_for(&recent), Some("Nuova uscita"));
+        assert_eq!(labels.text_for(&directed), Some("Dal regista Bea"));
+        assert_eq!(labels.worked_out, 2);
+        labels.forget();
+        assert_eq!(labels.text_for(&recent), Some("Nuova uscita"));
+        assert_eq!(labels.worked_out, 3);
+        assert_eq!(labels.text_for(&directed), None);
+        assert_eq!(labels.worked_out, 4);
     }
 }

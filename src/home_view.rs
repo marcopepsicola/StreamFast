@@ -7,6 +7,7 @@ use std::time::Instant;
 use eframe::egui::scroll_area::ScrollBarVisibility;
 use eframe::egui::{self, Align, Layout, Pos2, Rect, Vec2};
 
+use crate::poster_labels::PosterLabels;
 use crate::posters::{ImageKind, ImageShelf, Priority};
 use crate::theme;
 use crate::title_logo::{self, TitleLogoWaits, TitleLook, BANNER_LOGO_MAX};
@@ -15,8 +16,9 @@ use crate::ui::{is_series, near_rect, near_rect_for, show_item_menu, NEAR_AHEAD_
 use crate::widgets::{
     continue_card_height, continue_card_missing, continue_card_texture, hero, hero_facts,
     hero_name, hero_overview, loading_card, loading_line, missing_image_card,
-    missing_image_card_on_window, poster_card_texture, primary_button, rank_number, rank_width,
-    row_edges, row_header, secondary_button, HeroPicture, Icon, RowEdges, RowHeader, RowStep,
+    missing_image_card_on_window, poster_card_texture, poster_label, primary_button, rank_number,
+    rank_width, row_edges, row_header, secondary_button, HeroPicture, Icon, RowEdges, RowHeader,
+    RowStep,
 };
 
 /// Least sideways reach of a row's near rectangle, at least one arrow step.
@@ -431,10 +433,12 @@ pub(crate) fn home_row(
 /// Draws one poster card at the cursor, or only takes its room when far from `near`.
 /// Returns whether the card was clicked. `on_window` picks the missing-picture card for a
 /// `SURFACE` window instead of the page's `SURFACE` card.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_poster_card(
     ui: &mut egui::Ui,
     item: &CatalogItem,
     images: &mut ImageShelf,
+    labels: &mut PosterLabels,
     view_priority: Priority,
     near: Rect,
     size: Vec2,
@@ -464,6 +468,11 @@ pub(crate) fn draw_poster_card(
         None if on_window => missing_image_card_on_window(ui, size, &item.name),
         None => missing_image_card(ui, size, &item.name),
     };
+    if rect.intersects(clip) {
+        if let Some(text) = labels.text_for(item) {
+            poster_label(ui, resp.rect, text);
+        }
+    }
     show_item_menu(&resp, item, false);
     resp.clicked()
 }
@@ -531,6 +540,7 @@ pub(crate) fn draw_catalog_row(
     title: &str,
     items: Option<&[CatalogItem]>,
     images: &mut ImageShelf,
+    labels: &mut PosterLabels,
     offsets: &mut HashMap<String, f32>,
     show_top10: bool,
     open_catalog: &mut bool,
@@ -574,7 +584,7 @@ pub(crate) fn draw_catalog_row(
             if show_top10 && rank_number(ui, index + 1, poster.y).clicked() {
                 clicked = Some(item.id.clone());
             }
-            if draw_poster_card(ui, item, images, Priority::Visible, near, card_size, false) {
+            if draw_poster_card(ui, item, images, labels, Priority::Visible, near, card_size, false) {
                 clicked = Some(item.id.clone());
             }
         }
@@ -591,6 +601,7 @@ pub(crate) fn draw_poster_grid(
     ui: &mut egui::Ui,
     items: &[CatalogItem],
     images: &mut ImageShelf,
+    labels: &mut PosterLabels,
     pad: f32,
     on_window: bool,
 ) -> Option<String> {
@@ -648,6 +659,7 @@ pub(crate) fn draw_poster_grid(
                             ui,
                             item,
                             images,
+                            labels,
                             Priority::Visible,
                             near,
                             Vec2::new(card_w, poster_h),

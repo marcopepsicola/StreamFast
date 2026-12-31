@@ -1252,7 +1252,7 @@ fn grid_frame(
             .frame(egui::Frame::none())
             .show(ctx, |ui| {
                 ui.set_clip_rect(Rect::from_min_size(Pos2::ZERO, size));
-                let _ = draw_poster_grid(ui, items, shelf, 20.0, false);
+                let _ = draw_poster_grid(ui, items, shelf, &mut PosterLabels::new(), 20.0, false);
             });
     });
     let _ = shelf.end_frame(false);

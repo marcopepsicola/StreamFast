@@ -144,6 +144,7 @@ impl StreamFastApp {
                                     &mut grid_ui,
                                     &items,
                                     &mut self.images,
+                                    &mut self.poster_labels,
                                     0.0,
                                     true,
                                 ) {

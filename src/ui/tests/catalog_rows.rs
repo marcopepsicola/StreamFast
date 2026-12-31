@@ -178,6 +178,7 @@ fn draw_row_frame(
                     "Titolo",
                     items,
                     shelf,
+                    &mut PosterLabels::new(),
                     offsets,
                     top10,
                     &mut open_catalog,
@@ -524,13 +525,13 @@ fn draw_grid_frame(
                             .vertical_scroll_offset(y)
                             .show(ui, |ui| {
                                 let start = ui.cursor().top();
-                                let _ = draw_poster_grid(ui, items, shelf, pad, false);
+                                let _ = draw_poster_grid(ui, items, shelf, &mut PosterLabels::new(), pad, false);
                                 height = ui.min_rect().bottom() - start;
                             });
                     }
                     None => {
                         let start = ui.cursor().top();
-                        let _ = draw_poster_grid(ui, items, shelf, pad, false);
+                        let _ = draw_poster_grid(ui, items, shelf, &mut PosterLabels::new(), pad, false);
                         height = ui.min_rect().bottom() - start;
                     }
                 }
@@ -1087,6 +1088,7 @@ fn test_missing_picture_card_click_menu_and_no_progress() {
                                 ui,
                                 &items,
                                 &mut shelf,
+                                &mut PosterLabels::new(),
                                 pad,
                                 on_window,
                             );
@@ -1471,7 +1473,7 @@ fn draw_grid_frame_events(
                     .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
                     .vertical_scroll_offset(scroll)
                     .show(ui, |ui| {
-                        let _ = draw_poster_grid(ui, items, shelf, pad, false);
+                        let _ = draw_poster_grid(ui, items, shelf, &mut PosterLabels::new(), pad, false);
                     });
             });
     });

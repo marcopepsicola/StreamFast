@@ -25,6 +25,7 @@ use crate::mock_server::MockAioStreamsServer;
 use crate::page_titles::PageTitles;
 use crate::player::{create_player, MediaPlayer};
 use crate::image_fit::shrink_to_fit;
+use crate::poster_labels::PosterLabels;
 use crate::posters::{ImageJob, ImageKey, ImageKind, ImageShelf, Priority};
 use crate::saved_home;
 use crate::saved_series::{Reached, Target};
@@ -538,6 +539,7 @@ pub struct StreamFastApp {
     items_by_id: HashMap<String, CatalogItem>,
     images: ImageShelf,
     title_logos: TitleLogoWaits,
+    poster_labels: PosterLabels,
 
     // Series seasons & episodes state (cached in memory for instant reopening)
     seasons: Vec<Season>,
@@ -922,6 +924,7 @@ impl StreamFastApp {
             items_by_id: HashMap::new(),
             images: ImageShelf::new(),
             title_logos: TitleLogoWaits::new(),
+            poster_labels: PosterLabels::new(),
             seasons: Vec::new(),
             seasons_cache: HashMap::new(),
             episodes_cache: HashMap::new(),
@@ -1172,6 +1175,7 @@ impl StreamFastApp {
         self.catalog_rows.clear();
         self.page_titles.clear();
         self.items_by_id.clear();
+        self.poster_labels.forget();
         self.item_marks.clear();
         self.item_action_seq.clear();
         self.home_from_disk = false;
@@ -1534,6 +1538,7 @@ impl StreamFastApp {
         self.catalog_rows.clear();
         self.page_titles.clear();
         self.items_by_id.clear();
+        self.poster_labels.forget();
         self.item_marks.clear();
         self.item_action_seq.clear();
         self.resume_items.clear();
@@ -4038,6 +4043,7 @@ impl StreamFastApp {
                             ui,
                             &results,
                             &mut self.images,
+                            &mut self.poster_labels,
                             pad,
                             false,
                         ) {
@@ -4213,6 +4219,7 @@ impl StreamFastApp {
                                             &cat.name,
                                             Some(items),
                                             &mut self.images,
+                                            &mut self.poster_labels,
                                             &mut self.row_scroll_offsets,
                                             show_top10,
                                             &mut open_catalog,
@@ -4303,6 +4310,7 @@ impl StreamFastApp {
                                         &cat.name,
                                         None,
                                         &mut self.images,
+                                        &mut self.poster_labels,
                                         &mut self.row_scroll_offsets,
                                         show_top10,
                                         &mut open_catalog,
@@ -4379,6 +4387,7 @@ impl StreamFastApp {
                             ui,
                             self.page_titles.titles(want_series),
                             &mut self.images,
+                            &mut self.poster_labels,
                             pad,
                             false,
                         ) {
@@ -5948,6 +5957,8 @@ impl StreamFastApp {
     }
 
     fn draw_frame(&mut self, ctx: &egui::Context) {
+        self.poster_labels
+            .set_day(self.poster_labels_enabled, &today());
         self.process_messages(ctx);
         self.apply_held(ctx);
         if let Some(at) = self.server_retry_at {
@@ -6924,6 +6935,7 @@ mod tests {
             items_by_id: HashMap::new(),
             images: ImageShelf::new(),
             title_logos: TitleLogoWaits::new(),
+            poster_labels: PosterLabels::new(),
             seasons: Vec::new(),
             seasons_cache: HashMap::new(),
             episodes_cache: HashMap::new(),
@@ -7759,7 +7771,7 @@ mod tests {
             let out = run_frame(&ctx, Vec2::new(w, 800.0), vec![], |ctx| {
                 egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
                     let pad = theme::page_padding(w);
-                    let _ = draw_poster_grid(ui, &items, &mut images, pad, false);
+                    let _ = draw_poster_grid(ui, &items, &mut images, &mut PosterLabels::new(), pad, false);
                 });
             });
             let (rects, _) = collect_output(&out);
@@ -16299,6 +16311,7 @@ mod tests {
                     "Titolo",
                     items,
                     &mut shelf,
+                    &mut PosterLabels::new(),
                     &mut offsets,
                     top10,
                     &mut open_catalog,
@@ -16323,7 +16336,7 @@ mod tests {
         let measure_grid = |clip: Rect| {
             let mut shelf = ImageShelf::new();
             measure_clip_drawn_height(clip, |ui| {
-                let _ = draw_poster_grid(ui, &items, &mut shelf, 24.0, false);
+                let _ = draw_poster_grid(ui, &items, &mut shelf, &mut PosterLabels::new(), 24.0, false);
             })
         };
         let near = measure_grid(near_clip);
@@ -19075,6 +19088,7 @@ mod tests {
     mod catalog_pages;
     mod speed;
     mod home_frame;
+    mod poster_labels;
     mod style_check;
     mod settings_page;
     mod detail_sheet;
