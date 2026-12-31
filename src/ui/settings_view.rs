@@ -512,7 +512,7 @@ impl StreamFastApp {
                         if !self.search_submitted.is_empty() {
                             let q = self.search_submitted.clone();
                             self.show_local_results(&q);
-                            self.trigger_search(ctx, true);
+                            self.run_search(ctx, &q, true);
                         }
                     }
                     ui.add_space(theme::SETTINGS_BLOCK_GAP);
