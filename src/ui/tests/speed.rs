@@ -577,7 +577,7 @@ fn median_home_report(runs: &[HomeReport]) -> HomeReport {
 
 #[test]
 #[ignore = "timing: run by hand, see HOW_WE_WORK.md"]
-fn speed_home_scroll_tmdb() {
+fn speed_home_labels_tmdb() {
     let label = "2500 px/s";
     let mut off_runs = Vec::new();
     let mut on_runs = Vec::new();

@@ -4,3 +4,4 @@ T1 | done | Regole delle etichette: scegliere al massimo una scritta per titolo,
 T2 | done | Dati dall'istanza: conservare data di uscita, registi e serie finita per ogni titolo | - | tasks/T2.md | logs/T2.md | R2.7-001,R2.7-002
 T3 | done | Etichetta sul poster: disegnarla in ogni pagina e rimettere la casella che la spegne | - | tasks/T3.md | logs/T3.md | R2.7-003
 T4 | done | Registi e attori già visti: leggere i film guardati del profilo e usarli nelle etichette | - | tasks/T4.md | logs/T4.md | R2.7-001,R2.7-002
+T5 | done | Dati da TMDB: chiedere episodi recenti, date e persone solo per i poster visibili, con memoria su disco | - | tasks/T5.md | logs/T5.md | R2.7-001,R2.7-002,R2.5-012

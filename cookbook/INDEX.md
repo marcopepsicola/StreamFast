@@ -69,3 +69,4 @@ C0066 | Per-row work repeated at every frame: measure against an old commit, the
 C0067 | Date limit tests that pass for the wrong reason: choose today, then break each rule | test,date,limits,mutation,brief | 2026-12-31 | 2.7/T1 | -
 C0068 | A timing that never draws what it measures; a test of the app's start in a child process | test,timing,speed,environment,config,flaky | 2026-12-31 | 2.7/T3 | -
 C0069 | One profile's private data once a day: late answers, deletions, no mixing | profiles,concurrency,cache,privacy,jellyfin,test | 2026-12-31 | 2.7/T4 | -
+C0070 | Answers of a second source kept on disk: failed is not nothing, late writes, posters in view | tmdb,cache,concurrency,queue,profiles,egui,timing,test | 2026-12-31 | 2.7/T5 | -
