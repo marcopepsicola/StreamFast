@@ -1165,6 +1165,27 @@ fn versions_window_rows_update_badges_and_filter() {
     assert_eq!(count_text(&out, "FR"), 1, "first badge before edit");
     assert_eq!(count_text(&out, "DE"), 1, "second badge before edit");
 
+    // Changing a title in place must refresh its headline and meta line.
+    app.streams[0].title = "Titolo Nuovo\nSeconda Riga".into();
+    let out = versions_settled(&mut app, &ctx, size);
+    assert_eq!(count_text(&out, "Titolo Nuovo"), 1, "edited title headline");
+    assert_eq!(count_text(&out, "Seconda Riga"), 1, "edited title meta line");
+    assert_eq!(count_text(&out, "Versione 1"), 0, "old title headline gone");
+
+    app.streams[0].title = "Titolo Finale\nMeta Finale".into();
+    let out = versions_settled(&mut app, &ctx, size);
+    assert_eq!(count_text(&out, "Titolo Finale"), 1, "second edited headline");
+    assert_eq!(count_text(&out, "Meta Finale"), 1, "second edited meta line");
+    assert_eq!(count_text(&out, "Titolo Nuovo"), 0, "previous headline gone");
+    assert_eq!(count_text(&out, "Seconda Riga"), 0, "previous meta line gone");
+    app.streams[0].title = "Versione 1".into();
+
+    // A version with an empty title shows its stream name.
+    app.streams[1].title = String::new();
+    let out = versions_settled(&mut app, &ctx, size);
+    assert_eq!(count_text(&out, "Jellyfin"), 1, "empty title falls back to name");
+    app.streams[1].title = "Versione 2".into();
+
     // Changing one language in place must refresh its badge.
     app.streams[0].probed_audio_langs = vec!["ES".into()];
     let out = versions_settled(&mut app, &ctx, size);

@@ -23,6 +23,8 @@ pub(super) struct VersionRows {
     filter: String,
     badges: Vec<Vec<VersionBadge>>,
     shown: Vec<bool>,
+    headlines: Vec<String>,
+    meta_lines: Vec<String>,
 }
 
 impl VersionRows {
@@ -38,11 +40,36 @@ impl VersionRows {
                 .collect();
             self.filter = filter_q.to_string();
             self.shown = shown_rows(streams, filter_q);
+            let texts: Vec<(String, String)> = streams
+                .iter()
+                .map(|s| {
+                    let (headline, meta_line) = row_texts(s);
+                    (truncate_text(&headline, 76), truncate_text(&meta_line, 76))
+                })
+                .collect();
+            self.headlines = texts.iter().map(|(h, _)| h.clone()).collect();
+            self.meta_lines = texts.into_iter().map(|(_, m)| m).collect();
         } else if self.filter != filter_q {
             self.filter = filter_q.to_string();
             self.shown = shown_rows(streams, filter_q);
         }
     }
+}
+
+/// Cleaned headline (or the stream name when the title is empty) and meta line of a row.
+fn row_texts(stream: &StreamVersion) -> (String, String) {
+    let lines: Vec<String> = stream
+        .title
+        .lines()
+        .map(clean_display_text)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let headline = lines
+        .first()
+        .cloned()
+        .unwrap_or_else(|| clean_display_text(&stream.name));
+    let meta_line = lines.get(1).cloned().unwrap_or_default();
+    (headline, meta_line)
 }
 
 fn shown_rows(streams: &[StreamVersion], filter_q: &str) -> Vec<bool> {
@@ -214,17 +241,8 @@ impl StreamFastApp {
                                     let active =
                                         active_stream_idx == Some(idx) && in_player;
                                     let is_last = last_idx == Some(idx);
-                                    let lines: Vec<String> = stream
-                                        .title
-                                        .lines()
-                                        .map(|l| clean_display_text(l))
-                                        .filter(|l| !l.is_empty())
-                                        .collect();
-                                    let headline = lines.first().cloned().unwrap_or_else(|| {
-                                        clean_display_text(&stream.name)
-                                    });
-                                    let meta_line =
-                                        lines.get(1).cloned().unwrap_or_default();
+                                    let headline = &rows.headlines[idx];
+                                    let meta_line = &rows.meta_lines[idx];
 
                                     ui.push_id(("stream_row", idx), |ui| {
                                         let row = list_row(
@@ -261,9 +279,7 @@ impl StreamFastApp {
                                                 );
                                                 text_ui.add(
                                                     egui::Label::new(
-                                                        RichText::new(truncate_text(
-                                                            &headline, 76,
-                                                        ))
+                                                        RichText::new(headline.as_str())
                                                         .font(headline_font)
                                                         .color(theme::TEXT_PRIMARY),
                                                     )
@@ -276,9 +292,7 @@ impl StreamFastApp {
                                                     );
                                                     text_ui.add(
                                                         egui::Label::new(
-                                                            RichText::new(truncate_text(
-                                                                &meta_line, 76,
-                                                            ))
+                                                            RichText::new(meta_line.as_str())
                                                             .font(meta_font)
                                                             .color(theme::TEXT_MUTED),
                                                         )
