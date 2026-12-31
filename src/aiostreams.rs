@@ -3381,6 +3381,43 @@ mod catalog_page_client_tests {
     }
 
     #[test]
+    fn test_jellyfin_watched_movies_address_parse_and_played_filter() {
+        let (base, seen, handle) = serve(vec![(
+            "200 OK",
+            r#"{"Items":[
+                {"Id":"m1","Name":"Film Uno","Type":"Movie","ProviderIds":{"Imdb":"tt1","Tmdb":"10"},"People":[{"Name":"Bea","Type":"Director"},{"Name":"Alice","Type":"Actor"}],"UserData":{"Played":true}},
+                {"Id":"m2","Name":"Film Non Visto","Type":"Movie","UserData":{"Played":false}},
+                {"Id":"s1","Name":"Serie","Type":"Series","UserData":{"Played":true}},
+                {"Id":"m3","Name":"Film Senza Stato","Type":"Movie"}
+            ]}"#,
+        )]);
+        let client = jellyfin_client(&base);
+        let got = client.fetch_watched_movies(None).expect("watched movies");
+        handle.join().expect("join server");
+        assert_eq!(
+            seen.lock().unwrap().clone(),
+            vec![
+                "/jellyfin/Users/user-1/Items?Filters=IsPlayed&SortBy=DatePlayed&SortOrder=Descending&Recursive=true&IncludeItemTypes=Movie&Fields=People,ProviderIds&Limit=100".to_string()
+            ]
+        );
+        assert_eq!(
+            got.iter().map(|it| it.id.as_str()).collect::<Vec<_>>(),
+            vec!["m1", "m3"]
+        );
+        assert_eq!(got[0].media_type, "movie");
+        assert_eq!(got[0].imdb_id.as_deref(), Some("tt1"));
+        assert_eq!(got[0].tmdb_id.as_deref(), Some("10"));
+        assert_eq!(got[0].directors, vec!["Bea".to_string()]);
+        assert_eq!(got[0].cast, vec!["Alice".to_string()]);
+
+        let (base, seen, handle) = serve(vec![]);
+        let stremio = stremio_client(&base);
+        assert_eq!(stremio.fetch_watched_movies(None), Ok(Vec::new()));
+        handle.join().expect("join server");
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn test_jellyfin_next_up_address_and_not_jellyfin_is_none_without_request() {
         let (base, seen, handle) = serve(vec![]);
         let stremio = stremio_client(&base);
