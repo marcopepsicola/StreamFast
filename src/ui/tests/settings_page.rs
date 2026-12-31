@@ -1699,65 +1699,50 @@ fn test_badge_settings_poster_labels_choice_survives_saving_and_loading() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Starts the app in a child process: the settings folder comes from environment variables,
+/// which must not change under the other tests of this process. Windows only: elsewhere the
+/// folder has another name and place.
+#[cfg(target_os = "windows")]
 #[test]
 fn test_poster_labels_setting_loads_from_saved_config_at_start() {
-    struct EnvRestore {
-        appdata: Option<std::ffi::OsString>,
-        localappdata: Option<std::ffi::OsString>,
+    const EXPECTED: &str = "STREAMFAST_TEST_POSTER_LABELS_EXPECTED";
+    if let Some(expected) = std::env::var_os(EXPECTED) {
+        let app = StreamFastApp::build(AppMode::Normal, None, None);
+        assert_eq!(app.base_url, "https://esempio.test", "saved config not read");
+        assert_eq!(app.poster_labels_enabled, expected == "on");
+        return;
     }
-    impl Drop for EnvRestore {
-        fn drop(&mut self) {
-            match &self.appdata {
-                Some(v) => std::env::set_var("APPDATA", v),
-                None => std::env::remove_var("APPDATA"),
-            }
-            match &self.localappdata {
-                Some(v) => std::env::set_var("LOCALAPPDATA", v),
-                None => std::env::remove_var("LOCALAPPDATA"),
-            }
-        }
-    }
-    let restore = EnvRestore {
-        appdata: std::env::var_os("APPDATA"),
-        localappdata: std::env::var_os("LOCALAPPDATA"),
-    };
+
     let base = std::env::var_os("STREAMFAST_TEST_TMPDIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     let dir = base.join(format!("sf_t3c3_startup_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let appdata = dir.join("appdata");
-    let config_dir = appdata.join("StreamFast");
+    let config_dir = dir.join("StreamFast");
     std::fs::create_dir_all(&config_dir).unwrap();
-    let config_path = config_dir.join("config.json");
-    std::env::set_var("APPDATA", &appdata);
-    // Keep the startup code off the real cache and the embedded libmpv extraction.
-    std::env::remove_var("LOCALAPPDATA");
-
-    std::fs::write(
-        &config_path,
-        r#"{"base_url":"https://esempio.test","uuid":"u1","password":"pw","active_profile_id":"p1","poster_labels_enabled":false}"#,
-    )
-    .unwrap();
-    let app = StreamFastApp::build(AppMode::Normal, None, None);
-    assert!(
-        !app.poster_labels_enabled,
-        "saved poster_labels_enabled=false must start the app with poster labels off"
-    );
-    drop(app);
-
-    std::fs::write(
-        &config_path,
-        r#"{"base_url":"https://esempio.test","uuid":"u1","password":"pw","active_profile_id":"p1"}"#,
-    )
-    .unwrap();
-    let app = StreamFastApp::build(AppMode::Normal, None, None);
-    assert!(
-        app.poster_labels_enabled,
-        "a saved config without poster_labels_enabled must start the app with poster labels on"
-    );
-    drop(app);
-
-    drop(restore);
+    let thread = std::thread::current();
+    let test_name = thread.name().expect("test name").to_string();
+    for (saved, expected) in [(r#","poster_labels_enabled":false"#, "off"), ("", "on")] {
+        std::fs::write(
+            config_dir.join("config.json"),
+            format!(
+                r#"{{"base_url":"https://esempio.test","uuid":"u1","password":"pw","active_profile_id":"p1"{saved}}}"#
+            ),
+        )
+        .unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([test_name.as_str(), "--exact"])
+            .env(EXPECTED, expected)
+            .env("APPDATA", &dir)
+            // Keeps the start off the real cache.
+            .env_remove("LOCALAPPDATA")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && text.contains("1 passed"),
+            "start with labels {expected}: {text}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
