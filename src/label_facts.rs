@@ -14,11 +14,12 @@ use serde::{Deserialize, Serialize};
 use crate::cache;
 use crate::saved_home::contains_secret;
 use crate::tmdb_search::{
-    valid_imdb_id, valid_tmdb_id, FactsAnswer, FactsOutcome, FactsQuery, TitleDates,
+    valid_imdb_id, valid_tmdb_id, FactsAnswer, FactsOutcome, FactsQuery, TitleDates, TrendingTitle,
 };
 
 pub const SERIES_FRESH_SECS: u64 = 86_400;
 pub const FILM_FRESH_SECS: u64 = 30 * 86_400;
+pub const TRENDING_FRESH_SECS: u64 = 86_400;
 pub const MAX_OPEN_FACTS: usize = 2;
 pub const FAILED_RETRY: Duration = Duration::from_secs(10 * 60);
 pub const MAX_KEPT: usize = 3000;
@@ -44,12 +45,22 @@ pub(crate) struct IdEntry {
     pub tmdb_id: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TrendingEntry {
+    pub at: u64,
+    pub titles: Vec<TrendingTitle>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct LabelFacts {
     #[serde(default)]
     pub(crate) titles: BTreeMap<String, TitleEntry>,
     #[serde(default)]
     pub(crate) ids: BTreeMap<String, IdEntry>,
+    #[serde(default)]
+    pub(crate) trending_films: Option<TrendingEntry>,
+    #[serde(default)]
+    pub(crate) trending_series: Option<TrendingEntry>,
     /// Open queries; their threads still run after `forget`.
     #[serde(skip)]
     open: HashSet<FactsQuery>,
@@ -112,6 +123,15 @@ fn fresh_secs(series: bool) -> u64 {
     }
 }
 
+/// Lifetime of a series or film answer: an ended series is as fresh as a film.
+fn title_fresh_secs(series: bool, dates: &TitleDates) -> u64 {
+    if series && dates.ended {
+        FILM_FRESH_SECS
+    } else {
+        fresh_secs(series)
+    }
+}
+
 fn id_fresh_secs(series: bool, tmdb_id: Option<&str>) -> u64 {
     match tmdb_id {
         Some(_) => FILM_FRESH_SECS,
@@ -140,27 +160,121 @@ fn valid_dates(dates: &TitleDates) -> bool {
             .last_episode_date
             .as_deref()
             .map_or(true, valid_date)
+        && dates
+            .season_start
+            .as_deref()
+            .map_or(true, valid_date)
+}
+
+fn normalize_name(name: &str) -> String {
+    name.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 impl LabelFacts {
+    /// The valid TMDB id of a title, or the one known through `ids` when only
+    /// the IMDb id is there. A valid TMDB id wins over the IMDb one.
+    pub fn tmdb_id_of<'a>(&'a self, title: &'a TitleRef) -> Option<&'a str> {
+        if let Some(tmdb_id) = title.tmdb_id.as_deref().filter(|id| valid_tmdb_id(id)) {
+            return Some(tmdb_id);
+        }
+        let imdb_id = title.imdb_id.as_deref().filter(|id| valid_imdb_id(id))?;
+        self.ids
+            .get(&id_key(title.series, imdb_id))
+            .and_then(|entry| entry.tmdb_id.as_deref())
+            .filter(|id| valid_tmdb_id(id))
+    }
+
     /// What is known for a title, fresh or not: by TMDB id, or through `ids`
     /// when only the IMDb id is there. A valid TMDB id wins over the IMDb one.
     pub fn dates_for(&self, title: &TitleRef) -> Option<&TitleDates> {
-        if let Some(tmdb_id) = title.tmdb_id.as_deref().filter(|id| valid_tmdb_id(id)) {
-            return self
-                .titles
-                .get(&title_key(title.series, tmdb_id))
-                .map(|entry| &entry.dates);
-        }
-        let imdb_id = title.imdb_id.as_deref().filter(|id| valid_imdb_id(id))?;
-        let entry = self.ids.get(&id_key(title.series, imdb_id))?;
-        let tmdb_id = entry
-            .tmdb_id
-            .as_deref()
-            .filter(|id| valid_tmdb_id(id))?;
+        let tmdb_id = self.tmdb_id_of(title)?;
         self.titles
             .get(&title_key(title.series, tmdb_id))
             .map(|entry| &entry.dates)
+    }
+
+    fn trending_entry(&self, series: bool) -> Option<&TrendingEntry> {
+        if series {
+            self.trending_series.as_ref()
+        } else {
+            self.trending_films.as_ref()
+        }
+    }
+
+    /// Whether the title's TMDB id is in the ranking of its kind.
+    pub fn is_trending(&self, title: &TitleRef) -> bool {
+        let Some(tmdb_id) = self.tmdb_id_of(title) else {
+            return false;
+        };
+        self.trending_entry(title.series).is_some_and(|entry| {
+            entry
+                .titles
+                .iter()
+                .any(|ranked| ranked.tmdb_id == tmdb_id)
+        })
+    }
+
+    /// Whether some ranked title of that kind has this name, ignoring case and
+    /// outer or repeated spaces.
+    pub fn trending_name(&self, series: bool, name: &str) -> bool {
+        let wanted = normalize_name(name);
+        if wanted.is_empty() {
+            return false;
+        }
+        let Some(entry) = self.trending_entry(series) else {
+            return false;
+        };
+        entry
+            .titles
+            .iter()
+            .flat_map(|ranked| ranked.names.iter())
+            .any(|ranked| normalize_name(ranked) == wanted)
+    }
+
+    /// Like `next_step`, for a title of which only the id is needed: once the
+    /// IMDb to TMDB mapping is fresh it is `Known` and never asks the title.
+    pub fn next_id_step(&self, title: &TitleRef, now_secs: u64, now: Instant) -> Step {
+        let series = title.series;
+        if title.tmdb_id.as_deref().is_some_and(valid_tmdb_id) {
+            return Step::Nothing;
+        }
+        let Some(imdb_id) = title.imdb_id.as_deref().filter(|id| valid_imdb_id(id)) else {
+            return Step::Nothing;
+        };
+        if let Some(entry) = self.ids.get(&id_key(series, imdb_id)) {
+            let mapped = entry
+                .tmdb_id
+                .as_deref()
+                .filter(|id| valid_tmdb_id(id));
+            let id_lifetime = id_fresh_secs(series, mapped);
+            if is_fresh(entry.at, now_secs, id_lifetime) {
+                return Step::Known {
+                    until: fresh_until(entry.at, id_lifetime),
+                };
+            }
+        }
+        let query = FactsQuery::Find {
+            series,
+            imdb_id: imdb_id.to_string(),
+        };
+        self.wait_or_ask(query, now)
+    }
+
+    /// The step of the trending ranking of one kind: `Known` while fresh,
+    /// otherwise the same wait or ask as the other queries.
+    pub fn trending_step(&self, series: bool, now_secs: u64, now: Instant) -> Step {
+        if let Some(entry) = self.trending_entry(series) {
+            if is_fresh(entry.at, now_secs, TRENDING_FRESH_SECS) {
+                return Step::Known {
+                    until: fresh_until(entry.at, TRENDING_FRESH_SECS),
+                };
+            }
+        }
+        let query = FactsQuery::Trending { series };
+        self.wait_or_ask(query, now)
     }
 
     pub fn next_step(&self, title: &TitleRef, now_secs: u64, now: Instant) -> Step {
@@ -170,9 +284,9 @@ impl LabelFacts {
         if tmdb.is_none() && imdb.is_none() {
             return Step::Nothing;
         }
-        let lifetime = fresh_secs(series);
         if let Some(tmdb_id) = tmdb {
             if let Some(entry) = self.titles.get(&title_key(series, tmdb_id)) {
+                let lifetime = title_fresh_secs(series, &entry.dates);
                 if is_fresh(entry.at, now_secs, lifetime) {
                     return Step::Known {
                         until: fresh_until(entry.at, lifetime),
@@ -193,6 +307,7 @@ impl LabelFacts {
                 .filter(|id| valid_tmdb_id(id));
             if let Some(tmdb_id) = mapped {
                 if let Some(dates) = self.titles.get(&title_key(series, tmdb_id)) {
+                    let lifetime = title_fresh_secs(series, &dates.dates);
                     if is_fresh(dates.at, now_secs, lifetime) {
                         return Step::Known {
                             until: fresh_until(dates.at, lifetime),
@@ -282,7 +397,12 @@ impl LabelFacts {
                         tmdb_id: None,
                         imdb_id: Some(imdb_id.clone()),
                     };
+                    let before_id = self
+                        .ids
+                        .get(&id_key(*series, imdb_id))
+                        .and_then(|entry| entry.tmdb_id.clone());
                     let before = self.dates_for(&probe).cloned();
+                    let mapping_changed = before_id != tmdb_id;
                     self.ids.insert(
                         id_key(*series, imdb_id),
                         IdEntry {
@@ -293,7 +413,7 @@ impl LabelFacts {
                     self.dirty = true;
                     self.failed.remove(query);
                     let after = self.dates_for(&probe).cloned();
-                    before != after
+                    mapping_changed || before != after
                 }
                 (FactsQuery::Title { series, tmdb_id }, FactsAnswer::Dates(dates)) => {
                     if !valid_tmdb_id(tmdb_id) {
@@ -317,6 +437,29 @@ impl LabelFacts {
                     self.failed.remove(query);
                     let after = self.dates_for(&probe).cloned();
                     before != after
+                }
+                (FactsQuery::Trending { series }, FactsAnswer::Trending(titles)) => {
+                    let titles: Vec<TrendingTitle> = titles
+                        .iter()
+                        .filter(|title| valid_tmdb_id(&title.tmdb_id))
+                        .cloned()
+                        .collect();
+                    let before = self
+                        .trending_entry(*series)
+                        .map(|entry| entry.titles.clone());
+                    let changed = before.as_deref() != Some(titles.as_slice());
+                    let entry = TrendingEntry {
+                        at: now_secs,
+                        titles,
+                    };
+                    if *series {
+                        self.trending_series = Some(entry);
+                    } else {
+                        self.trending_films = Some(entry);
+                    }
+                    self.dirty = true;
+                    self.failed.remove(query);
+                    changed
                 }
                 _ => {
                     self.failed.insert(query.clone(), now);
@@ -343,6 +486,8 @@ impl LabelFacts {
     pub fn forget(&mut self) {
         self.titles.clear();
         self.ids.clear();
+        self.trending_films = None;
+        self.trending_series = None;
         self.failed.clear();
         self.dirty = false;
     }
@@ -426,7 +571,7 @@ impl FactsFile {
                 return false;
             };
             valid_dates(&entry.dates)
-                && is_fresh(entry.at, now_secs, fresh_secs(series))
+                && is_fresh(entry.at, now_secs, title_fresh_secs(series, &entry.dates))
         });
         facts.ids.retain(|key, entry| {
             let Some(series) = parse_id_key(key) else {
@@ -438,6 +583,16 @@ impl FactsFile {
                 None => is_fresh(entry.at, now_secs, fresh_secs(series)),
             }
         });
+        let clean_trending = |entry: Option<TrendingEntry>| -> Option<TrendingEntry> {
+            let mut entry = entry?;
+            if !is_fresh(entry.at, now_secs, TRENDING_FRESH_SECS) {
+                return None;
+            }
+            entry.titles.retain(|title| valid_tmdb_id(&title.tmdb_id));
+            Some(entry)
+        };
+        facts.trending_films = clean_trending(facts.trending_films.take());
+        facts.trending_series = clean_trending(facts.trending_series.take());
         facts.dirty = false;
         facts
     }
@@ -461,7 +616,7 @@ impl FactsFile {
             let Some(series) = parse_title_key(key) else {
                 continue;
             };
-            if !is_fresh(entry.at, now_secs, fresh_secs(series)) {
+            if !is_fresh(entry.at, now_secs, title_fresh_secs(series, &entry.dates)) {
                 continue;
             }
             if !valid_dates(&entry.dates) {
@@ -495,9 +650,37 @@ impl FactsFile {
         }
         cap_entries(&mut titles, MAX_KEPT, |entry| entry.at);
         cap_entries(&mut ids, MAX_KEPT, |entry| entry.at);
+        let clean_trending = |entry: &Option<TrendingEntry>| -> Option<TrendingEntry> {
+            let entry = entry.as_ref()?;
+            if !is_fresh(entry.at, now_secs, TRENDING_FRESH_SECS) {
+                return None;
+            }
+            let titles = entry
+                .titles
+                .iter()
+                .filter(|title| valid_tmdb_id(&title.tmdb_id))
+                .map(|title| TrendingTitle {
+                    tmdb_id: title.tmdb_id.clone(),
+                    names: title
+                        .names
+                        .iter()
+                        .filter(|name| !bad(name))
+                        .cloned()
+                        .collect(),
+                })
+                .collect();
+            Some(TrendingEntry {
+                at: entry.at,
+                titles,
+            })
+        };
+        let trending_films = clean_trending(&facts.trending_films);
+        let trending_series = clean_trending(&facts.trending_series);
         let snapshot = LabelFacts {
             titles,
             ids,
+            trending_films,
+            trending_series,
             ..LabelFacts::default()
         };
         let bytes = serde_json::to_vec(&snapshot).unwrap_or_default();
@@ -603,6 +786,24 @@ mod tests {
         facts.finish(
             &query,
             &FactsOutcome::Answer(FactsAnswer::TmdbId(id.map(str::to_string))),
+            at,
+            Instant::now(),
+        );
+    }
+
+    fn ranked(id: &str, names: &[&str]) -> TrendingTitle {
+        TrendingTitle {
+            tmdb_id: id.to_string(),
+            names: names.iter().map(|name| name.to_string()).collect(),
+        }
+    }
+
+    fn store_trending(facts: &mut LabelFacts, series: bool, at: u64, titles: Vec<TrendingTitle>) {
+        let query = FactsQuery::Trending { series };
+        assert!(facts.start(&query));
+        facts.finish(
+            &query,
+            &FactsOutcome::Answer(FactsAnswer::Trending(titles)),
             at,
             Instant::now(),
         );
@@ -1128,6 +1329,9 @@ mod tests {
                         format!("Eva {secret}"),
                         "Fay http://host.example/y".to_string(),
                     ],
+                    season_start: None,
+                    miniseries: false,
+                    ended: false,
                 },
             },
         );
@@ -1143,6 +1347,307 @@ mod tests {
         assert_eq!(saved.dates.directors, vec!["Good Director".to_string()]);
         assert_eq!(saved.dates.cast, vec!["Good Actor".to_string()]);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn trending_round_trip_expiry_and_kind_separation() {
+        let dir = temp_dir("trending_round_trip");
+        let file = FactsFile::new(&dir);
+        let now = Instant::now();
+        let mut facts = LabelFacts::default();
+        store_trending(
+            &mut facts,
+            false,
+            NOW,
+            vec![ranked("42", &["Film Uno", "Original One"])],
+        );
+        store_trending(&mut facts, true, NOW, vec![ranked("43", &["Serie Uno"])]);
+        assert!(facts.is_dirty());
+        assert!(facts.is_trending(&title_ref(false, Some("42"), None)));
+        assert!(!facts.is_trending(&title_ref(true, Some("42"), None)));
+        assert!(facts.is_trending(&title_ref(true, Some("43"), None)));
+        assert!(!facts.is_trending(&title_ref(false, Some("43"), None)));
+        assert!(facts.trending_name(false, "  FILM   uno "));
+        assert!(!facts.trending_name(true, "Film Uno"));
+        assert!(facts.trending_name(true, "serie  UNO"));
+        assert!(!facts.trending_name(false, "Sconosciuto"));
+        assert!(!facts.trending_name(false, "   "));
+        let until = NOW + TRENDING_FRESH_SECS;
+        assert_eq!(
+            facts.trending_step(false, until - 1, now),
+            Step::Known { until }
+        );
+        assert_eq!(
+            facts.trending_step(true, until - 1, now),
+            Step::Known { until }
+        );
+        assert_eq!(
+            facts.trending_step(false, until, now),
+            Step::Ask(FactsQuery::Trending { series: false })
+        );
+        let ticket = file.ticket(&mut facts, NOW, &[]);
+        assert!(file.write(ticket));
+        let loaded = file.load(NOW + 10);
+        assert!(loaded.is_trending(&title_ref(false, Some("42"), None)));
+        assert!(!loaded.is_trending(&title_ref(true, Some("42"), None)));
+        assert!(loaded.is_trending(&title_ref(true, Some("43"), None)));
+        assert_eq!(
+            loaded.trending_step(false, until - 1, now),
+            Step::Known { until }
+        );
+        // After one day both rankings are gone.
+        let stale = file.load(until);
+        assert!(!stale.is_trending(&title_ref(false, Some("42"), None)));
+        assert!(!stale.is_trending(&title_ref(true, Some("43"), None)));
+        assert_eq!(
+            stale.trending_step(false, until, now),
+            Step::Ask(FactsQuery::Trending { series: false })
+        );
+        assert_eq!(
+            stale.trending_step(true, until, now),
+            Step::Ask(FactsQuery::Trending { series: true })
+        );
+        // forget empties the rankings.
+        let mut cleared = file.load(NOW + 10);
+        assert!(cleared.is_trending(&title_ref(false, Some("42"), None)));
+        cleared.forget();
+        assert!(!cleared.is_trending(&title_ref(false, Some("42"), None)));
+        assert!(!cleared.is_trending(&title_ref(true, Some("43"), None)));
+        assert_eq!(
+            cleared.trending_step(false, NOW, now),
+            Step::Ask(FactsQuery::Trending { series: false })
+        );
+        // The ticket drops stale rankings too.
+        let mut stale_facts = file.load(NOW + 10);
+        let ticket = file.ticket(&mut stale_facts, until, &[]);
+        assert!(file.write(ticket));
+        let raw = fs::read_to_string(&file.path).unwrap();
+        assert!(raw.contains("\"trending_films\":null"));
+        assert!(raw.contains("\"trending_series\":null"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn trending_bad_ids_and_secrets_are_dropped() {
+        let dir = temp_dir("trending_secrets");
+        let file = FactsFile::new(&dir);
+        let secret = "s3cr3t-pass";
+        let secrets = vec![secret.to_string()];
+        let mut facts = LabelFacts::default();
+        store_trending(
+            &mut facts,
+            false,
+            NOW,
+            vec![
+                ranked("y8", &["Bad Id"]),
+                ranked(
+                    "42",
+                    &[
+                        "Good Film",
+                        &format!("Bea {secret}"),
+                        "Dino https://host.example/x",
+                    ],
+                ),
+            ],
+        );
+        let ticket = file.ticket(&mut facts, NOW, &secrets);
+        assert!(file.write(ticket));
+        let raw = fs::read_to_string(&file.path).unwrap();
+        assert!(!raw.to_lowercase().contains(secret));
+        assert!(!raw.contains("://"));
+        assert!(raw.contains("Good Film"));
+        let loaded = file.load(NOW);
+        let film = loaded.trending_films.as_ref().expect("film ranking");
+        assert_eq!(film.titles.len(), 1);
+        assert_eq!(film.titles[0].tmdb_id, "42");
+        assert_eq!(film.titles[0].names, vec!["Good Film".to_string()]);
+
+        // A bad id written by hand is dropped at load.
+        let mut saved: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        saved["trending_films"]["titles"] = serde_json::json!([
+            {"tmdb_id": "bad", "names": ["Bad Id"]},
+            {"tmdb_id": "43", "names": ["Good"]}
+        ]);
+        let dir2 = temp_dir("trending_bad_id_load");
+        let file2 = FactsFile::new(&dir2);
+        fs::write(&file2.path, serde_json::to_vec(&saved).unwrap()).unwrap();
+        let loaded2 = file2.load(NOW);
+        let film2 = loaded2.trending_films.expect("film ranking");
+        assert_eq!(film2.titles.len(), 1);
+        assert_eq!(film2.titles[0].tmdb_id, "43");
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn trending_through_imdb_id_mapping_and_ended_lifetime() {
+        let now = Instant::now();
+        let mut facts = LabelFacts::default();
+        store_find(&mut facts, true, "tt1", NOW, Some("55"));
+        store_trending(&mut facts, true, NOW, vec![ranked("55", &["Serie"])]);
+        let title = title_ref(true, None, Some("tt1"));
+        assert_eq!(facts.tmdb_id_of(&title), Some("55"));
+        assert!(facts.is_trending(&title));
+        assert!(!facts.is_trending(&title_ref(false, None, Some("tt1"))));
+        assert!(!facts.is_trending(&title_ref(true, None, Some("tt9"))));
+
+        // Ended series answers live 30 days; running series answers one day.
+        let ended = TitleDates {
+            release_date: Some("2020-01-01".to_string()),
+            ended: true,
+            ..TitleDates::default()
+        };
+        store_title(&mut facts, true, "60", NOW, ended);
+        let ended_ref = title_ref(true, Some("60"), None);
+        assert_eq!(
+            facts.next_step(&ended_ref, NOW + 29 * 86_400, now),
+            Step::Known {
+                until: NOW + FILM_FRESH_SECS
+            }
+        );
+        assert_eq!(
+            facts.next_step(&ended_ref, NOW + 31 * 86_400, now),
+            Step::Ask(title_query(true, "60"))
+        );
+        store_title(&mut facts, true, "61", NOW, dates("2026-01-02"));
+        let running_ref = title_ref(true, Some("61"), None);
+        assert_eq!(
+            facts.next_step(&running_ref, NOW + SERIES_FRESH_SECS - 1, now),
+            Step::Known {
+                until: NOW + SERIES_FRESH_SECS
+            }
+        );
+        assert_eq!(
+            facts.next_step(&running_ref, NOW + SERIES_FRESH_SECS, now),
+            Step::Ask(title_query(true, "61"))
+        );
+        let dir = temp_dir("ended_lifetime");
+        let file = FactsFile::new(&dir);
+        let ticket = file.ticket(&mut facts, NOW, &[]);
+        assert!(file.write(ticket));
+        let at29 = file.load(NOW + 29 * 86_400);
+        assert!(at29.dates_for(&ended_ref).is_some());
+        assert!(at29.dates_for(&running_ref).is_none());
+        let at31 = file.load(NOW + 31 * 86_400);
+        assert!(at31.dates_for(&ended_ref).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_file_without_trending_fields_loads() {
+        let dir = temp_dir("old_file");
+        let file = FactsFile::new(&dir);
+        let old = serde_json::json!({
+            "titles": {
+                "series:10": {
+                    "at": NOW,
+                    "dates": {"release_date": "2020-01-01", "last_episode_date": "2026-01-02"}
+                }
+            },
+            "ids": {
+                "film:tt5": {"at": NOW, "tmdb_id": "55"}
+            }
+        });
+        fs::write(&file.path, serde_json::to_vec(&old).unwrap()).unwrap();
+        let loaded = file.load(NOW);
+        let dates = loaded
+            .dates_for(&title_ref(true, Some("10"), None))
+            .expect("title loaded");
+        assert_eq!(dates.last_episode_date.as_deref(), Some("2026-01-02"));
+        assert_eq!(dates.season_start, None);
+        assert!(!dates.miniseries);
+        assert!(!dates.ended);
+        assert_eq!(
+            loaded.tmdb_id_of(&title_ref(false, None, Some("tt5"))),
+            Some("55")
+        );
+        assert!(!loaded.is_trending(&title_ref(false, Some("55"), None)));
+        assert_eq!(
+            loaded.trending_step(false, NOW, Instant::now()),
+            Step::Ask(FactsQuery::Trending { series: false })
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn trending_finish_reports_when_ranking_changed() {
+        let now = Instant::now();
+        let mut facts = LabelFacts::default();
+        let query = FactsQuery::Trending { series: false };
+        assert!(facts.start(&query));
+        assert!(facts.finish(
+            &query,
+            &FactsOutcome::Answer(FactsAnswer::Trending(vec![ranked("1", &["A"])])),
+            NOW,
+            now
+        ));
+        assert!(facts.is_dirty());
+        assert!(facts.start(&query));
+        assert!(!facts.finish(
+            &query,
+            &FactsOutcome::Answer(FactsAnswer::Trending(vec![ranked("1", &["A"])])),
+            NOW + 1,
+            now
+        ));
+        assert!(facts.start(&query));
+        assert!(facts.finish(
+            &query,
+            &FactsOutcome::Answer(FactsAnswer::Trending(vec![
+                ranked("bad", &[]),
+                ranked("2", &["B"])
+            ])),
+            NOW + 2,
+            now
+        ));
+        assert!(facts.is_trending(&title_ref(false, Some("2"), None)));
+        assert!(!facts.is_trending(&title_ref(false, Some("1"), None)));
+        // A wrong answer kind counts as failed.
+        assert!(facts.start(&query));
+        assert!(!facts.finish(
+            &query,
+            &FactsOutcome::Answer(FactsAnswer::Dates(TitleDates::default())),
+            NOW + 3,
+            now
+        ));
+        let title_q = title_query(false, "2");
+        assert!(facts.start(&title_q));
+        assert!(!facts.finish(
+            &title_q,
+            &FactsOutcome::Answer(FactsAnswer::Trending(vec![ranked("9", &[])])),
+            NOW + 4,
+            now
+        ));
+    }
+
+    #[test]
+    fn next_id_step_never_asks_the_title() {
+        let now = Instant::now();
+        let mut facts = LabelFacts::default();
+        let title = title_ref(false, None, Some("tt77"));
+        let find = find_query(false, "tt77");
+        assert_eq!(
+            facts.next_id_step(&title, NOW, now),
+            Step::Ask(find.clone())
+        );
+        assert!(facts.start(&find));
+        facts.finish(
+            &find,
+            &FactsOutcome::Answer(FactsAnswer::TmdbId(Some("77".to_string()))),
+            NOW,
+            now,
+        );
+        assert_eq!(
+            facts.next_id_step(&title, NOW + 1, now),
+            Step::Known {
+                until: NOW + FILM_FRESH_SECS
+            }
+        );
+        assert_eq!(
+            facts.next_id_step(&title, NOW + FILM_FRESH_SECS, now),
+            Step::Ask(find)
+        );
+        let known_id = title_ref(false, Some("77"), Some("tt77"));
+        assert_eq!(facts.next_id_step(&known_id, NOW, now), Step::Nothing);
     }
 }
 

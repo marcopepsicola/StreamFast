@@ -984,9 +984,18 @@ fn test_4_scrolled_home_asks_tmdb_only_for_banner_and_resume_titles() {
         .collect();
     all_items.extend(app.resume_items.iter().cloned());
     let mut facts = Vec::new();
+    let mut trends: Vec<String> = Vec::new();
     for request in &apis {
         let path = request_path(&request.target).to_string();
         if path.ends_with("/images") {
+            continue;
+        }
+        if super::label_facts::is_trending_path(&path) {
+            assert!(
+                !trends.contains(&path),
+                "the trending ranking was asked more than once: {path}"
+            );
+            trends.push(path);
             continue;
         }
         assert!(
@@ -1007,6 +1016,15 @@ fn test_4_scrolled_home_asks_tmdb_only_for_banner_and_resume_titles() {
             owner.name
         );
     }
+    trends.sort();
+    assert_eq!(
+        trends,
+        vec![
+            "/3/trending/movie/week".to_string(),
+            "/3/trending/tv/week".to_string()
+        ],
+        "the trending pair is one request each for the posters in view"
+    );
     assert!(!facts.is_empty(), "no facts request for the posters in view");
     assert!(
         !app.images

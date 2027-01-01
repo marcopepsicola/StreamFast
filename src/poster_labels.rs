@@ -4,22 +4,31 @@
 //! Rules approved by the developer in phase 2.7; the numbers are the constants below.
 //! One label per poster, the first rule that holds wins. "Today" is the UTC date.
 //! 1. "Nuova uscita": film released, or series first aired, 0 to 45 days ago. A new
-//!    series says this, not "Nuovi episodi".
-//! 2. "Nuovi episodi": series only, last episode aired 0 to 14 days ago.
-//! 3. "Vincitore Oscar" / "Candidato Oscar": a title that won or was only nominated for
-//!    an Academy Award. The fact comes from the catalog's awards text when it names an
-//!    Oscar, otherwise from the list `assets/oscars.txt` built into the app.
-//! 4. "Dal regista X": films only, the first of the film's directors with at least one
+//!    series says this, not "Nuovi episodi". Dates come from the instance or TMDB.
+//! 2. "Nuova stagione": series only, the air date of the season of the last aired episode
+//!    0 to 30 days ago, when an earlier season started before it; from TMDB only.
+//! 3. "Nuovi episodi": series only, last episode aired 0 to 14 days ago; from TMDB only.
+//! 4. "Vincitore Oscar": a title that won an Academy Award. The fact comes from the
+//!    catalog's awards text when it names an Oscar, otherwise from the list
+//!    `assets/oscars.txt` built into the app.
+//! 5. "Candidato Oscar": a title only nominated for an Academy Award, same sources.
+//! 6. "Di tendenza": the title's TMDB id is in TMDB's weekly trending ranking of its
+//!    kind (films and series apart), or only its IMDb id was known and the ranking
+//!    matched its name before the mapping; rankings come from TMDB only.
+//! 7. "Dal regista X": films only, the first of the film's directors with at least one
 //!    title already watched by the profile.
-//! 5. "Con X": films and series, the first of the title's first three actors found in
+//! 8. "Con X": films and series, the first of the title's first three actors found in
 //!    at least two titles already watched by the profile.
+//! 9. "Miniserie": series only, TMDB's type is "Miniseries" with a single season; from
+//!    TMDB only.
 //!
-//! - Rules 4 and 5 suggest: a title already watched or started never gets them; the
-//!   Oscar label is a fact, so it also shows on a title already watched or started.
+//! - Rules 7 and 8 suggest: a title already watched or started never gets them; the
+//!   Oscar and TMDB labels are facts, so they also show on a title already watched or started.
 //! - No label from a future date or from missing data, never a guess. 1 January means
 //!   "day unknown": AIOStreams turns a bare year into it.
 //! - Dates and people come from the instance, TMDB only fills what it lacks; the last
-//!   episode's date comes only from TMDB.
+//!   episode's date, the new season's date, the miniseries flag and the trending
+//!   rankings come only from TMDB.
 //! - One profile's watched people never mix with another's.
 //! - "Continua a guardare" has no labels: its wide cards never ask for one.
 
@@ -36,6 +45,8 @@ use crate::types::CatalogItem;
 use crate::ui::is_series;
 
 pub const NEW_RELEASE_DAYS: i64 = 45;
+/// Shorter than a new release, so that a weekly season goes on to say "Nuovi episodi".
+pub const NEW_SEASON_DAYS: i64 = 30;
 pub const NEW_EPISODES_DAYS: i64 = 14;
 pub const LEADING_ACTORS: usize = 3;
 pub const MIN_TITLES_FOR_ACTOR: usize = 2;
@@ -46,22 +57,28 @@ pub const IN_VIEW_FOR: Duration = Duration::from_millis(500);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PosterLabel {
     NewRelease,
+    NewSeason,
     NewEpisodes,
     OscarWinner,
     OscarNominee,
+    Trending,
     ByDirector(String),
     WithActor(String),
+    Miniseries,
 }
 
 impl PosterLabel {
     pub fn text(&self) -> String {
         match self {
             PosterLabel::NewRelease => "Nuova uscita".to_string(),
+            PosterLabel::NewSeason => "Nuova stagione".to_string(),
             PosterLabel::NewEpisodes => "Nuovi episodi".to_string(),
             PosterLabel::OscarWinner => "Vincitore Oscar".to_string(),
             PosterLabel::OscarNominee => "Candidato Oscar".to_string(),
+            PosterLabel::Trending => "Di tendenza".to_string(),
             PosterLabel::ByDirector(name) => format!("Dal regista {name}"),
             PosterLabel::WithActor(name) => format!("Con {name}"),
+            PosterLabel::Miniseries => "Miniserie".to_string(),
         }
     }
 }
@@ -270,6 +287,10 @@ pub struct TitleFacts<'a> {
     pub release_date: Option<&'a str>,
     /// Last aired episode; read only for series.
     pub last_episode_date: Option<&'a str>,
+    /// Air date of the last episode's season; read only for series.
+    pub season_start: Option<&'a str>,
+    pub trending: bool,
+    pub miniseries: bool,
     pub oscar: Option<Oscar>,
     pub directors: &'a [String],
     pub cast: &'a [String],
@@ -282,6 +303,11 @@ pub fn pick_label(title: &TitleFacts<'_>, watched: &WatchedPeople, today: &str) 
         }
     }
     if title.is_series {
+        if let Some(date) = title.season_start {
+            if recent_date(date, today, NEW_SEASON_DAYS) {
+                return Some(PosterLabel::NewSeason);
+            }
+        }
         if let Some(date) = title.last_episode_date {
             if recent_date(date, today, NEW_EPISODES_DAYS) {
                 return Some(PosterLabel::NewEpisodes);
@@ -293,6 +319,9 @@ pub fn pick_label(title: &TitleFacts<'_>, watched: &WatchedPeople, today: &str) 
             Oscar::Winner => PosterLabel::OscarWinner,
             Oscar::Nominee => PosterLabel::OscarNominee,
         });
+    }
+    if title.trending {
+        return Some(PosterLabel::Trending);
     }
     if !title.is_series && !title.already_watched {
         for name in title.directors {
@@ -323,6 +352,9 @@ pub fn pick_label(title: &TitleFacts<'_>, watched: &WatchedPeople, today: &str) 
             }
         }
     }
+    if title.is_series && title.miniseries {
+        return Some(PosterLabel::Miniseries);
+    }
     None
 }
 
@@ -332,6 +364,7 @@ pub fn needs_facts(
     already_watched: bool,
     has_director: bool,
     has_actor: bool,
+    trending: bool,
     today: &str,
 ) -> bool {
     let has_tmdb = item.tmdb_id.as_deref().is_some_and(valid_tmdb_id);
@@ -348,7 +381,10 @@ pub fn needs_facts(
         }
     }
     if is_series(&item.media_type) {
-        return !item.series_ended;
+        if !item.series_ended {
+            return true;
+        }
+        return oscars::of(item).is_none() && !trending;
     }
     let date_missing_or_january = item
         .release_date
@@ -359,6 +395,7 @@ pub fn needs_facts(
     }
     !already_watched
         && oscars::of(item).is_none()
+        && !trending
         && ((item.directors.is_empty() && has_director)
             || (item.cast.is_empty() && has_actor))
 }
@@ -390,6 +427,7 @@ fn first_four_digits(text: &str) -> Option<i64> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct KnownLabel {
     is_series: bool,
+    name: String,
     release_date: Option<String>,
     imdb_id: Option<String>,
     tmdb_id: Option<String>,
@@ -401,12 +439,14 @@ struct KnownLabel {
     episode_of: bool,
     oscar_in_awards: Option<Oscar>,
     needs: bool,
+    id_only: bool,
     text: Option<String>,
 }
 
 impl KnownLabel {
     fn matches(&self, item: &CatalogItem) -> bool {
         self.is_series == is_series(&item.media_type)
+            && self.name == item.name
             && self.release_date == item.release_date
             && self.imdb_id == item.imdb_id
             && self.tmdb_id == item.tmdb_id
@@ -420,7 +460,8 @@ impl KnownLabel {
     }
 }
 
-/// A poster in view whose label may need TMDB's facts.
+/// A poster in view whose label may need TMDB's facts, or that only times the
+/// stay in view of a poster for the trending questions.
 #[derive(Debug, Clone)]
 struct InView {
     id: String,
@@ -428,6 +469,8 @@ struct InView {
     since: Instant,
     frame: u64,
     known_until: u64,
+    needs: bool,
+    id_only: bool,
 }
 
 /// The queries to send now and the wait until another poster becomes due.
@@ -574,19 +617,21 @@ impl PosterLabels {
             let is_series_item = is_series(&item.media_type);
             let already_watched =
                 self.watched.contains(item) || item.progress_percent.is_some();
+            let title_ref = TitleRef {
+                series: is_series_item,
+                tmdb_id: item.tmdb_id.clone(),
+                imdb_id: item.imdb_id.clone(),
+            };
+            let trending = self.facts.is_trending(&title_ref);
             let needs = needs_facts(
                 item,
                 already_watched,
                 self.has_director,
                 self.has_actor,
+                trending,
                 &self.today,
             );
             let tmdb: Option<&TitleDates> = if needs {
-                let title_ref = TitleRef {
-                    series: is_series_item,
-                    tmdb_id: item.tmdb_id.clone(),
-                    imdb_id: item.imdb_id.clone(),
-                };
                 self.facts.dates_for(&title_ref)
             } else {
                 None
@@ -612,23 +657,36 @@ impl PosterLabels {
                 &item.cast
             };
             let last_episode_date = tmdb.and_then(|dates| dates.last_episode_date.as_deref());
+            let season_start = tmdb.and_then(|dates| dates.season_start.as_deref());
+            let miniseries = tmdb.is_some_and(|dates| dates.miniseries);
             let facts = TitleFacts {
                 is_series: is_series_item,
                 already_watched,
                 release_date,
                 last_episode_date,
+                season_start,
+                trending,
+                miniseries,
                 oscar: oscars::of(item),
                 directors,
                 cast,
             };
             let text = pick_label(&facts, &self.watched.people, &self.today)
                 .map(|label| label.text());
+            let has_tmdb = item.tmdb_id.as_deref().is_some_and(valid_tmdb_id);
+            let has_imdb = item.imdb_id.as_deref().is_some_and(valid_imdb_id);
+            let id_only = !needs
+                && !has_tmdb
+                && has_imdb
+                && item.episode_of.is_none()
+                && self.facts.trending_name(is_series_item, &item.name);
             #[cfg(test)]
             {
                 self.worked_out += 1;
             }
             let known = KnownLabel {
                 is_series: is_series_item,
+                name: item.name.clone(),
                 release_date: item.release_date.clone(),
                 imdb_id: item.imdb_id.clone(),
                 tmdb_id: item.tmdb_id.clone(),
@@ -640,24 +698,25 @@ impl PosterLabels {
                 episode_of: item.episode_of.is_some(),
                 oscar_in_awards: item.oscar_in_awards,
                 needs,
+                id_only,
                 text,
             };
             self.known.insert(item.id.clone(), known);
         }
-        let needs = self
+        let (needs, id_only) = self
             .known
             .get(&item.id)
-            .map(|known| known.needs)
-            .unwrap_or(false);
-        if needs {
-            self.note_in_view(item);
+            .map(|known| (known.needs, known.id_only))
+            .unwrap_or((false, false));
+        if item.episode_of.is_none() {
+            self.note_in_view(item, needs, id_only);
         }
         self.known
             .get(&item.id)
             .and_then(|known| known.text.as_deref())
     }
 
-    fn note_in_view(&mut self, item: &CatalogItem) {
+    fn note_in_view(&mut self, item: &CatalogItem, needs: bool, id_only: bool) {
         let Some(frame_at) = self.frame_at else {
             return;
         };
@@ -671,12 +730,16 @@ impl PosterLabels {
                 || entry.title.series != series
                 || entry.title.tmdb_id.as_deref() != item.tmdb_id.as_deref()
                 || entry.title.imdb_id.as_deref() != item.imdb_id.as_deref()
+                || entry.needs != needs
+                || entry.id_only != id_only
             {
                 entry.title = TitleRef {
                     series,
                     tmdb_id: item.tmdb_id.clone(),
                     imdb_id: item.imdb_id.clone(),
                 };
+                entry.needs = needs;
+                entry.id_only = id_only;
                 entry.since = frame_at;
                 entry.known_until = 0;
             }
@@ -691,6 +754,8 @@ impl PosterLabels {
                 since: frame_at,
                 frame: self.frame_no,
                 known_until: 0,
+                needs,
+                id_only,
             });
         }
     }
@@ -718,24 +783,55 @@ impl PosterLabels {
             0
         };
         let mut next_in: Option<Duration> = None;
-        let mut waiting = false;
-        for index in 0..self.view.len() {
-            let age = frame_at.saturating_duration_since(self.view[index].since);
+        let mut any_in_view_long_enough = false;
+        for entry in &self.view {
+            let age = frame_at.saturating_duration_since(entry.since);
             if age < IN_VIEW_FOR {
                 let left = IN_VIEW_FOR - age;
                 next_in = Some(match next_in {
                     Some(current) if current <= left => current,
                     _ => left,
                 });
+            } else {
+                any_in_view_long_enough = true;
+            }
+        }
+        let mut waiting = false;
+        if any_in_view_long_enough {
+            for series in [false, true] {
+                match self.facts.trending_step(series, now_secs, frame_at) {
+                    Step::Ask(query) => {
+                        if can_ask && budget > 0 && self.facts.start(&query) {
+                            budget -= 1;
+                            self.open_session.insert(query.clone(), self.session);
+                            ask.push(query);
+                        } else {
+                            waiting = true;
+                        }
+                    }
+                    Step::Known { .. } | Step::Wait | Step::Nothing => {}
+                }
+            }
+        }
+        for index in 0..self.view.len() {
+            if !self.view[index].needs && !self.view[index].id_only {
+                continue;
+            }
+            let age = frame_at.saturating_duration_since(self.view[index].since);
+            if age < IN_VIEW_FOR {
                 continue;
             }
             if now_secs < self.view[index].known_until {
                 continue;
             }
-            match self
-                .facts
-                .next_step(&self.view[index].title, now_secs, frame_at)
-            {
+            let step = if self.view[index].id_only {
+                self.facts
+                    .next_id_step(&self.view[index].title, now_secs, frame_at)
+            } else {
+                self.facts
+                    .next_step(&self.view[index].title, now_secs, frame_at)
+            };
+            match step {
                 Step::Known { until } => {
                     self.view[index].known_until = until;
                 }
@@ -816,6 +912,9 @@ mod tests {
             already_watched: false,
             release_date,
             last_episode_date: None,
+            season_start: None,
+            trending: false,
+            miniseries: false,
             oscar: None,
             directors,
             cast,
@@ -833,6 +932,9 @@ mod tests {
             already_watched: false,
             release_date,
             last_episode_date,
+            season_start: None,
+            trending: false,
+            miniseries: false,
             oscar: None,
             directors,
             cast,
@@ -1227,9 +1329,11 @@ mod tests {
     #[test]
     fn test_label_text() {
         assert_eq!(PosterLabel::NewRelease.text(), "Nuova uscita");
+        assert_eq!(PosterLabel::NewSeason.text(), "Nuova stagione");
         assert_eq!(PosterLabel::NewEpisodes.text(), "Nuovi episodi");
         assert_eq!(PosterLabel::OscarWinner.text(), "Vincitore Oscar");
         assert_eq!(PosterLabel::OscarNominee.text(), "Candidato Oscar");
+        assert_eq!(PosterLabel::Trending.text(), "Di tendenza");
         assert_eq!(
             PosterLabel::ByDirector("Bea".to_string()).text(),
             "Dal regista Bea"
@@ -1238,6 +1342,7 @@ mod tests {
             PosterLabel::WithActor("Alice".to_string()).text(),
             "Con Alice"
         );
+        assert_eq!(PosterLabel::Miniseries.text(), "Miniserie");
     }
 
     #[test]
@@ -1289,6 +1394,164 @@ mod tests {
     }
 
     #[test]
+    fn pick_label_nine_label_order_each_beats_the_next() {
+        let watched = watched_titles(&[(&["Bea"], &["Alice"]), (&[], &["Alice"])]);
+        let directors = names(&["Bea"]);
+        let cast = names(&["Alice"]);
+        // Series chain: NewRelease > NewSeason > NewEpisodes > OscarWinner >
+        // OscarNominee > Trending > WithActor > Miniseries.
+        let mut title = series(Some("2026-12-30"), Some("2026-12-30"), &[], &cast);
+        title.season_start = Some("2026-12-30");
+        title.oscar = Some(Oscar::Winner);
+        title.trending = true;
+        title.miniseries = true;
+        assert_eq!(
+            pick_label(&title, &watched, TODAY),
+            Some(PosterLabel::NewRelease)
+        );
+        title.release_date = Some("2020-01-01");
+        assert_eq!(
+            pick_label(&title, &watched, TODAY),
+            Some(PosterLabel::NewSeason)
+        );
+        title.season_start = Some("2020-01-01");
+        assert_eq!(
+            pick_label(&title, &watched, TODAY),
+            Some(PosterLabel::NewEpisodes)
+        );
+        title.last_episode_date = Some("2020-01-01");
+        assert_eq!(
+            pick_label(&title, &watched, TODAY),
+            Some(PosterLabel::OscarWinner)
+        );
+        title.oscar = Some(Oscar::Nominee);
+        assert_eq!(
+            pick_label(&title, &watched, TODAY),
+            Some(PosterLabel::OscarNominee)
+        );
+        title.oscar = None;
+        assert_eq!(
+            pick_label(&title, &watched, TODAY),
+            Some(PosterLabel::Trending)
+        );
+        title.trending = false;
+        assert_eq!(
+            pick_label(&title, &watched, TODAY),
+            Some(PosterLabel::WithActor("Alice".to_string()))
+        );
+        title.already_watched = true;
+        assert_eq!(
+            pick_label(&title, &watched, TODAY),
+            Some(PosterLabel::Miniseries)
+        );
+        title.miniseries = false;
+        assert_eq!(pick_label(&title, &watched, TODAY), None);
+
+        // The three new facts still show on watched or started titles.
+        title.miniseries = true;
+        assert_eq!(
+            pick_label(&title, &watched, TODAY),
+            Some(PosterLabel::Miniseries)
+        );
+        title.trending = true;
+        title.miniseries = false;
+        assert_eq!(
+            pick_label(&title, &watched, TODAY),
+            Some(PosterLabel::Trending)
+        );
+        title.trending = false;
+        title.season_start = Some("2026-12-30");
+        assert_eq!(
+            pick_label(&title, &watched, TODAY),
+            Some(PosterLabel::NewSeason)
+        );
+
+        // Film chain: NewRelease > OscarWinner > OscarNominee > Trending >
+        // ByDirector > WithActor.
+        let mut title = film(Some("2026-12-30"), &directors, &cast);
+        title.oscar = Some(Oscar::Winner);
+        title.trending = true;
+        title.miniseries = true;
+        assert_eq!(
+            pick_label(&title, &watched, TODAY),
+            Some(PosterLabel::NewRelease)
+        );
+        title.release_date = Some("2020-01-01");
+        assert_eq!(
+            pick_label(&title, &watched, TODAY),
+            Some(PosterLabel::OscarWinner)
+        );
+        title.oscar = Some(Oscar::Nominee);
+        assert_eq!(
+            pick_label(&title, &watched, TODAY),
+            Some(PosterLabel::OscarNominee)
+        );
+        title.oscar = None;
+        assert_eq!(
+            pick_label(&title, &watched, TODAY),
+            Some(PosterLabel::Trending)
+        );
+        title.trending = false;
+        assert_eq!(
+            pick_label(&title, &watched, TODAY),
+            Some(PosterLabel::ByDirector("Bea".to_string()))
+        );
+        title.directors = &[];
+        assert_eq!(
+            pick_label(&title, &watched, TODAY),
+            Some(PosterLabel::WithActor("Alice".to_string()))
+        );
+        title.already_watched = true;
+        assert_eq!(pick_label(&title, &watched, TODAY), None);
+
+        // Miniseries never applies to a film, even watched.
+        let mut film_mini = film(Some("2020-01-01"), &[], &[]);
+        film_mini.miniseries = true;
+        assert_eq!(
+            pick_label(&film_mini, &WatchedPeople::default(), TODAY),
+            None
+        );
+        film_mini.already_watched = true;
+        assert_eq!(
+            pick_label(&film_mini, &WatchedPeople::default(), TODAY),
+            None
+        );
+    }
+
+    #[test]
+    fn new_season_30_days_yes_31_no_tomorrow_no() {
+        let mut title = series(None, None, &[], &[]);
+        title.season_start = Some("2026-12-01");
+        assert_eq!(
+            pick_label(&title, &WatchedPeople::default(), TODAY),
+            Some(PosterLabel::NewSeason)
+        );
+        title.season_start = Some("2026-11-30");
+        assert_eq!(
+            pick_label(&title, &WatchedPeople::default(), TODAY),
+            None
+        );
+        title.season_start = Some("2026-12-31");
+        assert_eq!(
+            pick_label(&title, &WatchedPeople::default(), "2026-12-30"),
+            None
+        );
+        // New season only for series.
+        let mut film_title = film(None, &[], &[]);
+        film_title.season_start = Some("2026-12-30");
+        assert_eq!(
+            pick_label(&film_title, &WatchedPeople::default(), TODAY),
+            None
+        );
+        // A January first season date is a day unknown.
+        title.season_start = Some("2026-01-01");
+        assert_eq!(
+            pick_label(&title, &WatchedPeople::default(), "2026-01-03"),
+            None
+        );
+    }
+
+    #[test]
     fn already_watched_still_gets_oscar_winner() {
         let mut title = film(Some("2020-01-01"), &[], &[]);
         title.already_watched = true;
@@ -1316,9 +1579,30 @@ mod tests {
         }
     }
 
+    fn fresh_trending_facts(facts: &mut LabelFacts) {
+        let now = Instant::now();
+        for series in [false, true] {
+            let query = FactsQuery::Trending { series };
+            assert!(facts.start(&query));
+            facts.finish(
+                &query,
+                &FactsOutcome::Answer(crate::tmdb_search::FactsAnswer::Trending(Vec::new())),
+                FACT_NOW,
+                now,
+            );
+        }
+        facts.mark_saved();
+    }
+
+    fn fresh_trending(labels: &mut PosterLabels) {
+        fresh_trending_facts(&mut labels.facts);
+    }
+
     fn labels_on(today: &str) -> PosterLabels {
         let mut labels = PosterLabels::new();
         labels.set_day(true, today);
+        // These tests are about title facts; the trending rankings are fresh.
+        fresh_trending(&mut labels);
         labels
     }
 
@@ -1693,50 +1977,57 @@ mod tests {
     #[test]
     fn needs_facts_requires_an_id_and_skips_episode_cards_and_recent_release() {
         let mut item = cached_item("f", None, &[], &[]);
-        assert!(!needs_facts(&item, false, false, false, TODAY));
+        assert!(!needs_facts(&item, false, false, false, false, TODAY));
         item.tmdb_id = Some("abc".to_string());
         item.imdb_id = Some("ttx".to_string());
-        assert!(!needs_facts(&item, false, false, false, TODAY));
+        assert!(!needs_facts(&item, false, false, false, false, TODAY));
         item.tmdb_id = None;
         item.imdb_id = Some("tt5".to_string());
         item.release_date = Some("2020-05-05".to_string());
-        assert!(!needs_facts(&item, false, false, false, TODAY));
+        assert!(!needs_facts(&item, false, false, false, false, TODAY));
         item.release_date = None;
         item.release_info = Some("2026".to_string());
-        assert!(needs_facts(&item, false, false, false, TODAY));
+        assert!(needs_facts(&item, false, false, false, false, TODAY));
         item.release_info = None;
         item.release_date = Some("2020-05-05".to_string());
         item.media_type = "series".to_string();
-        assert!(needs_facts(&item, false, false, false, TODAY));
+        assert!(needs_facts(&item, false, false, false, false, TODAY));
         item.series_ended = true;
-        assert!(!needs_facts(&item, false, false, false, TODAY));
+        assert!(needs_facts(&item, false, false, false, false, TODAY));
+        assert!(!needs_facts(&item, false, false, false, true, TODAY));
         item.media_type = "movie".to_string();
         item.series_ended = false;
         item.release_date = None;
         item.release_info = Some("2026".to_string());
-        assert!(needs_facts(&item, false, false, false, TODAY));
+        assert!(needs_facts(&item, false, false, false, false, TODAY));
         item.episode_of = Some(crate::types::EpisodeOf {
             series_id: "s".to_string(),
             season: Some(1),
             number: Some(2),
         });
-        assert!(!needs_facts(&item, false, false, false, TODAY));
+        assert!(!needs_facts(&item, false, false, false, false, TODAY));
         item.episode_of = None;
         item.release_date = Some("2026-12-30".to_string());
         item.media_type = "series".to_string();
-        assert!(!needs_facts(&item, false, false, false, TODAY));
+        assert!(!needs_facts(&item, false, false, false, false, TODAY));
         item.media_type = "movie".to_string();
         item.release_date = Some("2026-12-30".to_string());
-        assert!(!needs_facts(&item, false, true, true, TODAY));
+        assert!(!needs_facts(&item, false, true, true, false, TODAY));
     }
 
     #[test]
-    fn needs_facts_series_follows_series_ended() {
+    fn needs_facts_series_follows_series_ended_unless_oscar_or_trending() {
         let mut item = item_with_tmdb("s", true, "5");
         item.release_date = Some("2020-05-05".to_string());
-        assert!(needs_facts(&item, false, false, false, TODAY));
+        assert!(needs_facts(&item, false, false, false, false, TODAY));
         item.series_ended = true;
-        assert!(!needs_facts(&item, false, false, false, TODAY));
+        assert!(needs_facts(&item, false, false, false, false, TODAY));
+        assert!(!needs_facts(&item, false, false, false, true, TODAY));
+        let mut listed = item_with_tmdb("tt0068646", true, "5");
+        listed.release_date = Some("2020-05-05".to_string());
+        listed.series_ended = true;
+        assert!(oscars::of(&listed).is_some());
+        assert!(!needs_facts(&listed, false, false, false, false, TODAY));
     }
 
     #[test]
@@ -1744,32 +2035,32 @@ mod tests {
         let mut item = needs_film();
         // This year, missing date.
         item.release_info = Some("2026".to_string());
-        assert!(needs_facts(&item, false, false, false, TODAY));
+        assert!(needs_facts(&item, false, false, false, false, TODAY));
         // Last year, missing date.
         item.release_info = Some("2025-05-01".to_string());
-        assert!(needs_facts(&item, false, false, false, TODAY));
+        assert!(needs_facts(&item, false, false, false, false, TODAY));
         // The year before.
         item.release_info = Some("2024".to_string());
-        assert!(!needs_facts(&item, false, false, false, TODAY));
+        assert!(!needs_facts(&item, false, false, false, false, TODAY));
         // Unknown year.
         item.release_info = None;
-        assert!(!needs_facts(&item, false, false, false, TODAY));
+        assert!(!needs_facts(&item, false, false, false, false, TODAY));
         item.release_info = Some("soon".to_string());
-        assert!(!needs_facts(&item, false, false, false, TODAY));
+        assert!(!needs_facts(&item, false, false, false, false, TODAY));
         // A January first date takes its year from release_date.
         item.release_date = Some("2026-01-01".to_string());
-        assert!(needs_facts(&item, false, false, false, TODAY));
+        assert!(needs_facts(&item, false, false, false, false, TODAY));
         item.release_date = Some("2025-01-01".to_string());
-        assert!(needs_facts(&item, false, false, false, TODAY));
+        assert!(needs_facts(&item, false, false, false, false, TODAY));
         item.release_date = Some("2024-01-01".to_string());
-        assert!(!needs_facts(&item, false, false, false, TODAY));
+        assert!(!needs_facts(&item, false, false, false, false, TODAY));
         // release_date wins over release_info for the year.
         item.release_date = Some("2024-01-01".to_string());
         item.release_info = Some("2026".to_string());
-        assert!(!needs_facts(&item, false, false, false, TODAY));
+        assert!(!needs_facts(&item, false, false, false, false, TODAY));
         // A good date is left alone by the year rule.
         item.release_date = Some("2026-05-05".to_string());
-        assert!(!needs_facts(&item, false, false, false, TODAY));
+        assert!(!needs_facts(&item, false, false, false, false, TODAY));
     }
 
     #[test]
@@ -1777,22 +2068,29 @@ mod tests {
         let mut item = needs_film();
         item.release_date = Some("2020-05-05".to_string());
         // Director condition alone.
-        assert!(needs_facts(&item, false, true, false, TODAY));
-        assert!(!needs_facts(&item, false, false, false, TODAY));
+        assert!(needs_facts(&item, false, true, false, false, TODAY));
+        assert!(!needs_facts(&item, false, false, false, false, TODAY));
         item.directors = names(&["Bea"]);
-        assert!(!needs_facts(&item, false, true, false, TODAY));
+        assert!(!needs_facts(&item, false, true, false, false, TODAY));
         item.directors.clear();
         // Actor condition alone.
         item.cast = Vec::new();
-        assert!(needs_facts(&item, false, false, true, TODAY));
-        assert!(!needs_facts(&item, false, false, false, TODAY));
+        assert!(needs_facts(&item, false, false, true, false, TODAY));
+        assert!(!needs_facts(&item, false, false, false, false, TODAY));
         item.cast = names(&["Alice"]);
-        assert!(!needs_facts(&item, false, false, true, TODAY));
+        assert!(!needs_facts(&item, false, false, true, false, TODAY));
         // Already watched blocks both.
         let mut empty = needs_film();
         empty.release_date = Some("2020-05-05".to_string());
-        assert!(needs_facts(&empty, false, true, true, TODAY));
-        assert!(!needs_facts(&empty, true, true, true, TODAY));
+        assert!(needs_facts(&empty, false, true, true, false, TODAY));
+        assert!(!needs_facts(&empty, true, true, true, false, TODAY));
+        // Trending blocks the people condition but not a recent-year date question.
+        let mut trending = needs_film();
+        trending.release_date = Some("2020-05-05".to_string());
+        assert!(!needs_facts(&trending, false, true, true, true, TODAY));
+        trending.release_date = None;
+        trending.release_info = Some("2026".to_string());
+        assert!(needs_facts(&trending, false, true, true, true, TODAY));
     }
 
     #[test]
@@ -1801,20 +2099,20 @@ mod tests {
         listed.id = "tt0068646".to_string();
         listed.release_date = Some("2020-05-05".to_string());
         assert!(oscars::of(&listed).is_some());
-        assert!(!needs_facts(&listed, false, true, true, TODAY));
+        assert!(!needs_facts(&listed, false, true, true, false, TODAY));
 
         let mut unlisted = needs_film();
         unlisted.id = "tt0050307".to_string();
         unlisted.release_date = Some("2020-05-05".to_string());
         assert!(oscars::of(&unlisted).is_none());
-        assert!(needs_facts(&unlisted, false, true, false, TODAY));
+        assert!(needs_facts(&unlisted, false, true, false, false, TODAY));
 
         // The date conditions stay ahead of the Oscar fact.
         let mut recent = needs_film();
         recent.id = "tt0068646".to_string();
         recent.release_date = None;
         recent.release_info = Some("2026".to_string());
-        assert!(needs_facts(&recent, false, true, true, TODAY));
+        assert!(needs_facts(&recent, false, true, true, false, TODAY));
     }
 
     #[test]
@@ -2007,7 +2305,7 @@ mod tests {
         assert_eq!(labels.text_for(&item), Some("Nuovi episodi"));
         assert_eq!(labels.worked_out, 1);
         item.series_ended = true;
-        assert_eq!(labels.text_for(&item), None);
+        assert_eq!(labels.text_for(&item), Some("Nuovi episodi"));
         assert_eq!(labels.worked_out, 2);
     }
 
@@ -2281,6 +2579,7 @@ mod tests {
         // Replacing the facts keeps the two open questions, also across a logout and login.
         labels.forget_facts();
         let mut replacement = LabelFacts::default();
+        fresh_trending_facts(&mut replacement);
         store_fact_dates(
             &mut replacement,
             true,
@@ -2329,5 +2628,159 @@ mod tests {
             assert!(labels.due(FACT_NOW, true).ask.is_empty());
         }
         assert_eq!(labels.worked_out, 1);
+    }
+
+    #[test]
+    fn changed_name_worked_out_again() {
+        let mut labels = labels_on(TODAY);
+        let mut item = cached_item("a", Some("2020-01-01"), &[], &[]);
+        assert_eq!(labels.text_for(&item), None);
+        assert_eq!(labels.worked_out, 1);
+        item.name = "Another Name".to_string();
+        assert_eq!(labels.text_for(&item), None);
+        assert_eq!(labels.worked_out, 2);
+    }
+
+    #[test]
+    fn trending_pair_asked_once_a_poster_is_in_view_even_without_facts() {
+        let base = Instant::now();
+        let item = cached_item("watch_only", Some("2020-01-01"), &["Bea"], &["Alice"]);
+        let mut labels = PosterLabels::new();
+        labels.set_day(true, TODAY);
+        labels.begin_frame(base);
+        assert_eq!(labels.text_for(&item), None);
+        let early = labels.due(FACT_NOW, true);
+        assert!(early.ask.is_empty());
+        assert_eq!(early.next_in, Some(Duration::from_millis(500)));
+        labels.begin_frame(base + Duration::from_millis(500));
+        labels.text_for(&item);
+        let due = labels.due(FACT_NOW, true);
+        assert_eq!(
+            due.ask,
+            vec![
+                FactsQuery::Trending { series: false },
+                FactsQuery::Trending { series: true }
+            ]
+        );
+        for query in &due.ask {
+            labels.finish(
+                query,
+                &FactsOutcome::Answer(crate::tmdb_search::FactsAnswer::Trending(Vec::new())),
+                FACT_NOW,
+                base,
+            );
+        }
+        labels.begin_frame(base + Duration::from_millis(600));
+        labels.text_for(&item);
+        let again = labels.due(FACT_NOW, true);
+        assert!(again.ask.is_empty(), "trending asked again while fresh");
+        assert!(!again.waiting);
+
+        // Blocked, the pair is still waiting once a poster is old enough.
+        let mut blocked = PosterLabels::new();
+        blocked.set_day(true, TODAY);
+        blocked.begin_frame(base);
+        blocked.text_for(&item);
+        blocked.begin_frame(base + Duration::from_millis(500));
+        blocked.text_for(&item);
+        let due = blocked.due(FACT_NOW, false);
+        assert!(due.ask.is_empty());
+        assert!(due.waiting);
+        assert_eq!(blocked.facts().open_count(), 0);
+    }
+
+    #[test]
+    fn imdb_only_trending_name_asks_only_find_and_labels_from_the_id() {
+        let base = Instant::now();
+        let mut labels = PosterLabels::new();
+        labels.set_day(true, TODAY);
+        let mut facts = LabelFacts::default();
+        for series in [false, true] {
+            let query = FactsQuery::Trending { series };
+            assert!(facts.start(&query));
+            let titles = if series {
+                Vec::new()
+            } else {
+                vec![crate::tmdb_search::TrendingTitle {
+                    tmdb_id: "77".to_string(),
+                    names: vec!["Film Trovato".to_string()],
+                }]
+            };
+            facts.finish(
+                &query,
+                &FactsOutcome::Answer(crate::tmdb_search::FactsAnswer::Trending(titles)),
+                FACT_NOW,
+                base,
+            );
+        }
+        facts.mark_saved();
+        labels.set_facts(facts);
+        let mut item = cached_item("imdb_film", Some("2020-01-01"), &["Bea"], &["Alice"]);
+        item.name = "  film   TROVATO ".to_string();
+        item.imdb_id = Some("tt77".to_string());
+        labels.begin_frame(base);
+        assert_eq!(labels.text_for(&item), None);
+        labels.begin_frame(base + Duration::from_millis(500));
+        assert_eq!(labels.text_for(&item), None);
+        let due = labels.due(FACT_NOW, true);
+        let find = FactsQuery::Find {
+            series: false,
+            imdb_id: "tt77".to_string(),
+        };
+        assert_eq!(due.ask, vec![find.clone()]);
+        assert!(labels.finish(
+            &find,
+            &FactsOutcome::Answer(crate::tmdb_search::FactsAnswer::TmdbId(Some(
+                "77".to_string()
+            ))),
+            FACT_NOW,
+            base,
+        ));
+        labels.begin_frame(base + Duration::from_millis(600));
+        assert_eq!(labels.text_for(&item), Some("Di tendenza"));
+        run_one_more_frame(&mut labels, &item, base);
+        assert!(labels.text_for(&item).is_some());
+    }
+
+    fn run_one_more_frame(labels: &mut PosterLabels, item: &CatalogItem, base: Instant) {
+        labels.begin_frame(base + Duration::from_millis(700));
+        labels.text_for(item);
+        let due = labels.due(FACT_NOW, true);
+        assert!(
+            due.ask.iter().all(|query| !matches!(query, FactsQuery::Title { .. })),
+            "a title question was asked for an id-only poster: {:?}",
+            due.ask
+        );
+        assert!(!due.ask.iter().any(|query| matches!(query, FactsQuery::Find { .. })));
+    }
+
+    #[test]
+    fn ranking_arrival_clears_known_labels() {
+        let base = Instant::now();
+        let mut labels = PosterLabels::new();
+        labels.set_day(true, TODAY);
+        let mut facts = LabelFacts::default();
+        fresh_trending_facts(&mut facts);
+        labels.set_facts(facts);
+        let item = cached_item("ranked", Some("2020-01-01"), &["Bea"], &["Alice"]);
+        let mut item = item;
+        item.tmdb_id = Some("88".to_string());
+        labels.begin_frame(base);
+        assert_eq!(labels.text_for(&item), None);
+        let query = FactsQuery::Trending { series: false };
+        assert!(labels.facts.start(&query));
+        assert!(labels.finish(
+            &query,
+            &FactsOutcome::Answer(crate::tmdb_search::FactsAnswer::Trending(vec![
+                crate::tmdb_search::TrendingTitle {
+                    tmdb_id: "88".to_string(),
+                    names: vec!["Film".to_string()],
+                }
+            ])),
+            FACT_NOW,
+            base,
+        ));
+        labels.begin_frame(base + Duration::from_millis(16));
+        assert_eq!(labels.text_for(&item), Some("Di tendenza"));
     }
 }

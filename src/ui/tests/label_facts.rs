@@ -37,12 +37,48 @@ pub(super) fn is_facts_path(path: &str) -> bool {
     segs.len() == 3 && segs[0] == "3" && matches!(segs[1], "tv" | "movie" | "find")
 }
 
+/// The two trending rankings are one pair for the whole app; `is_facts_path`
+/// leaves them out and tests count them explicitly with `trending_requests`.
+pub(super) fn is_trending_path(path: &str) -> bool {
+    path == "/3/trending/movie/week" || path == "/3/trending/tv/week"
+}
+
 fn facts_requests(server: &MockJellyfinServer) -> Vec<String> {
     api_requests(server)
         .into_iter()
         .map(|r| request_path(&r.target).to_string())
         .filter(|path| is_facts_path(path))
         .collect()
+}
+
+fn trending_requests(server: &MockJellyfinServer) -> Vec<String> {
+    api_requests(server)
+        .into_iter()
+        .map(|r| request_path(&r.target).to_string())
+        .filter(|path| is_trending_path(path))
+        .collect()
+}
+
+/// Says in memory that both trending rankings are fresh, so a test about
+/// title facts does not send the trending pair.
+fn seed_fresh_trending(app: &mut StreamFastApp) {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut facts = crate::label_facts::LabelFacts::default();
+    for series in [false, true] {
+        let query = FactsQuery::Trending { series };
+        assert!(facts.start(&query));
+        facts.finish(
+            &query,
+            &FactsOutcome::Answer(crate::tmdb_search::FactsAnswer::Trending(Vec::new())),
+            now,
+            Instant::now(),
+        );
+    }
+    facts.mark_saved();
+    app.poster_labels.set_facts(facts);
 }
 
 fn today_days() -> i64 {
@@ -487,7 +523,8 @@ fn reopened_file_answers_still_fresh_titles_and_expired_ones_are_asked_again() {
 fn a_failed_facts_request_leaves_no_label_message_or_file_and_is_asked_again() {
     let server = MockJellyfinServer::start().expect("mock jellyfin");
     let dir = temp_dir("label_failed");
-    server.fail_next_tmdb_facts(1);
+    // The trending pair goes first and both fail as well: the title is the third question.
+    server.fail_next_tmdb_facts(3);
     tmdb_series_answer(&server, "900001", &days_ago(3), &days_ago(300));
     let hero = hero_item(&server);
     let item = series_item(&server, "fail_net", "Serie Errore Rete", "900001");
@@ -501,6 +538,16 @@ fn a_failed_facts_request_leaves_no_label_message_or_file_and_is_asked_again() {
         thread::sleep(Duration::from_millis(15));
     }
     assert_eq!(facts_requests(&server).len(), 1, "the failed request did not leave once");
+    let mut trends = trending_requests(&server);
+    trends.sort();
+    assert_eq!(
+        trends,
+        vec![
+            "/3/trending/movie/week".to_string(),
+            "/3/trending/tv/week".to_string()
+        ],
+        "the trending pair was not part of the failed requests"
+    );
     assert!(!label_inside(&last, &app, &item.id, "Nuovi episodi"));
     assert!(app.notice.is_none());
     assert!(app.info_notice.is_none());
@@ -746,6 +793,7 @@ fn no_facts_without_key_rejected_labels_off_or_during_pause() {
         let ctx = egui::Context::default();
         let mut app = login_tmdb_app(&server, &ctx);
         wait_key_state(&mut app, &ctx, |s| matches!(s, TmdbKeyState::Present(_)));
+        seed_fresh_trending(&mut app);
         let hero = hero_item(&server);
         let item = series_item(&server, "rejected", "Serie Rifiutata", "880003");
         set_home_rows(&mut app, vec![("c0", "Serie", vec![hero, item])]);
@@ -779,6 +827,7 @@ fn no_facts_without_key_rejected_labels_off_or_during_pause() {
         tmdb_series_answer(&server, "880004", &days_ago(3), &days_ago(300));
         let mut app = login_tmdb_app(&server, &ctx);
         wait_key_state(&mut app, &ctx, |s| matches!(s, TmdbKeyState::Present(_)));
+        seed_fresh_trending(&mut app);
         app.poster_labels_enabled = false;
         let hero = hero_item(&server);
         let item = series_item(&server, "off", "Serie Spenta", "880004");
@@ -789,6 +838,7 @@ fn no_facts_without_key_rejected_labels_off_or_during_pause() {
             thread::sleep(Duration::from_millis(15));
         }
         assert!(facts_requests(&server).is_empty(), "labels off asked facts");
+        assert!(trending_requests(&server).is_empty(), "labels off asked trending");
         app.poster_labels_enabled = true;
         let switched_at = Instant::now();
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -820,6 +870,7 @@ fn no_facts_without_key_rejected_labels_off_or_during_pause() {
             vec![("c0", "Serie")],
             vec![("c0", vec![hero, item.clone()])],
         );
+        seed_fresh_trending(&mut app);
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let _ = run_draw_frame(&mut app, &ctx, SIZE);
@@ -868,6 +919,7 @@ fn no_facts_without_key_rejected_labels_off_or_during_pause() {
         tmdb_series_answer(&server, "880007", &days_ago(3), &days_ago(300));
         let mut app = login_tmdb_app(&server, &ctx);
         wait_key_state(&mut app, &ctx, |s| matches!(s, TmdbKeyState::Present(_)));
+        seed_fresh_trending(&mut app);
         let hero = hero_item(&server);
         let first = series_item(&server, "pause_a", "Serie Uno", "880006");
         let second = series_item(&server, "pause_b", "Serie Due", "880007");
@@ -1169,7 +1221,7 @@ fn only_the_cases_that_need_tmdb_ask_for_facts() {
     let hero = hero_item(&server);
     let mut ended = series_item(&server, "ended", "Serie Finita", "840001");
     ended.series_ended = true;
-    tmdb_series_answer(&server, "840001", &days_ago(3), &days_ago(300));
+    tmdb_series_answer(&server, "840001", &days_ago(30), &days_ago(300));
     let mut recent = series_item(&server, "recent_series", "Serie Recente", "840002");
     recent.release_date = Some(days_ago(10));
     tmdb_series_answer(&server, "840002", &days_ago(3), &days_ago(300));
@@ -1213,10 +1265,20 @@ fn only_the_cases_that_need_tmdb_ask_for_facts() {
         thread::sleep(Duration::from_millis(15));
     }
     assert!(all_in_view, "not every poster was in view: {ids:?}");
-    assert!(
-        facts_requests(&server).is_empty(),
-        "facts asked for titles that need none: {:?}",
-        facts_requests(&server)
+    assert_eq!(
+        facts_requests(&server),
+        vec!["/3/tv/840001".to_string()],
+        "only the ended series needs TMDB facts now"
+    );
+    let mut trends = trending_requests(&server);
+    trends.sort();
+    assert_eq!(
+        trends,
+        vec![
+            "/3/trending/movie/week".to_string(),
+            "/3/trending/tv/week".to_string()
+        ],
+        "the trending pair was not asked once for the posters in view"
     );
     let out = run_draw_frame(&mut app, &ctx, size);
     for label in ["Nuovi episodi", "Dal regista"] {
@@ -1313,7 +1375,7 @@ fn new_episodes_label_from_tmdb_lands_on_the_right_poster_only() {
     let ctx = egui::Context::default();
     tmdb_series_answer(&server, "810001", &days_ago(3), &days_ago(200));
     tmdb_series_answer(&server, "810002", &days_ago(30), &days_ago(200));
-    tmdb_series_answer(&server, "810003", &days_ago(3), &days_ago(200));
+    tmdb_series_answer(&server, "810003", &days_ago(30), &days_ago(200));
     tmdb_film_answer(&server, "810004", &days_ago(3), &[], &[]);
     let hero = hero_item(&server);
     let fresh = series_item(&server, "s_new", "Serie Nuova", "810001");
@@ -1335,13 +1397,21 @@ fn new_episodes_label_from_tmdb_lands_on_the_right_poster_only() {
     wait_key_state(&mut app, &ctx, |s| matches!(s, TmdbKeyState::Present(_)));
     set_home_rows(&mut app, vec![("c0", "Righe", items)]);
 
+    let ended_ref = crate::label_facts::TitleRef {
+        series: true,
+        tmdb_id: Some("810003".into()),
+        imdb_id: None,
+    };
     let deadline = Instant::now() + Duration::from_secs(20);
     let out = loop {
         let out = run_draw_frame(&mut app, &ctx, SIZE);
         let all_posters = [&hero, &fresh, &stale, &ended, &film]
             .iter()
             .all(|it| poster_rect(&out, &app, &it.id).is_some());
-        if all_posters && label_inside(&out, &app, &fresh.id, "Nuovi episodi") {
+        if all_posters
+            && label_inside(&out, &app, &fresh.id, "Nuovi episodi")
+            && app.poster_labels.facts().dates_for(&ended_ref).is_some()
+        {
             break out;
         }
         assert!(Instant::now() < deadline, "the new episodes label never appeared");
@@ -1358,8 +1428,8 @@ fn new_episodes_label_from_tmdb_lands_on_the_right_poster_only() {
     let facts = facts_requests(&server);
     assert!(facts.contains(&"/3/tv/810001".to_string()), "facts: {facts:?}");
     assert!(
-        !facts.iter().any(|p| p.contains("810003")),
-        "ended series asked: {facts:?}"
+        facts.contains(&"/3/tv/810003".to_string()),
+        "ended series not asked for miniseries dates: {facts:?}"
     );
     assert!(
         !facts.iter().any(|p| p.contains("810004")),
@@ -1439,6 +1509,19 @@ fn switching_profile_while_facts_request_is_in_flight_keeps_marco_people_off_giu
     );
     server.set_tmdb_facts_delay(Duration::from_millis(1200));
     let dir = temp_dir("label_profile_in_flight");
+    let seed_now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    fs::write(
+        facts_file_path(&dir),
+        serde_json::to_vec(&json!({
+            "trending_films": {"at": seed_now, "titles": []},
+            "trending_series": {"at": seed_now, "titles": []},
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     let ctx = new_ctx();
     let mut app = super::image_timing::jellyfin_test_app(&server);
     app.catalogs_dir = Some(dir.clone());
@@ -1534,9 +1617,10 @@ fn switching_profile_while_facts_request_is_in_flight_keeps_marco_people_off_giu
                 app.poster_labels.facts().dates_for(&target_ref).is_none(),
                 "the late answer changed the facts memory"
             );
+            let on_disk = fs::read_to_string(facts_file_path(&dir)).unwrap_or_default();
             assert!(
-                !facts_file_path(&dir).exists(),
-                "the late answer wrote tmdb-labels.json"
+                !on_disk.contains("960001"),
+                "the late answer wrote tmdb-labels.json: {on_disk}"
             );
         }
         if label_inside(&out, &app, &target.id, "Dal regista Giovanna Sartori") {
@@ -1924,5 +2008,463 @@ fn limit_or_rejection_after_a_profile_change_still_counts_for_the_same_key() {
             assert!(app.tmdb_searches.paused_for(Instant::now()).is_some());
         }
         assert_eq!(app.poster_labels.facts().open_count(), 0);
+    }
+}
+
+fn season_answer(server: &MockJellyfinServer, tmdb: &str) {
+    server.set_tmdb_title(
+        true,
+        tmdb,
+        json!({
+            "first_air_date": days_ago(300),
+            "last_episode_to_air": {"air_date": days_ago(1), "season_number": 2},
+            "seasons": [
+                {"season_number": 1, "air_date": days_ago(300)},
+                {"season_number": 2, "air_date": days_ago(10)}
+            ],
+            "type": "Scripted",
+            "status": "Returning Series"
+        }),
+    );
+}
+
+fn miniseries_answer(server: &MockJellyfinServer, tmdb: &str) {
+    server.set_tmdb_title(
+        true,
+        tmdb,
+        json!({
+            "first_air_date": days_ago(300),
+            "last_episode_to_air": {"air_date": days_ago(30), "season_number": 1},
+            "seasons": [
+                {"season_number": 0, "air_date": days_ago(310)},
+                {"season_number": 1, "air_date": days_ago(300)}
+            ],
+            "type": "Miniseries",
+            "status": "Ended"
+        }),
+    );
+}
+
+#[test]
+fn new_season_trending_and_miniseries_labels_appear_from_tmdb() {
+    let server = MockJellyfinServer::start().expect("mock jellyfin");
+    let ctx = egui::Context::default();
+    let hero = hero_item(&server);
+    season_answer(&server, "920001");
+    let season = series_item(&server, "s_season", "Serie Nuova Stagione", "920001");
+    server.set_tmdb_trending(
+        false,
+        json!({
+            "results": [{"id": 920002, "title": "Film di Tendenza", "original_title": "Trending Film"}]
+        }),
+    );
+    let mut trending_film = film_item(&server, "f_trend", "Film di Tendenza", "920002");
+    trending_film.release_date = Some(days_ago(400));
+    miniseries_answer(&server, "920003");
+    let mut mini = series_item(&server, "s_mini", "Serie Miniserie", "920003");
+    mini.series_ended = true;
+    let items = vec![hero.clone(), season.clone(), trending_film.clone(), mini.clone()];
+    let mut app = fallback_home_app(&server, vec![("c0", "Righe")], vec![("c0", items)]);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let out = loop {
+        let out = run_draw_frame(&mut app, &ctx, SIZE);
+        let all = [&hero, &season, &trending_film, &mini]
+            .iter()
+            .all(|it| poster_rect(&out, &app, &it.id).is_some());
+        if all
+            && label_inside(&out, &app, &season.id, "Nuova stagione")
+            && label_inside(&out, &app, &trending_film.id, "Di tendenza")
+            && label_inside(&out, &app, &mini.id, "Miniserie")
+        {
+            break out;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the three new labels never appeared: facts {:?}",
+            facts_requests(&server)
+        );
+        thread::sleep(Duration::from_millis(15));
+    };
+    assert!(label_inside(&out, &app, &season.id, "Nuova stagione"));
+    assert!(!label_inside(&out, &app, &season.id, "Nuovi episodi"));
+    assert!(label_inside(&out, &app, &trending_film.id, "Di tendenza"));
+    assert!(label_inside(&out, &app, &mini.id, "Miniserie"));
+    assert!(!label_inside(&out, &app, &hero.id, "Di tendenza"));
+    assert!(!label_inside(&out, &app, &hero.id, "Nuova stagione"));
+    assert!(!label_inside(&out, &app, &hero.id, "Miniserie"));
+    let facts = facts_requests(&server);
+    assert!(facts.contains(&"/3/tv/920001".to_string()), "facts: {facts:?}");
+    assert!(facts.contains(&"/3/tv/920003".to_string()), "facts: {facts:?}");
+    let mut trends = trending_requests(&server);
+    trends.sort();
+    assert_eq!(
+        trends,
+        vec![
+            "/3/trending/movie/week".to_string(),
+            "/3/trending/tv/week".to_string()
+        ],
+        "the trending pair was not asked once"
+    );
+}
+
+#[test]
+fn three_new_labels_missing_without_key_no_request_no_error() {
+    let server = MockJellyfinServer::start().expect("mock jellyfin");
+    server.set_tmdb_keys(TmdbKeys::None);
+    let ctx = egui::Context::default();
+    season_answer(&server, "921001");
+    server.set_tmdb_trending(
+        false,
+        json!({"results": [{"id": 921002, "title": "Film di Tendenza"}]}),
+    );
+    miniseries_answer(&server, "921003");
+    let hero = hero_item(&server);
+    let season = series_item(&server, "no_key_season", "Serie Nuova Stagione", "921001");
+    let mut trending_film = film_item(&server, "no_key_trend", "Film di Tendenza", "921002");
+    trending_film.release_date = Some(days_ago(400));
+    let mut mini = series_item(&server, "no_key_mini", "Serie Miniserie", "921003");
+    mini.series_ended = true;
+    let items = vec![hero, season, trending_film, mini];
+    let mut app = login_tmdb_app(&server, &ctx);
+    wait_key_state(&mut app, &ctx, |s| *s == TmdbKeyState::Missing);
+    server.clear_requests();
+    set_home_rows(&mut app, vec![("c0", "Righe", items)]);
+    let started = Instant::now();
+    let mut last = run_draw_frame(&mut app, &ctx, SIZE);
+    while started.elapsed() < Duration::from_millis(900) {
+        last = run_draw_frame(&mut app, &ctx, SIZE);
+        thread::sleep(Duration::from_millis(15));
+    }
+    let texts: Vec<String> = collect_output(&last).1.into_iter().map(|t| t.text).collect();
+    for label in ["Nuova stagione", "Di tendenza", "Miniserie"] {
+        assert!(
+            !texts.iter().any(|t| t.contains(label)),
+            "label {label} painted without a key"
+        );
+    }
+    assert!(
+        api_requests(&server).is_empty(),
+        "TMDB asked without a key: {:?}",
+        api_requests(&server)
+            .iter()
+            .map(|r| &r.target)
+            .collect::<Vec<_>>()
+    );
+    assert!(app.error_text.is_none());
+    assert!(app.notice.is_none());
+}
+
+#[test]
+fn trending_pair_asked_once_over_scrolling_and_page_change_and_not_on_reopen() {
+    let server = MockJellyfinServer::start().expect("mock jellyfin");
+    let dir = temp_dir("label_trending_once");
+    server.set_tmdb_trending(
+        false,
+        json!({"results": [{"id": 922001, "title": "Film in Tendenza"}]}),
+    );
+    let poster = poster_url(&server);
+    let mut rows = Vec::new();
+    for row in 0..3 {
+        let mut items = Vec::new();
+        for i in 0..8 {
+            let mut item = CatalogItem {
+                id: format!("r{row}_i{i}"),
+                media_type: "movie".into(),
+                name: format!("Titolo {row} {i}"),
+                poster: Some(poster.clone()),
+                release_date: Some(days_ago(400)),
+                directors: vec!["Bea".into()],
+                cast: vec!["Alice".into()],
+                ..Default::default()
+            };
+            if row == 0 && i == 1 {
+                item.tmdb_id = Some("922001".into());
+                item.name = "Film in Tendenza".into();
+            }
+            items.push(item);
+        }
+        rows.push(items);
+    }
+    let view_size = Vec2::new(1000.0, 650.0);
+    let (mut app, ctx) = file_app(&server, &dir);
+    set_home_rows(
+        &mut app,
+        vec![
+            ("c0", "Riga 0", rows[0].clone()),
+            ("c1", "Riga 1", rows[1].clone()),
+            ("c2", "Riga 2", rows[2].clone()),
+        ],
+    );
+    let _ = run_frame(&ctx, view_size, vec![], |ctx| app.draw_frame(ctx));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let _ = run_draw_frame(&mut app, &ctx, view_size);
+        let _ = scroll_by(&mut app, &ctx, view_size, -250.0);
+        let _ = scroll_by(&mut app, &ctx, view_size, 250.0);
+        if !trending_requests(&server).is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "trending pair never asked: {:?}",
+            trending_requests(&server)
+        );
+        thread::sleep(Duration::from_millis(15));
+    }
+    let path = facts_file_path(&dir);
+    let saved = frames_until(&mut app, &ctx, Duration::from_secs(20), |_| {
+        fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .is_some_and(|saved| {
+                saved.get("trending_films").is_some_and(|v| !v.is_null())
+                    && saved.get("trending_series").is_some_and(|v| !v.is_null())
+            })
+    });
+    assert!(saved, "the trending rankings were not saved");
+    // Scroll to the other rows and change page (Movies).
+    let _ = run_frame(
+        &ctx,
+        view_size,
+        vec![egui::Event::PointerMoved(Pos2::new(500.0, 350.0))],
+        |ctx| app.draw_frame(ctx),
+    );
+    for _ in 0..8 {
+        let _ = scroll_by(&mut app, &ctx, view_size, -300.0);
+        thread::sleep(Duration::from_millis(20));
+    }
+    app.nav = NavFilter::Movies;
+    let page_started = Instant::now();
+    while page_started.elapsed() < Duration::from_millis(700) {
+        let _ = run_draw_frame(&mut app, &ctx, view_size);
+        thread::sleep(Duration::from_millis(15));
+    }
+    let mut trends = trending_requests(&server);
+    trends.sort();
+    assert_eq!(
+        trends,
+        vec![
+            "/3/trending/movie/week".to_string(),
+            "/3/trending/tv/week".to_string()
+        ],
+        "the trending pair was asked again over scrolling or a page change"
+    );
+    drop(app);
+
+    // Reopening within the day keeps the rankings from the file, no request.
+    server.clear_requests();
+    let (mut app2, ctx2) = reopened_file_app(&server, &dir);
+    set_home_rows(
+        &mut app2,
+        vec![
+            ("c0", "Riga 0", rows[0].clone()),
+            ("c1", "Riga 1", rows[1].clone()),
+            ("c2", "Riga 2", rows[2].clone()),
+        ],
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let out = loop {
+        let out = run_draw_frame(&mut app2, &ctx2, view_size);
+        if label_inside(&out, &app2, "r0_i1", "Di tendenza") {
+            break out;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "saved trending label missing after reopen: trends {:?} facts {:?}",
+            trending_requests(&server),
+            facts_requests(&server)
+        );
+        thread::sleep(Duration::from_millis(15));
+    };
+    assert!(label_inside(&out, &app2, "r0_i1", "Di tendenza"));
+    let quiet = Instant::now();
+    while quiet.elapsed() < Duration::from_millis(800) {
+        let _ = run_draw_frame(&mut app2, &ctx2, view_size);
+        thread::sleep(Duration::from_millis(15));
+    }
+    assert!(
+        trending_requests(&server).is_empty(),
+        "trending asked again on reopening: {:?}",
+        trending_requests(&server)
+    );
+    assert!(
+        facts_requests(&server).is_empty(),
+        "facts asked on reopening: {:?}",
+        facts_requests(&server)
+    );
+    drop(app2);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn imdb_only_film_matching_trending_name_asks_only_find() {
+    let server = MockJellyfinServer::start().expect("mock jellyfin");
+    let ctx = egui::Context::default();
+    server.set_tmdb_trending(
+        false,
+        json!({
+            "results": [{"id": 923001, "title": "Il Film Trovato", "original_title": "The Found Film"}]
+        }),
+    );
+    server.set_tmdb_found(false, "tt923001", Some("923001"));
+    let hero = hero_item(&server);
+    let film = CatalogItem {
+        id: "imdb_only_trend".into(),
+        media_type: "movie".into(),
+        name: "  il   FILM trovato ".into(),
+        poster: Some(poster_url(&server)),
+        imdb_id: Some("tt923001".into()),
+        release_date: Some(days_ago(400)),
+        directors: vec!["Bea".into()],
+        cast: vec!["Alice".into()],
+        ..Default::default()
+    };
+    let items = vec![hero, film.clone()];
+    let mut app = fallback_home_app(&server, vec![("c0", "Righe")], vec![("c0", items)]);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let out = loop {
+        let out = run_draw_frame(&mut app, &ctx, SIZE);
+        if label_inside(&out, &app, &film.id, "Di tendenza") {
+            break out;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "trending label missing for the IMDb-only film: facts {:?} trends {:?}",
+            facts_requests(&server),
+            trending_requests(&server)
+        );
+        thread::sleep(Duration::from_millis(15));
+    };
+    assert!(label_inside(&out, &app, &film.id, "Di tendenza"));
+    assert_eq!(
+        facts_requests(&server),
+        vec!["/3/find/tt923001".to_string()],
+        "an id-only film asked title facts or more than one find"
+    );
+    let reference = crate::label_facts::TitleRef {
+        series: false,
+        tmdb_id: None,
+        imdb_id: Some("tt923001".into()),
+    };
+    assert_eq!(
+        app.poster_labels.facts().tmdb_id_of(&reference),
+        Some("923001")
+    );
+    for _ in 0..30 {
+        let _ = run_draw_frame(&mut app, &ctx, SIZE);
+        thread::sleep(Duration::from_millis(15));
+    }
+    assert_eq!(
+        facts_requests(&server),
+        vec!["/3/find/tt923001".to_string()],
+        "a movie details request followed the find"
+    );
+}
+
+#[test]
+fn same_trending_name_with_another_id_gives_no_label() {
+    let server = MockJellyfinServer::start().expect("mock jellyfin");
+    let ctx = egui::Context::default();
+    server.set_tmdb_trending(
+        false,
+        json!({"results": [{"id": 923002, "title": "Il Film Trovato"}]}),
+    );
+    server.set_tmdb_found(false, "tt923002", Some("923999"));
+    let hero = hero_item(&server);
+    let film = CatalogItem {
+        id: "imdb_other_id".into(),
+        media_type: "movie".into(),
+        name: "Il Film Trovato".into(),
+        poster: Some(poster_url(&server)),
+        imdb_id: Some("tt923002".into()),
+        release_date: Some(days_ago(400)),
+        directors: vec!["Bea".into()],
+        cast: vec!["Alice".into()],
+        ..Default::default()
+    };
+    let items = vec![hero, film.clone()];
+    let mut app = fallback_home_app(&server, vec![("c0", "Righe")], vec![("c0", items)]);
+    let reference = crate::label_facts::TitleRef {
+        series: false,
+        tmdb_id: None,
+        imdb_id: Some("tt923002".into()),
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let out = run_draw_frame(&mut app, &ctx, SIZE);
+        if app.poster_labels.facts().tmdb_id_of(&reference) == Some("923999")
+            && app
+                .poster_labels
+                .facts()
+                .trending_name(false, "Il Film Trovato")
+        {
+            assert!(!label_inside(&out, &app, &film.id, "Di tendenza"));
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "mapping or ranking never arrived: facts {:?}",
+            facts_requests(&server)
+        );
+        thread::sleep(Duration::from_millis(15));
+    }
+    let quiet = Instant::now();
+    while quiet.elapsed() < Duration::from_millis(700) {
+        let out = run_draw_frame(&mut app, &ctx, SIZE);
+        assert!(
+            !label_inside(&out, &app, &film.id, "Di tendenza"),
+            "the same name with another id got the trending label"
+        );
+        thread::sleep(Duration::from_millis(15));
+    }
+    assert_eq!(
+        facts_requests(&server),
+        vec!["/3/find/tt923002".to_string()],
+        "the other-id film asked more than the find"
+    );
+    let out = run_draw_frame(&mut app, &ctx, SIZE);
+    let texts: Vec<String> = collect_output(&out).1.into_iter().map(|t| t.text).collect();
+    assert!(!texts.iter().any(|t| t == "Di tendenza"));
+}
+
+#[test]
+fn labels_off_ask_no_trending_or_facts_for_the_new_labels() {
+    let server = MockJellyfinServer::start().expect("mock jellyfin");
+    let ctx = egui::Context::default();
+    season_answer(&server, "924001");
+    server.set_tmdb_trending(
+        false,
+        json!({"results": [{"id": 924002, "title": "Film di Tendenza"}]}),
+    );
+    miniseries_answer(&server, "924003");
+    let hero = hero_item(&server);
+    let season = series_item(&server, "off_season", "Serie Nuova Stagione", "924001");
+    let mut trending_film = film_item(&server, "off_trend", "Film di Tendenza", "924002");
+    trending_film.release_date = Some(days_ago(400));
+    let mut mini = series_item(&server, "off_mini", "Serie Miniserie", "924003");
+    mini.series_ended = true;
+    let items = vec![hero, season, trending_film, mini];
+    let mut app = fallback_home_app(&server, vec![("c0", "Righe")], vec![("c0", items)]);
+    app.poster_labels_enabled = false;
+    let started = Instant::now();
+    let mut last = run_draw_frame(&mut app, &ctx, SIZE);
+    while started.elapsed() < Duration::from_millis(900) {
+        last = run_draw_frame(&mut app, &ctx, SIZE);
+        thread::sleep(Duration::from_millis(15));
+    }
+    assert!(
+        api_requests(&server).is_empty(),
+        "labels off asked TMDB: {:?}",
+        api_requests(&server)
+            .iter()
+            .map(|r| &r.target)
+            .collect::<Vec<_>>()
+    );
+    let texts: Vec<String> = collect_output(&last).1.into_iter().map(|t| t.text).collect();
+    for label in ["Nuova stagione", "Di tendenza", "Miniserie"] {
+        assert!(
+            !texts.iter().any(|t| t.contains(label)),
+            "label {label} painted with labels off"
+        );
     }
 }

@@ -71,6 +71,7 @@ pub enum Outcome {
 pub enum FactsQuery {
     Find { series: bool, imdb_id: String },
     Title { series: bool, tmdb_id: String },
+    Trending { series: bool },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,12 +84,25 @@ pub struct TitleDates {
     pub directors: Vec<String>,
     #[serde(default)]
     pub cast: Vec<String>,
+    #[serde(default)]
+    pub season_start: Option<String>,
+    #[serde(default)]
+    pub miniseries: bool,
+    #[serde(default)]
+    pub ended: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrendingTitle {
+    pub tmdb_id: String,
+    pub names: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FactsAnswer {
     TmdbId(Option<String>),
     Dates(TitleDates),
+    Trending(Vec<TrendingTitle>),
 }
 
 /// Outcomes for poster facts. Unlike `Outcome`, where a network error counts
@@ -366,6 +380,63 @@ fn facts_cast(body: &Value) -> Vec<String> {
     clean_names(names).into_iter().take(5).collect()
 }
 
+fn facts_season_number(entry: &Value) -> Option<i64> {
+    entry.get("season_number").and_then(Value::as_i64)
+}
+
+/// The air date of the season the last episode belongs to, only when an earlier
+/// season (1 to S-1) started before it.
+fn facts_season_start(body: &Value) -> Option<String> {
+    let seasons = body.get("seasons")?.as_array()?;
+    let last_season = body
+        .get("last_episode_to_air")
+        .and_then(facts_season_number)?;
+    if last_season < 2 {
+        return None;
+    }
+    let target = seasons
+        .iter()
+        .find(|season| facts_season_number(season) == Some(last_season))
+        .and_then(|season| facts_date(season.get("air_date")))?;
+    let earlier = seasons.iter().any(|season| {
+        let Some(number) = facts_season_number(season) else {
+            return false;
+        };
+        if !(1..last_season).contains(&number) {
+            return false;
+        }
+        let Some(date) = facts_date(season.get("air_date")) else {
+            return false;
+        };
+        matches!(crate::tmdb_titles::days_between(&date, &target), Some(delta) if delta > 0)
+    });
+    earlier.then_some(target)
+}
+
+fn facts_miniseries(body: &Value) -> bool {
+    if body.get("type").and_then(Value::as_str) != Some("Miniseries") {
+        return false;
+    }
+    let count = body
+        .get("seasons")
+        .and_then(Value::as_array)
+        .map(|seasons| {
+            seasons
+                .iter()
+                .filter(|season| facts_season_number(season).is_some_and(|number| number > 0))
+                .count()
+        })
+        .unwrap_or(0);
+    count == 1
+}
+
+fn facts_ended(body: &Value) -> bool {
+    matches!(
+        body.get("status").and_then(Value::as_str),
+        Some("Ended") | Some("Canceled")
+    )
+}
+
 fn facts_from_body(series: bool, body: &Value) -> TitleDates {
     if series {
         TitleDates {
@@ -376,6 +447,9 @@ fn facts_from_body(series: bool, body: &Value) -> TitleDates {
             ),
             directors: Vec::new(),
             cast: Vec::new(),
+            season_start: facts_season_start(body),
+            miniseries: facts_miniseries(body),
+            ended: facts_ended(body),
         }
     } else {
         TitleDates {
@@ -383,8 +457,31 @@ fn facts_from_body(series: bool, body: &Value) -> TitleDates {
             last_episode_date: None,
             directors: facts_directors(body),
             cast: facts_cast(body),
+            season_start: None,
+            miniseries: false,
+            ended: false,
         }
     }
+}
+
+fn trending_from_results(series: bool, results: &[Value]) -> Vec<TrendingTitle> {
+    let keys: [&str; 2] = if series {
+        ["name", "original_name"]
+    } else {
+        ["title", "original_title"]
+    };
+    results
+        .iter()
+        .filter_map(|entry| {
+            let tmdb_id = entry.get("id").and_then(parse_id_value)?;
+            let names = clean_names(
+                keys.iter()
+                    .filter_map(|key| entry.get(*key).and_then(Value::as_str)),
+            );
+            Some(TrendingTitle { tmdb_id, names })
+        })
+        .take(20)
+        .collect()
 }
 
 fn retry_after(value: Option<&str>) -> Duration {
@@ -529,6 +626,29 @@ impl TmdbClient {
                     }
                     Fetched::Missing => {
                         FactsOutcome::Answer(FactsAnswer::Dates(TitleDates::default()))
+                    }
+                    Fetched::Limited(d) => FactsOutcome::Limited(d),
+                    Fetched::Rejected => FactsOutcome::Rejected,
+                    Fetched::Failed => FactsOutcome::Failed,
+                }
+            }
+            FactsQuery::Trending { series } => {
+                let path = if *series {
+                    "/3/trending/tv/week?language=it-IT"
+                } else {
+                    "/3/trending/movie/week?language=it-IT"
+                };
+                match self.get_json(path) {
+                    Fetched::Body(body) => {
+                        let Some(results) = body.get("results").and_then(Value::as_array) else {
+                            return FactsOutcome::Failed;
+                        };
+                        FactsOutcome::Answer(FactsAnswer::Trending(trending_from_results(
+                            *series, results,
+                        )))
+                    }
+                    Fetched::Missing => {
+                        FactsOutcome::Answer(FactsAnswer::Trending(Vec::new()))
                     }
                     Fetched::Limited(d) => FactsOutcome::Limited(d),
                     Fetched::Rejected => FactsOutcome::Rejected,
@@ -1631,6 +1751,9 @@ mod tests {
                     "Actor Four".to_string(),
                     "Actor Five".to_string(),
                 ],
+                season_start: None,
+                miniseries: false,
+                ended: false,
             }))
         );
         let recs = server.requests();
@@ -1648,6 +1771,9 @@ mod tests {
                 last_episode_date: Some("2026-12-28".to_string()),
                 directors: Vec::new(),
                 cast: Vec::new(),
+                season_start: None,
+                miniseries: false,
+                ended: false,
             }))
         );
         let recs = server.requests();
@@ -1702,6 +1828,9 @@ mod tests {
                 last_episode_date: None,
                 directors: Vec::new(),
                 cast: Vec::new(),
+                season_start: None,
+                miniseries: false,
+                ended: false,
             }))
         );
 
@@ -1753,6 +1882,9 @@ mod tests {
                     "Trim Me".to_string(),
                     "Late".to_string(),
                 ],
+                season_start: None,
+                miniseries: false,
+                ended: false,
             }))
         );
     }
@@ -2713,5 +2845,283 @@ mod tests {
                 episode: 3,
             })
         );
+    }
+
+    #[test]
+    fn facts_from_body_season_start_rules() {
+        let season = |number: i64, date: Value| json!({"season_number": number, "air_date": date});
+        let body = |seasons: Value, last_season: i64| {
+            json!({
+                "last_episode_to_air": {"season_number": last_season, "air_date": "2026-12-20"},
+                "seasons": seasons,
+            })
+        };
+        let start = |seasons: Value, last_season: i64| {
+            facts_from_body(true, &body(seasons, last_season)).season_start
+        };
+        assert_eq!(
+            start(
+                json!([season(1, json!("2020-01-01")), season(2, json!("2026-12-01"))]),
+                2
+            ),
+            Some("2026-12-01".to_string())
+        );
+        // Only season 1.
+        assert_eq!(
+            start(json!([season(1, json!("2020-01-01"))]), 1),
+            None
+        );
+        // Last episode in season 0.
+        assert_eq!(
+            start(
+                json!([season(0, json!("2019-01-01")), season(1, json!("2020-01-01"))]),
+                0
+            ),
+            None
+        );
+        // Missing or broken dates.
+        for target_date in [json!(null), json!(""), json!("2026-02-30"), json!("2026-12-01T00:00:00")] {
+            assert_eq!(
+                start(
+                    json!([season(1, json!("2020-01-01")), season(2, target_date)]),
+                    2
+                ),
+                None
+            );
+        }
+        for earlier_date in [json!(null), json!(""), json!("2020-02-30")] {
+            assert_eq!(
+                start(
+                    json!([season(1, earlier_date), season(2, json!("2026-12-01"))]),
+                    2
+                ),
+                None
+            );
+        }
+        // Season 2 alone in the list.
+        assert_eq!(
+            start(json!([season(2, json!("2026-12-01"))]), 2),
+            None
+        );
+        // Season 1 not earlier: same day or later.
+        for earlier in ["2026-12-01", "2026-12-02"] {
+            assert_eq!(
+                start(
+                    json!([season(1, json!(earlier)), season(2, json!("2026-12-01"))]),
+                    2
+                ),
+                None
+            );
+        }
+        // A season 0 earlier does not count.
+        assert_eq!(
+            start(
+                json!([season(0, json!("2019-01-01")), season(2, json!("2026-12-01"))]),
+                2
+            ),
+            None
+        );
+        // Missing seasons or last episode.
+        assert_eq!(
+            facts_from_body(true, &json!({"last_episode_to_air": {"season_number": 2}}))
+                .season_start,
+            None
+        );
+        assert_eq!(
+            facts_from_body(
+                true,
+                &json!({"seasons": [
+                    {"season_number": 1, "air_date": "2020-01-01"},
+                    {"season_number": 2, "air_date": "2026-12-01"}
+                ]})
+            )
+            .season_start,
+            None
+        );
+        // A film body never gives a season.
+        assert_eq!(
+            facts_from_body(
+                false,
+                &body(json!([season(1, json!("2020-01-01")), season(2, json!("2026-12-01"))]), 2)
+            )
+            .season_start,
+            None
+        );
+    }
+
+    #[test]
+    fn facts_from_body_miniseries_and_ended_rules() {
+        let miniseries = |body: Value| facts_from_body(true, &body).miniseries;
+        // Miniseries with one season and a season 0.
+        assert!(miniseries(json!({
+            "type": "Miniseries",
+            "seasons": [{"season_number": 0}, {"season_number": 1}]
+        })));
+        // Two seasons after zero.
+        assert!(!miniseries(json!({
+            "type": "Miniseries",
+            "seasons": [{"season_number": 0}, {"season_number": 1}, {"season_number": 2}]
+        })));
+        // No positive season.
+        assert!(!miniseries(json!({
+            "type": "Miniseries",
+            "seasons": [{"season_number": 0}]
+        })));
+        // Other type, missing type and wrong case.
+        assert!(!miniseries(json!({
+            "type": "Scripted",
+            "seasons": [{"season_number": 1}]
+        })));
+        assert!(!miniseries(json!({"seasons": [{"season_number": 1}]})));
+        assert!(!miniseries(json!({
+            "type": "miniseries",
+            "seasons": [{"season_number": 1}]
+        })));
+        // A film body is never a miniseries or ended.
+        let film = facts_from_body(
+            false,
+            &json!({"type": "Miniseries", "status": "Ended", "seasons": [{"season_number": 1}]}),
+        );
+        assert!(!film.miniseries);
+        assert!(!film.ended);
+        for (status, ended) in [
+            ("Ended", true),
+            ("Canceled", true),
+            ("Returning Series", false),
+            ("In Production", false),
+            ("Planned", false),
+        ] {
+            assert_eq!(
+                facts_from_body(true, &json!({"status": status})).ended,
+                ended,
+                "status {status}"
+            );
+        }
+        assert!(!facts_from_body(true, &json!({})).ended);
+        assert!(!facts_from_body(true, &json!({"status": "ended"})).ended);
+    }
+
+    #[test]
+    fn facts_trending_asks_exact_paths_and_parses_names() {
+        let server = MockJellyfinServer::start().expect("mock jellyfin");
+        let client = mock_client(&server, key(None, Some(MOCK_TMDB_ACCESS_TOKEN)));
+        server.set_tmdb_trending(
+            false,
+            json!({
+                "results": [
+                    {"id": 700001, "title": "  Film Uno  ", "original_title": "Original One"},
+                    {"id": "700002", "title": "Film Due", "original_title": "film uno"},
+                    {"id": "bad", "title": "Bad Id"},
+                    {"title": "No Id"},
+                    {"id": 700003, "title": "http://evil.example", "original_title": "Film Tre"}
+                ]
+            }),
+        );
+        server.set_tmdb_trending(
+            true,
+            json!({
+                "results": [
+                    {"id": 700010, "name": "Serie Uno", "original_name": "Serie Originale"},
+                    {"id": 700011, "name": "", "original_name": 7},
+                    {"id": "x1", "name": "Bad"}
+                ]
+            }),
+        );
+        server.clear_requests();
+        assert_eq!(
+            client.ask_facts(&FactsQuery::Trending { series: false }),
+            FactsOutcome::Answer(FactsAnswer::Trending(vec![
+                TrendingTitle {
+                    tmdb_id: "700001".to_string(),
+                    names: vec!["Film Uno".to_string(), "Original One".to_string()],
+                },
+                TrendingTitle {
+                    tmdb_id: "700002".to_string(),
+                    names: vec!["Film Due".to_string(), "film uno".to_string()],
+                },
+                TrendingTitle {
+                    tmdb_id: "700003".to_string(),
+                    names: vec!["Film Tre".to_string()],
+                },
+            ]))
+        );
+        let recs = server.requests();
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].target, "/3/trending/movie/week?language=it-IT");
+
+        server.clear_requests();
+        assert_eq!(
+            client.ask_facts(&FactsQuery::Trending { series: true }),
+            FactsOutcome::Answer(FactsAnswer::Trending(vec![
+                TrendingTitle {
+                    tmdb_id: "700010".to_string(),
+                    names: vec!["Serie Uno".to_string(), "Serie Originale".to_string()],
+                },
+                TrendingTitle {
+                    tmdb_id: "700011".to_string(),
+                    names: Vec::new(),
+                },
+            ]))
+        );
+        let recs = server.requests();
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].target, "/3/trending/tv/week?language=it-IT");
+
+        // At most 20 entries.
+        let results: Vec<Value> = (0..25)
+            .map(|index| json!({"id": 710000 + index, "title": format!("Titolo {index}")}))
+            .collect();
+        server.set_tmdb_trending(false, json!({"results": results}));
+        let FactsOutcome::Answer(FactsAnswer::Trending(list)) =
+            client.ask_facts(&FactsQuery::Trending { series: false })
+        else {
+            panic!("trending answer expected");
+        };
+        assert_eq!(list.len(), 20);
+        assert_eq!(list[0].tmdb_id, "710000");
+        assert_eq!(list[19].tmdb_id, "710019");
+    }
+
+    #[test]
+    fn facts_trending_http_outcomes() {
+        let empty = FactsOutcome::Answer(FactsAnswer::Trending(Vec::new()));
+        for series in [false, true] {
+            let query = FactsQuery::Trending { series };
+            let (addr, handle) = serve_once("404 Not Found", Vec::new(), "{}");
+            assert_eq!(local_client(addr).ask_facts(&query), empty);
+            handle.join().expect("404 trending listener");
+
+            let (addr, handle) = serve_once("200 OK", Vec::new(), "{}");
+            assert_eq!(local_client(addr).ask_facts(&query), FactsOutcome::Failed);
+            handle.join().expect("no results listener");
+
+            let (addr, handle) = serve_once("200 OK", Vec::new(), r#"{"results": 7}"#);
+            assert_eq!(local_client(addr).ask_facts(&query), FactsOutcome::Failed);
+            handle.join().expect("results not array listener");
+
+            let (addr, handle) = serve_once("200 OK", Vec::new(), "[1, 2]");
+            assert_eq!(local_client(addr).ask_facts(&query), FactsOutcome::Failed);
+            handle.join().expect("list trending listener");
+
+            let (addr, handle) = serve_once(
+                "429 Too Many Requests",
+                vec![("Retry-After", "7".to_string())],
+                "",
+            );
+            assert_eq!(
+                local_client(addr).ask_facts(&query),
+                FactsOutcome::Limited(Duration::from_secs(7))
+            );
+            handle.join().expect("429 trending listener");
+
+            let (addr, handle) = serve_once("401 Unauthorized", Vec::new(), "{}");
+            assert_eq!(local_client(addr).ask_facts(&query), FactsOutcome::Rejected);
+            handle.join().expect("401 trending listener");
+        }
+        let query = FactsQuery::Trending { series: false };
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind closed");
+        let closed = listener.local_addr().expect("closed addr");
+        drop(listener);
+        assert_eq!(local_client(closed).ask_facts(&query), FactsOutcome::Failed);
     }
 }

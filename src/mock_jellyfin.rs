@@ -953,6 +953,8 @@ struct ServerState {
     tmdb_rejects: AtomicBool,
     /// Bodies answering `/3/tv/{id}` or `/3/movie/{id}` instead of the default.
     tmdb_titles: Mutex<HashMap<(bool, String), Value>>,
+    /// Bodies answering `/3/trending/movie/week` or `/3/trending/tv/week`.
+    tmdb_trending: Mutex<HashMap<bool, Value>>,
     /// Answers for `/3/find/{imdb_id}` ids not in the dataset.
     tmdb_found: Mutex<HashMap<(bool, String), Option<String>>>,
     open_tmdb_facts: AtomicUsize,
@@ -1164,6 +1166,7 @@ impl MockJellyfinServer {
             tmdb_limited: AtomicBool::new(false),
             tmdb_rejects: AtomicBool::new(false),
             tmdb_titles: Mutex::new(HashMap::new()),
+            tmdb_trending: Mutex::new(HashMap::new()),
             tmdb_found: Mutex::new(HashMap::new()),
             open_tmdb_facts: AtomicUsize::new(0),
             max_open_tmdb_facts: AtomicUsize::new(0),
@@ -1327,6 +1330,16 @@ impl MockJellyfinServer {
             .lock()
             .unwrap()
             .insert((series, imdb_id.to_string()), tmdb_id.map(str::to_string));
+    }
+
+    /// Answers `/3/trending/movie/week` (`series` false) or `/3/trending/tv/week`
+    /// with `body` instead of the default empty `results`.
+    pub fn set_tmdb_trending(&self, series: bool, body: Value) {
+        self.state
+            .tmdb_trending
+            .lock()
+            .unwrap()
+            .insert(series, body);
     }
 
     /// While set, `/3/tv/{id}` and `/3/movie/{id}` wait before answering.
@@ -3173,6 +3186,20 @@ fn dispatch_tmdb(state: &ServerState, target: &str, path: &str) -> Action {
         return action;
     }
 
+    if parts.len() == 4
+        && parts[0] == "3"
+        && parts[1] == "trending"
+        && parts[3] == "week"
+        && (parts[2] == "movie" || parts[2] == "tv")
+    {
+        let series = parts[2] == "tv";
+        let open = state.open_tmdb_facts.fetch_add(1, Ordering::SeqCst) + 1;
+        state.max_open_tmdb_facts.fetch_max(open, Ordering::SeqCst);
+        let action = tmdb_trending(state, series);
+        state.open_tmdb_facts.fetch_sub(1, Ordering::SeqCst);
+        return action;
+    }
+
     if parts.len() == 8
         && parts[0] == "3"
         && parts[1] == "tv"
@@ -3260,6 +3287,27 @@ fn dispatch_tmdb(state: &ServerState, target: &str, path: &str) -> Action {
     }
 
     Action::Response(tmdb_not_found())
+}
+
+fn tmdb_trending(state: &ServerState, series: bool) -> Action {
+    let delay = state.tmdb_facts_delay();
+    if !delay.is_zero() {
+        thread::sleep(delay);
+    }
+    if state.take_tmdb_facts_failure() {
+        return Action::Response(HttpResponse::json(
+            "500 Internal Server Error",
+            json!({"error": "mock tmdb facts failure"}),
+        ));
+    }
+    let body = state
+        .tmdb_trending
+        .lock()
+        .unwrap()
+        .get(&series)
+        .cloned()
+        .unwrap_or_else(|| json!({"results": []}));
+    Action::Response(HttpResponse::json("200 OK", body))
 }
 
 fn tmdb_title_facts(state: &ServerState, target: &str, series: bool, tmdb_id: &str) -> Action {
