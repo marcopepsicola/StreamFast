@@ -93,3 +93,14 @@
 2.6 | T6 | done | Sezione Badge nelle impostazioni: scegliere per gruppi quali badge vedere, con anteprima e scelta iniziale asciutta | - | phase-2.6/tasks/T6.md | phase-2.6/logs/T6.md | R2.6-004,R2.6-003
 2.6 | T7 | review | Prova completa ed exe di prova: guardare ogni schermata toccata e farla vedere allo sviluppatore | - | phase-2.6/tasks/T7.md | phase-2.6/logs/T7.md | -
 2.6 | T8 | done | Phase cleanup: move what the repo still needs out of .run/2.6/ | - | phase-2.6/tasks/T8.md | phase-2.6/logs/T8.md | -
+2.7 | T1 | done | Regole delle etichette: scegliere al massimo una scritta per titolo, con funzione pura e test | - | phase-2.7/tasks/T1.md | phase-2.7/logs/T1.md | R2.7-001,R2.7-002
+2.7 | T2 | done | Dati dall'istanza: conservare data di uscita, registi e serie finita per ogni titolo | - | phase-2.7/tasks/T2.md | phase-2.7/logs/T2.md | R2.7-001,R2.7-002
+2.7 | T3 | done | Etichetta sul poster: disegnarla in ogni pagina e rimettere la casella che la spegne | - | phase-2.7/tasks/T3.md | phase-2.7/logs/T3.md | R2.7-003
+2.7 | T4 | done | Registi e attori già visti: leggere i film guardati del profilo e usarli nelle etichette | - | phase-2.7/tasks/T4.md | phase-2.7/logs/T4.md | R2.7-001,R2.7-002
+2.7 | T5 | done | Dati da TMDB: chiedere episodi recenti, date e persone solo per i poster visibili, con memoria su disco | - | phase-2.7/tasks/T5.md | phase-2.7/logs/T5.md | R2.7-001,R2.7-002,R2.5-012
+2.7 | T6 | review | Prova completa ed exe di prova: guardare ogni pagina con le etichette e farla vedere allo sviluppatore | - | phase-2.7/tasks/T6.md | phase-2.7/logs/T6.md | R2.7-001
+2.7 | T8 | done | Scelta delle lingue nei badge | - | phase-2.7/tasks/T8.md | phase-2.7/logs/T8.md | -
+2.7 | T7 | done | Phase cleanup: move what the repo still needs out of .run/2.7/ | - | phase-2.7/tasks/T7.md | phase-2.7/logs/T7.md | -
+2.7 | T9 | done | Scelta semplice di audio e sottotitoli nel player | - | phase-2.7/tasks/T9.md | phase-2.7/logs/T9.md | -
+2.7 | T10 | done | Etichette Vincitore Oscar e Candidato Oscar sui poster | - | phase-2.7/tasks/T10.md | phase-2.7/logs/T10.md | R2.7-005
+2.7 | T11 | done | Etichette Nuova stagione, Di tendenza, Miniserie e icone disegnate | - | phase-2.7/tasks/T11.md | phase-2.7/logs/T11.md | R2.7-001,R2.7-002

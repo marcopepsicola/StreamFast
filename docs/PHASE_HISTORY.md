@@ -14,8 +14,13 @@ Built by `tools/phaseend_index.py history` from the PhaseEnds and rebuilt at eac
 - 2.4 | 2026-12-30 | Stile e Home: creare lo stile comune e i pulsanti disegnati, poi rifare la Home | Fase 2.4 (stile e Home) chiusa su conferma dello sviluppatore.
 - 2.5 | 2026-12-31 | Stile ovunque: portare ogni altra schermata allo stile della nuova Home, impostazioni a tutta finestra | Fase 2.5 (stile ovunque) chiusa su richiesta dello sviluppatore ("Ora non posso controllare chiudi la fase").
 - 2.6 | 2026-12-31 | Badge delle versioni: stile del gist, tutte le lingue e scelta di quali vedere | Fase 2.6 (badge delle versioni) chiusa su conferma dello sviluppatore.
+- 2.7 | 2027-01-01 | Etichette sui poster: al massimo una scritta breve per poster, con regole scritte e una casella che le spegne | Fase 2.7 (etichette sui poster) chiusa su conferma dello sviluppatore.
 
 ## This generation's recaps (2, newest first)
+
+### 2.7: Etichette sui poster: al massimo una scritta breve per poster, con regole scritte e una casella che le spegne (2027-01-01)
+
+Fase 2.7 (etichette sui poster) chiusa su conferma dello sviluppatore. Sui poster c'è al massimo un'etichetta con icona disegnata, in quest'ordine: Nuova uscita, Nuova stagione, Nuovi episodi, Vincitore Oscar, Candidato Oscar, Di tendenza, Dal regista, Con, Miniserie; si spengono da Impostazioni, Badge. In Badge si scelgono le lingue audio e dei sottotitoli mostrate sulle versioni. Nel player c'è una voce per lingua con la traccia migliore, e i forzati a parte. 1277 test verdi; exe di prova in target/trial-2.7d/. La fase non pubblica nulla. Non provati sulla sua istanza: etichette nuove e player; le etichette nuove nemmeno con il TMDB vero. Aperti: Nuova stagione, Di tendenza e Miniserie richiedono la chiave TMDB; l'elenco Oscar incluso può mancare di qualche titolo; commento audio e secondo sottotitolo della stessa lingua non più selezionabili; correzione Linux e macOS da fare prima della prossima release; riproduzione automatica adatta alla connessione per dopo.
 
 ### 2.6: Badge delle versioni: stile del gist, tutte le lingue e scelta di quali vedere (2026-12-31)
 

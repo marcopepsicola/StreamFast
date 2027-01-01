@@ -38,4 +38,4 @@
 2.5 | I35 | R100 Sottotitoli cercati dall'app senza chiavi (addon OpenSubtitles di Stremio, uso da verificare), lingua, ritardo manu | 2026-12-31 | deferred:gen3 | phase-ends/current/phase-2.5/discussions/inbox-20261231-114903.md
 2.5 | I36 | Temi stagionali automatici per data (Halloween, estate, Natale, autunno), disattivabili dalle Impostazioni: colori, neve | 2026-12-31 | deferred:gen3 | phase-ends/current/phase-2.5/discussions/inbox-20261231-144820.md
 2.6 | I37 | Prova reale: filtri di ricerca personalizzabili e scelta della fonte (TMDB / AIOStreams) mai provati sull'istanza vera - | 2026-12-31 | deferred:2.9 | phase-ends/current/phase-2.6/discussions/inbox-20261231-182334.md
-2.7 | P2.6-1 | 2.7 takes its "before" pictures from commit 45ee9d5 (C0060). Keep the `target/trial*` folders. | 2026-12-31 | planned:2.7/T6 | phase-ends/PhaseEnd_Phase2.6.md
+2.7 | I38 | 2027-01-01 (sviluppatore, per dopo): riproduzione automatica intelligente. Invece di far partire la prima versione, misu | 2027-01-01 | deferred:gen3 | phase-ends/current/phase-2.7/discussions/inbox-20270101-193405.md
