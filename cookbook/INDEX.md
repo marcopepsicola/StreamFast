@@ -73,3 +73,4 @@ C0070 | Answers of a second source kept on disk: failed is not nothing, late wri
 C0071 | Tests that fail only in the full run: late manifest, count at a pause; album pictures with watched films and TMDB | test,flaky,concurrency,tmdb,screenshot,verify | 2026-12-31 | 2.7/T6 | -
 C0072 | Player track menus: raw libmpv track-list data, pure entry rules, test MKV with forced and 5.1 tracks | player,libmpv,track-list,audio,subtitles,ffmpeg,test | 2027-01-01 | 2.7/T9 | -
 C0073 | Film awards from Wikidata by IMDb id, and how to check the list against Wikipedia | wikidata,wikipedia,oscar,awards,labels,script,verify | 2027-01-01 | 2.7/T10 | -
+C0074 | Small icons drawn with egui shapes, and new season, miniseries and weekly ranking from TMDB | egui,icons,ui,tmdb,labels,test,flaky | 2027-01-01 | 2.7/T11 | -
