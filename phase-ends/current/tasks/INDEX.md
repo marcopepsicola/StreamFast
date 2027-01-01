@@ -9,3 +9,4 @@ T6 | review | Prova completa ed exe di prova: guardare ogni pagina con le etiche
 T8 | done | Scelta delle lingue nei badge | - | tasks/T8.md | logs/T8.md | -
 T7 | done | Phase cleanup: move what the repo still needs out of .run/2.7/ | - | tasks/T7.md | logs/T7.md | -
 T9 | done | Scelta semplice di audio e sottotitoli nel player | - | tasks/T9.md | logs/T9.md | -
+T10 | done | Etichette Vincitore Oscar e Candidato Oscar sui poster | - | tasks/T10.md | logs/T10.md | R2.7-005
