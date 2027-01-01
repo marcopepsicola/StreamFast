@@ -74,6 +74,7 @@ mod screens;
 pub use screens::run as run_screens;
 
 mod detail_view;
+mod badge_languages_view;
 mod label_facts_ask;
 mod prepare_ahead;
 mod series_open;
@@ -450,6 +451,8 @@ pub struct StreamFastApp {
     badge_prefs: BadgePrefs,
     badge_languages: BadgeLanguages,
     tmdb_languages_open: bool,
+    badge_audio_open: bool,
+    badge_subtitles_open: bool,
     tmdb_genres_open: bool,
     settings_tab: usize,
     catalog_modal: Option<(String, String)>,
@@ -871,6 +874,8 @@ impl StreamFastApp {
             badge_prefs,
             badge_languages,
             tmdb_languages_open: false,
+            badge_audio_open: false,
+            badge_subtitles_open: false,
             tmdb_genres_open: false,
             settings_tab: 0,
             catalog_modal: None,
@@ -6958,6 +6963,8 @@ mod tests {
             badge_prefs: BadgePrefs::default(),
             badge_languages: BadgeLanguages::default(),
             tmdb_languages_open: false,
+            badge_audio_open: false,
+            badge_subtitles_open: false,
             tmdb_genres_open: false,
             settings_tab: 0,
             catalog_modal: None,

@@ -24,7 +24,7 @@ use crate::types::{
     PlaybackState, PlayerStatus, StreamVersion, VideoCodec, VideoFrame,
 };
 use crate::updater::UpdateInfo;
-use crate::version_badges::{BadgeGroup, BadgeKind, VersionBadge};
+use crate::version_badges::{language_choices, BadgeGroup, BadgeKind, LanguageList, VersionBadge};
 use crate::widgets::{
     missing_image_card, poster_card_texture, poster_label, version_badge,
 };
@@ -290,6 +290,13 @@ const SCENES: &[SceneDef] = &[
     SceneDef {
         name: "impostazioni-8-badge",
         expected: "Scelta iniziale",
+        expected_narrow: "Scelta iniziale",
+        connect: true,
+        loading: false,
+    },
+    SceneDef {
+        name: "impostazioni-8-lingue-aperte",
+        expected: "Lingue audio: 2 di 53",
         expected_narrow: "Scelta iniziale",
         connect: true,
         loading: false,
@@ -1099,6 +1106,7 @@ fn settings_tab_of(scene: &str) -> Option<usize> {
         "impostazioni-6-cache" => Some(6),
         "impostazioni-7-informazioni" => Some(7),
         "impostazioni-8-badge" => Some(8),
+        "impostazioni-8-lingue-aperte" => Some(8),
         _ => None,
     }
 }
@@ -1111,6 +1119,14 @@ fn configure_initial(scene: &str, app: &mut StreamFastApp) {
         if scene == "impostazioni-4-filtri-aperti" {
             app.tmdb_languages_open = true;
             app.tmdb_genres_open = true;
+        }
+        if scene == "impostazioni-8-lingue-aperte" {
+            app.badge_audio_open = true;
+            for (code, _) in language_choices(LanguageList::Audio) {
+                if code != "IT" && code != "EN" {
+                    app.badge_languages.hidden_audio.insert(code.to_string());
+                }
+            }
         }
         return;
     }
@@ -1589,7 +1605,8 @@ fn scene_ready(app: &StreamFastApp, scene: &str, st: &SceneState, scan: &Scan) -
                 || (app.top10_mode == "manual"
                     && app.top10_catalog_ids.len() == 2
                     && (scene != "impostazioni-4-filtri-aperti"
-                        || (app.tmdb_languages_open && app.tmdb_genres_open))));
+                        || (app.tmdb_languages_open && app.tmdb_genres_open))))
+            && (scene != "impostazioni-8-lingue-aperte" || app.badge_audio_open);
     }
     match scene {
         "accesso" => {

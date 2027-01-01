@@ -245,7 +245,7 @@ fn year_select(
     })
 }
 
-fn compact_width(ui: &egui::Ui, label: &str) -> f32 {
+pub(super) fn compact_width(ui: &egui::Ui, label: &str) -> f32 {
     let font = egui::FontId::new(theme::FONT_META, theme::semi_family(ui.ctx()));
     let galley = ui
         .painter()
@@ -255,7 +255,7 @@ fn compact_width(ui: &egui::Ui, label: &str) -> f32 {
 
 /// Lays out `count` cells in 3 columns when the available width is at least 600, otherwise 2,
 /// filled column by column; each cell is clipped to its column and `MIN_HIT` high.
-fn grid_cells(
+pub(super) fn grid_cells(
     ui: &mut egui::Ui,
     salt: &'static str,
     count: usize,

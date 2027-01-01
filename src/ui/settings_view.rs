@@ -13,12 +13,13 @@ use crate::tmdb::{
     state_text, TmdbKeyState, ATTRIBUTION, ATTRIBUTION_IT, KEY_MEMORY, KEY_PURPOSE, KEY_WHERE,
 };
 use crate::updater;
-use crate::version_badges::{example_badges, BadgeGroup, BadgePrefs};
+use crate::version_badges::{example_badges, BadgeGroup, BadgePrefs, LanguageList};
 use crate::widgets::{
     check_box, loading_line, plain_icon_button, primary_button, secondary_button, section_header,
     select, sidebar_item, slider, Icon,
 };
 
+use super::badge_languages_view::badge_language_list;
 use super::versions_view::draw_version_badges;
 use super::{AppMode, StreamFastApp, View, AUDIO_LANG_OPTIONS, SUB_LANG_OPTIONS};
 
@@ -405,8 +406,32 @@ impl StreamFastApp {
         });
 
         ui.add_space(theme::SETTINGS_BLOCK_GAP);
+        body_text(ui, "Lingue nei badge", theme::TEXT_PRIMARY);
+        body_text(
+            ui,
+            "Scegli quali lingue vedere accanto a ogni versione. Quelle nascoste si trovano comunque scrivendole nel filtro.",
+            theme::TEXT_MUTED,
+        );
+        if badge_language_list(
+            ui,
+            LanguageList::Audio,
+            &mut self.badge_languages,
+            &mut self.badge_audio_open,
+        ) {
+            changed = true;
+        }
+        if badge_language_list(
+            ui,
+            LanguageList::Subtitles,
+            &mut self.badge_languages,
+            &mut self.badge_subtitles_open,
+        ) {
+            changed = true;
+        }
+
+        ui.add_space(theme::SETTINGS_BLOCK_GAP);
         body_text(ui, "Esempio", theme::TEXT_PRIMARY);
-        let badges: Vec<_> = example_badges()
+        let badges: Vec<_> = example_badges(&self.badge_languages)
             .into_iter()
             .filter(|b| self.badge_prefs.shows(b.group()))
             .collect();

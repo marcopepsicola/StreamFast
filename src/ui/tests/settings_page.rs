@@ -5,7 +5,9 @@ use eframe::egui::{self, Pos2, Rect, Vec2};
 use crate::theme;
 use crate::types::CatalogRef;
 use crate::updater::UpdateInfo;
-use crate::version_badges::{BadgeGroup, BadgePrefs};
+use crate::version_badges::{
+    example_badges, language_choices, BadgeGroup, BadgeLanguages, BadgePrefs, LanguageList,
+};
 
 use super::*;
 
@@ -601,12 +603,17 @@ fn b_scenarios() -> Vec<(&'static str, usize, &'static [&'static str])> {
                 "Informazioni",
                 "Lettore",
                 "Lingue",
+                "Lingue audio: tutte",
+                "Lingue dei sottotitoli: tutte",
+                "Lingue nei badge",
                 "Mostra tutti",
                 "Riproduzione",
                 "Risoluzione",
                 "SUB EN",
                 "SUB IT",
+                "Scegli",
                 "Scegli quali badge vedere accanto a ogni versione. Quelli nascosti si trovano comunque scrivendoli nel filtro.",
+                "Scegli quali lingue vedere accanto a ogni versione. Quelle nascoste si trovano comunque scrivendole nel filtro.",
                 "Scelta iniziale",
                 "Servizio",
                 "Sottotitoli",
@@ -1417,6 +1424,26 @@ fn content_text_center(
         .center()
 }
 
+/// Centers of every painted `wanted` text, top to bottom.
+fn content_text_centers(
+    app: &mut StreamFastApp,
+    ctx: &egui::Context,
+    size: Vec2,
+    wanted: &str,
+) -> Vec<Pos2> {
+    let mut changed = false;
+    let mut close = false;
+    let out = run_settings_content_frame(app, ctx, size, vec![], &mut changed, &mut close);
+    let (_, texts) = collect_output(&out);
+    let mut centers: Vec<Pos2> = texts
+        .iter()
+        .filter(|t| t.text == wanted)
+        .map(|t| t.rect.center())
+        .collect();
+    centers.sort_by(|a, b| a.y.total_cmp(&b.y));
+    centers
+}
+
 #[test]
 fn test_badge_settings_checkboxes_flip_only_selected_group_and_update_example() {
     let size = Vec2::new(1000.0, 700.0);
@@ -1542,7 +1569,7 @@ fn test_badge_settings_last_example_badge_reachable_at_narrow_window() {
     app.settings_tab = 8;
     app.badge_prefs = BadgePrefs::all();
     let (content_left, _) = content_column(size);
-    let last_text = crate::version_badges::example_badges()
+    let last_text = example_badges(&BadgeLanguages::default())
         .last()
         .expect("example has badges")
         .label();
@@ -1568,6 +1595,342 @@ fn test_badge_settings_last_example_badge_reachable_at_narrow_window() {
     });
     let mut found = find_last(&out);
     for _ in 0..120 {
+        if found.is_some() {
+            break;
+        }
+        out = run_frame(
+            &ctx,
+            size,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -40.0),
+                modifiers: egui::Modifiers::NONE,
+            }],
+            |ctx| app.render_settings_modal(ctx),
+        );
+        found = find_last(&out);
+        for _ in 0..3 {
+            if found.is_some() {
+                break;
+            }
+            out = run_frame(&ctx, size, vec![], |ctx| app.render_settings_modal(ctx));
+            found = find_last(&out);
+        }
+    }
+    let rect = found.unwrap_or_else(|| {
+        panic!("the last example badge {last_text:?} was never wholly inside the window while scrolling")
+    });
+    assert!(
+        rect.min.y >= screen.top() - 0.5 && rect.max.y <= screen.bottom() + 0.5,
+        "last example badge {last_text:?} not wholly inside the window: {rect:?}"
+    );
+}
+
+#[test]
+fn test_badge_language_rows_start_all_shown_and_lists_closed() {
+    let size = Vec2::new(1000.0, 1200.0);
+    let ctx = settings_ctx();
+    let mut app = b_app();
+    app.settings_tab = 8;
+    assert!(!app.badge_audio_open && !app.badge_subtitles_open);
+    let texts = content_text_set(&mut app, &ctx, size);
+    for wanted in ["Lingue audio: tutte", "Lingue dei sottotitoli: tutte"] {
+        assert!(
+            texts.contains(wanted),
+            "row {wanted:?} not painted: {texts:?}"
+        );
+    }
+    for closed in ["Nessuna", "Tutte", "Italiano"] {
+        assert!(
+            !texts.contains(closed),
+            "a closed list painted {closed:?}: {texts:?}"
+        );
+    }
+}
+
+#[test]
+fn test_badge_language_audio_list_toggles_one_choice_and_shows_count() {
+    let size = Vec2::new(1000.0, 2000.0);
+    let ctx = settings_ctx();
+    let mut app = b_app();
+    app.settings_tab = 8;
+    let mut changed = false;
+    let mut close = false;
+    settle_settings_content(&mut app, &ctx, size, &mut changed, &mut close, 6);
+    let scegli = content_text_centers(&mut app, &ctx, size, "Scegli");
+    assert_eq!(scegli.len(), 2, "one Scegli button per language row");
+    changed = false;
+    click_settings_content(&mut app, &ctx, size, scegli[0], &mut changed, &mut close);
+    assert!(app.badge_audio_open, "the first Scegli must open the audio list");
+    assert!(!app.badge_subtitles_open, "opening audio must leave subtitles closed");
+    assert!(!changed, "opening a list changes no choice");
+    settle_settings_content(&mut app, &ctx, size, &mut changed, &mut close, 4);
+
+    let total = language_choices(LanguageList::Audio).len();
+    let italian = content_text_center(&mut app, &ctx, size, "Italiano");
+    changed = false;
+    click_settings_content(&mut app, &ctx, size, italian, &mut changed, &mut close);
+    assert_eq!(
+        app.badge_languages.hidden_audio,
+        BTreeSet::from(["IT".to_string()]),
+        "clicking Italiano must hide IT in audio only"
+    );
+    assert!(app.badge_languages.hidden_subtitles.is_empty());
+    assert!(changed, "hiding a language must report a change");
+    let texts = content_text_set(&mut app, &ctx, size);
+    let row = format!("Lingue audio: {} di {}", total - 1, total);
+    assert!(texts.contains(&row), "row {row:?} not painted: {texts:?}");
+
+    let italian = content_text_center(&mut app, &ctx, size, "Italiano");
+    changed = false;
+    click_settings_content(&mut app, &ctx, size, italian, &mut changed, &mut close);
+    assert!(app.badge_languages.hidden_audio.is_empty(), "the second click must show IT again");
+    assert!(changed, "showing Italiano again must report a change");
+    let texts = content_text_set(&mut app, &ctx, size);
+    assert!(
+        texts.contains("Lingue audio: tutte"),
+        "row must go back to tutte: {texts:?}"
+    );
+}
+
+#[test]
+fn test_badge_language_both_lists_open_subtitles_click_leaves_audio() {
+    let size = Vec2::new(1000.0, 2600.0);
+    let ctx = settings_ctx();
+    let mut app = b_app();
+    app.settings_tab = 8;
+    app.badge_audio_open = true;
+    app.badge_subtitles_open = true;
+    let mut changed = false;
+    let mut close = false;
+    settle_settings_content(&mut app, &ctx, size, &mut changed, &mut close, 6);
+
+    let italian = content_text_centers(&mut app, &ctx, size, "Italiano");
+    assert_eq!(italian.len(), 2, "Italiano must be painted in both open lists");
+    assert!(italian[1].y > italian[0].y, "audio grid must sit above the subtitles grid");
+    let total = language_choices(LanguageList::Subtitles).len();
+    changed = false;
+    click_settings_content(&mut app, &ctx, size, italian[1], &mut changed, &mut close);
+    assert!(
+        app.badge_languages.hidden_audio.is_empty(),
+        "clicking Italiano in the subtitles list changed the audio choice"
+    );
+    assert_eq!(
+        app.badge_languages.hidden_subtitles,
+        BTreeSet::from(["IT".to_string()]),
+        "clicking Italiano must hide IT in subtitles only"
+    );
+    assert!(changed, "hiding a subtitle language must report a change");
+    let texts = content_text_set(&mut app, &ctx, size);
+    let row = format!("Lingue dei sottotitoli: {} di {}", total - 1, total);
+    assert!(texts.contains(&row), "row {row:?} not painted: {texts:?}");
+    assert!(
+        texts.contains("Lingue audio: tutte"),
+        "the audio row must stay tutte: {texts:?}"
+    );
+
+    let italian = content_text_centers(&mut app, &ctx, size, "Italiano");
+    assert_eq!(italian.len(), 2, "Italiano must still be painted in both open lists");
+    changed = false;
+    click_settings_content(&mut app, &ctx, size, italian[1], &mut changed, &mut close);
+    assert!(
+        app.badge_languages.hidden_subtitles.is_empty(),
+        "the second click must show IT in subtitles again"
+    );
+    assert!(app.badge_languages.hidden_audio.is_empty());
+    assert!(changed, "showing Italiano again in subtitles must report a change");
+    let texts = content_text_set(&mut app, &ctx, size);
+    assert!(
+        texts.contains("Lingue dei sottotitoli: tutte"),
+        "the subtitles row must go back to tutte: {texts:?}"
+    );
+}
+
+#[test]
+fn test_badge_language_nessuna_hides_example_audio_badges_and_tutte_restores() {
+    let size = Vec2::new(1000.0, 2000.0);
+    let ctx = settings_ctx();
+    let mut app = b_app();
+    app.settings_tab = 8;
+    let mut changed = false;
+    let mut close = false;
+    settle_settings_content(&mut app, &ctx, size, &mut changed, &mut close, 6);
+    let scegli = content_text_centers(&mut app, &ctx, size, "Scegli");
+    click_settings_content(&mut app, &ctx, size, scegli[0], &mut changed, &mut close);
+    assert!(app.badge_audio_open);
+    settle_settings_content(&mut app, &ctx, size, &mut changed, &mut close, 4);
+    let before = content_text_set(&mut app, &ctx, size);
+    for badge in ["IT", "EN", "SUB IT", "SUB EN"] {
+        assert!(before.contains(badge), "example must start with {badge:?}: {before:?}");
+    }
+
+    let nessuna = content_text_center(&mut app, &ctx, size, "Nessuna");
+    changed = false;
+    click_settings_content(&mut app, &ctx, size, nessuna, &mut changed, &mut close);
+    assert!(changed, "Nessuna must report a change");
+    assert_eq!(app.badge_languages.shown_count(LanguageList::Audio), 0);
+    assert!(
+        app.badge_languages.hidden_subtitles.is_empty(),
+        "Nessuna in audio must leave subtitles alone"
+    );
+    let after = content_text_set(&mut app, &ctx, size);
+    assert!(
+        after.contains("Lingue audio: nessuna"),
+        "row must say nessuna: {after:?}"
+    );
+    for gone in ["IT", "EN"] {
+        assert!(
+            !after.contains(gone),
+            "audio language badge {gone:?} must disappear from the example: {after:?}"
+        );
+    }
+    for kept in ["SUB IT", "SUB EN"] {
+        assert!(
+            after.contains(kept),
+            "subtitle badge {kept:?} must stay in the example: {after:?}"
+        );
+    }
+
+    let nessuna = content_text_center(&mut app, &ctx, size, "Nessuna");
+    changed = false;
+    click_settings_content(&mut app, &ctx, size, nessuna, &mut changed, &mut close);
+    assert!(!changed, "a second Nessuna click must report no change");
+
+    let tutte = content_text_center(&mut app, &ctx, size, "Tutte");
+    changed = false;
+    click_settings_content(&mut app, &ctx, size, tutte, &mut changed, &mut close);
+    assert!(changed, "Tutte must report a change");
+    assert!(app.badge_languages.hidden_audio.is_empty());
+    let restored = content_text_set(&mut app, &ctx, size);
+    assert!(
+        restored.contains("Lingue audio: tutte"),
+        "row must go back to tutte: {restored:?}"
+    );
+    for badge in ["IT", "EN", "SUB IT", "SUB EN"] {
+        assert!(
+            restored.contains(badge),
+            "example must show {badge:?} again: {restored:?}"
+        );
+    }
+    let tutte = content_text_center(&mut app, &ctx, size, "Tutte");
+    changed = false;
+    click_settings_content(&mut app, &ctx, size, tutte, &mut changed, &mut close);
+    assert!(!changed, "a second Tutte click must report no change");
+}
+
+#[test]
+fn test_badge_settings_buttons_leave_badge_languages_unchanged() {
+    let size = Vec2::new(1000.0, 700.0);
+    let ctx = settings_ctx();
+    let mut app = b_app();
+    app.settings_tab = 8;
+    app.badge_prefs = BadgePrefs::all();
+    app.badge_languages.hidden_audio.insert("IT".to_string());
+    app.badge_languages.hidden_subtitles.insert("FR".to_string());
+    let before = app.badge_languages.clone();
+    let mut changed = false;
+    let mut close = false;
+    settle_settings_content(&mut app, &ctx, size, &mut changed, &mut close, 6);
+
+    let initial_pos = content_text_center(&mut app, &ctx, size, "Scelta iniziale");
+    changed = false;
+    click_settings_content(&mut app, &ctx, size, initial_pos, &mut changed, &mut close);
+    assert_eq!(app.badge_prefs, BadgePrefs::default());
+    assert!(changed, "Scelta iniziale must report a change");
+    assert_eq!(
+        app.badge_languages, before,
+        "Scelta iniziale must leave the badge languages alone"
+    );
+
+    let all_pos = content_text_center(&mut app, &ctx, size, "Mostra tutti");
+    changed = false;
+    click_settings_content(&mut app, &ctx, size, all_pos, &mut changed, &mut close);
+    assert_eq!(app.badge_prefs, BadgePrefs::all());
+    assert!(changed, "Mostra tutti must report a change");
+    assert_eq!(
+        app.badge_languages, before,
+        "Mostra tutti must leave the badge languages alone"
+    );
+}
+
+#[test]
+fn test_badge_language_choice_survives_saving_and_loading() {
+    let size = Vec2::new(1000.0, 2600.0);
+    let ctx = settings_ctx();
+    let mut app = b_app();
+    app.settings_tab = 8;
+    let mut changed = false;
+    let mut close = false;
+    settle_settings_content(&mut app, &ctx, size, &mut changed, &mut close, 6);
+    let scegli = content_text_centers(&mut app, &ctx, size, "Scegli");
+    click_settings_content(&mut app, &ctx, size, scegli[0], &mut changed, &mut close);
+    assert!(app.badge_audio_open);
+    settle_settings_content(&mut app, &ctx, size, &mut changed, &mut close, 4);
+    let italian = content_text_center(&mut app, &ctx, size, "Italiano");
+    click_settings_content(&mut app, &ctx, size, italian, &mut changed, &mut close);
+    let scegli = content_text_centers(&mut app, &ctx, size, "Scegli");
+    assert_eq!(scegli.len(), 1, "only the subtitles row must still say Scegli");
+    click_settings_content(&mut app, &ctx, size, scegli[0], &mut changed, &mut close);
+    assert!(app.badge_subtitles_open);
+    settle_settings_content(&mut app, &ctx, size, &mut changed, &mut close, 4);
+    let italian = content_text_centers(&mut app, &ctx, size, "Italiano");
+    assert_eq!(italian.len(), 2, "Italiano must be painted in both open lists");
+    click_settings_content(&mut app, &ctx, size, italian[1], &mut changed, &mut close);
+    assert_eq!(app.badge_languages.hidden_audio, BTreeSet::from(["IT".to_string()]));
+    assert_eq!(app.badge_languages.hidden_subtitles, BTreeSet::from(["IT".to_string()]));
+
+    let base = std::env::var_os("STREAMFAST_TEST_TMPDIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join(format!("sf_t8c2_badge_languages_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.json");
+    crate::config::save_config_at(&path, &app.current_config()).unwrap();
+    let loaded = crate::config::load_config_at(&path).expect("saved config should load");
+    assert_eq!(loaded.badge_languages, app.badge_languages);
+    assert_eq!(loaded.badge_languages.hidden_audio, BTreeSet::from(["IT".to_string()]));
+    assert_eq!(loaded.badge_languages.hidden_subtitles, BTreeSet::from(["IT".to_string()]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_badge_settings_last_example_badge_reachable_with_both_language_lists_open() {
+    let size = Vec2::new(900.0, 560.0);
+    let screen = Rect::from_min_size(Pos2::ZERO, size);
+    let ctx = settings_ctx();
+    let mut app = b_app();
+    app.show_settings_modal = true;
+    app.settings_tab = 8;
+    app.badge_prefs = BadgePrefs::all();
+    app.badge_audio_open = true;
+    app.badge_subtitles_open = true;
+    let (content_left, _) = content_column(size);
+    let last_text = example_badges(&app.badge_languages)
+        .last()
+        .expect("example has badges")
+        .label();
+    let find_last = |out: &egui::FullOutput| -> Option<Rect> {
+        painted_text_with_clips(out, &last_text)
+            .into_iter()
+            .find(|(rect, clip)| {
+                rect.min.x >= content_left - 0.5
+                    && rect_inside_clip(*rect, *clip)
+                    && rect.min.y >= screen.top() - 0.5
+                    && rect.max.y <= screen.bottom() + 0.5
+                    && rect.max.x <= screen.right() + 0.5
+            })
+            .map(|(rect, _)| rect)
+    };
+    let _ = run_settled_frame(&ctx, size, |ctx| app.render_settings_modal(ctx));
+    let pointer = Pos2::new(
+        (content_left + screen.right()) * 0.5,
+        (theme::SETTINGS_HEADER_H + screen.bottom()) * 0.5,
+    );
+    let mut out = run_frame(&ctx, size, vec![egui::Event::PointerMoved(pointer)], |ctx| {
+        app.render_settings_modal(ctx)
+    });
+    let mut found = find_last(&out);
+    for _ in 0..160 {
         if found.is_some() {
             break;
         }

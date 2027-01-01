@@ -742,8 +742,9 @@ pub fn version_badges_in(
 }
 
 /// Badges of one invented version that has at least one badge of every group, for the settings
-/// example. Built through [`version_badges`] so the texts are the real ones.
-pub fn example_badges() -> Vec<VersionBadge> {
+/// example. Built through [`version_badges_in`] so the texts are the real ones and the language
+/// choice applies.
+pub fn example_badges(languages: &BadgeLanguages) -> Vec<VersionBadge> {
     let version = StreamVersion {
         name: "Esempio".into(),
         title: "Il Faro di Cristallo (2024)".into(),
@@ -770,7 +771,7 @@ pub fn example_badges() -> Vec<VersionBadge> {
         audio_tags: vec!["Atmos".into(), "TrueHD".into()],
         media_info_quality: Some("probe".into()),
     };
-    version_badges(&version, "IT")
+    version_badges_in(&version, "IT", languages)
 }
 
 pub(crate) fn audio_channel_label(ch: u32) -> &'static str {
@@ -2150,7 +2151,7 @@ mod tests {
 
     #[test]
     fn example_badges_covers_all_ten_groups() {
-        let badges = example_badges();
+        let badges = example_badges(&BadgeLanguages::default());
         for group in BadgeGroup::ALL {
             assert!(
                 badges.iter().any(|b| b.group() == group),
