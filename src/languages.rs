@@ -2,6 +2,7 @@
 
 pub struct Language {
     pub name: &'static str,
+    pub italian: &'static str,
     pub code: &'static str,
     pub badge: &'static str,
     pub tags: &'static [&'static str],
@@ -15,6 +16,7 @@ pub struct Language {
 pub const LANGUAGES: [Language; 53] = [
     Language {
         name: "Italian",
+        italian: "Italiano",
         code: "IT",
         badge: "IT",
         tags: &["ita", "it"],
@@ -26,6 +28,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "English",
+        italian: "Inglese",
         code: "EN",
         badge: "EN",
         tags: &["eng", "en"],
@@ -37,6 +40,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Latino",
+        italian: "Spagnolo (America Latina)",
         code: "ES-419",
         badge: "LAT",
         tags: &["es-419"],
@@ -56,6 +60,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Spanish",
+        italian: "Spagnolo",
         code: "ES",
         badge: "ES",
         tags: &["spa", "esp", "es"],
@@ -67,6 +72,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "French",
+        italian: "Francese",
         code: "FR",
         badge: "FR",
         tags: &["fra", "fre", "fr"],
@@ -78,6 +84,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "German",
+        italian: "Tedesco",
         code: "DE",
         badge: "DE",
         tags: &["deu", "ger", "de"],
@@ -89,6 +96,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Japanese",
+        italian: "Giapponese",
         code: "JA",
         badge: "JP",
         tags: &["jpn", "jap", "ja"],
@@ -100,6 +108,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Portuguese (Brazil)",
+        italian: "Portoghese (Brasile)",
         code: "PT-BR",
         badge: "PT-BR",
         tags: &["pt-br", "por-br"],
@@ -117,6 +126,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Portuguese",
+        italian: "Portoghese",
         code: "PT",
         badge: "PT",
         tags: &["por", "pt"],
@@ -128,6 +138,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Russian",
+        italian: "Russo",
         code: "RU",
         badge: "RU",
         tags: &["rus", "ru"],
@@ -139,6 +150,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Korean",
+        italian: "Coreano",
         code: "KO",
         badge: "KO",
         tags: &["kor", "ko"],
@@ -150,6 +162,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Chinese",
+        italian: "Cinese",
         code: "ZH",
         badge: "ZH",
         tags: &["chi", "zho", "zh"],
@@ -161,6 +174,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Polish",
+        italian: "Polacco",
         code: "PL",
         badge: "PL",
         tags: &["pol", "pl"],
@@ -172,6 +186,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Dutch",
+        italian: "Olandese",
         code: "NL",
         badge: "NL",
         tags: &["nld", "dut", "nl"],
@@ -183,6 +198,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Turkish",
+        italian: "Turco",
         code: "TR",
         badge: "TR",
         tags: &["tur", "tr"],
@@ -194,6 +210,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Arabic",
+        italian: "Arabo",
         code: "AR",
         badge: "AR",
         tags: &["ara", "ar"],
@@ -205,6 +222,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Hindi",
+        italian: "Hindi",
         code: "HI",
         badge: "HI",
         tags: &["hin", "hi"],
@@ -216,6 +234,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Swedish",
+        italian: "Svedese",
         code: "SV",
         badge: "SV",
         tags: &["swe", "sv"],
@@ -227,6 +246,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Danish",
+        italian: "Danese",
         code: "DA",
         badge: "DA",
         tags: &["dan", "da"],
@@ -238,6 +258,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Finnish",
+        italian: "Finlandese",
         code: "FI",
         badge: "FI",
         tags: &["fin", "fi"],
@@ -249,6 +270,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Norwegian",
+        italian: "Norvegese",
         code: "NO",
         badge: "NO",
         tags: &["nor", "nob", "nno", "no", "nb", "nn"],
@@ -260,6 +282,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Greek",
+        italian: "Greco",
         code: "EL",
         badge: "EL",
         tags: &["ell", "gre", "el"],
@@ -271,6 +294,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Hebrew",
+        italian: "Ebraico",
         code: "HE",
         badge: "HE",
         tags: &["heb", "he", "iw"],
@@ -282,6 +306,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Ukrainian",
+        italian: "Ucraino",
         code: "UK",
         badge: "UK",
         tags: &["ukr", "uk"],
@@ -293,6 +318,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Czech",
+        italian: "Ceco",
         code: "CS",
         badge: "CS",
         tags: &["ces", "cze", "cs"],
@@ -304,6 +330,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Romanian",
+        italian: "Rumeno",
         code: "RO",
         badge: "RO",
         tags: &["ron", "rum", "ro"],
@@ -315,6 +342,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Hungarian",
+        italian: "Ungherese",
         code: "HU",
         badge: "HU",
         tags: &["hun", "hu"],
@@ -326,6 +354,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Bengali",
+        italian: "Bengalese",
         code: "BN",
         badge: "BN",
         tags: &["ben", "bn"],
@@ -337,6 +366,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Punjabi",
+        italian: "Punjabi",
         code: "PA",
         badge: "PA",
         tags: &["pan", "pa"],
@@ -348,6 +378,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Marathi",
+        italian: "Marathi",
         code: "MR",
         badge: "MR",
         tags: &["mar", "mr"],
@@ -359,6 +390,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Gujarati",
+        italian: "Gujarati",
         code: "GU",
         badge: "GU",
         tags: &["guj", "gu"],
@@ -370,6 +402,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Tamil",
+        italian: "Tamil",
         code: "TA",
         badge: "TA",
         tags: &["tam", "ta"],
@@ -381,6 +414,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Telugu",
+        italian: "Telugu",
         code: "TE",
         badge: "TE",
         tags: &["tel", "te"],
@@ -392,6 +426,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Kannada",
+        italian: "Kannada",
         code: "KN",
         badge: "KN",
         tags: &["kan", "kn"],
@@ -403,6 +438,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Malayalam",
+        italian: "Malayalam",
         code: "ML",
         badge: "ML",
         tags: &["mal", "ml"],
@@ -414,6 +450,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Thai",
+        italian: "Thailandese",
         code: "TH",
         badge: "TH",
         tags: &["tha", "th"],
@@ -425,6 +462,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Vietnamese",
+        italian: "Vietnamita",
         code: "VI",
         badge: "VI",
         tags: &["vie", "vi"],
@@ -436,6 +474,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Indonesian",
+        italian: "Indonesiano",
         code: "ID",
         badge: "ID",
         tags: &["ind", "id"],
@@ -447,6 +486,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Persian",
+        italian: "Persiano",
         code: "FA",
         badge: "FA",
         tags: &["fas", "per", "fa"],
@@ -458,6 +498,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Lithuanian",
+        italian: "Lituano",
         code: "LT",
         badge: "LT",
         tags: &["lit", "lt"],
@@ -469,6 +510,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Latvian",
+        italian: "Lettone",
         code: "LV",
         badge: "LV",
         tags: &["lav", "lv"],
@@ -480,6 +522,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Estonian",
+        italian: "Estone",
         code: "ET",
         badge: "ET",
         tags: &["est", "et"],
@@ -491,6 +534,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Slovak",
+        italian: "Slovacco",
         code: "SK",
         badge: "SK",
         tags: &["slk", "slo", "sk"],
@@ -502,6 +546,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Bulgarian",
+        italian: "Bulgaro",
         code: "BG",
         badge: "BG",
         tags: &["bul", "bg"],
@@ -513,6 +558,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Serbian",
+        italian: "Serbo",
         code: "SR",
         badge: "SR",
         tags: &["srp", "scc", "sr"],
@@ -524,6 +570,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Croatian",
+        italian: "Croato",
         code: "HR",
         badge: "HR",
         tags: &["hrv", "scr", "hr"],
@@ -535,6 +582,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Slovenian",
+        italian: "Sloveno",
         code: "SL",
         badge: "SL",
         tags: &["slv", "sl"],
@@ -546,6 +594,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Malay",
+        italian: "Malese",
         code: "MS",
         badge: "MS",
         tags: &["msa", "may", "ms"],
@@ -557,6 +606,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Dual Audio",
+        italian: "Doppio audio",
         code: "DUAL",
         badge: "DUAL",
         tags: &["dual"],
@@ -568,6 +618,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Dubbed",
+        italian: "Doppiato",
         code: "DUB",
         badge: "DUB",
         tags: &["dub"],
@@ -579,6 +630,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Multi",
+        italian: "Multilingua",
         code: "MULTI",
         badge: "MULTI",
         tags: &[],
@@ -590,6 +642,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Original",
+        italian: "Originale",
         code: "ORIG",
         badge: "ORIG",
         tags: &["orig"],
@@ -601,6 +654,7 @@ pub const LANGUAGES: [Language; 53] = [
     },
     Language {
         name: "Unknown",
+        italian: "",
         code: "",
         badge: "",
         tags: &[],

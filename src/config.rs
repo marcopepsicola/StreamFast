@@ -103,6 +103,7 @@ mod tests {
             tmdb_filters: Default::default(),
             search_source: Default::default(),
             badge_prefs: Default::default(),
+            badge_languages: Default::default(),
         };
         save_config_at(&path, &cfg).unwrap();
         assert_eq!(load_config_at(&path), Some(cfg.clone()));
@@ -263,7 +264,8 @@ mod tests {
     #[test]
     fn search_source_absent_and_unknown_load_both_and_all_values_roundtrip() {
         use crate::types::SearchSource;
-        use crate::version_badges::BadgePrefs;
+        use crate::version_badges::{BadgeLanguages, BadgePrefs, LanguageList};
+        use std::collections::BTreeSet;
         let base = std::env::var_os("STREAMFAST_TEST_TMPDIR")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
@@ -286,6 +288,13 @@ mod tests {
         .unwrap();
         let absent = load_config_at(&path).expect("old config should load");
         assert_eq!(absent.search_source, SearchSource::Both);
+        assert_eq!(absent.base_url, "https://example.com/jellyfin");
+        assert_eq!(absent.uuid, "user5");
+        assert_eq!(absent.password, "pw5");
+        assert_eq!(absent.active_profile_id.as_deref(), Some("prof5"));
+        assert!(absent.badge_languages.hidden_audio.is_empty());
+        assert!(absent.badge_languages.hidden_subtitles.is_empty());
+        assert_eq!(absent.badge_languages, BadgeLanguages::default());
 
         fs::write(
             &path,
@@ -355,12 +364,23 @@ mod tests {
                 hdr: false,
                 ..BadgePrefs::default()
             },
+            badge_languages: BadgeLanguages {
+                hidden_audio: BTreeSet::from(["FR".to_string(), "OTHER".to_string()]),
+                hidden_subtitles: BTreeSet::from(["DE".to_string(), "ES-419".to_string()]),
+            },
             ..partial.clone()
         };
         save_config_at(&path, &changed).unwrap();
         let loaded = load_config_at(&path).expect("saved badge prefs should load");
         assert_eq!(loaded, changed);
         assert_ne!(loaded.badge_prefs, BadgePrefs::default());
+        assert_ne!(loaded.badge_languages, BadgeLanguages::default());
+        assert!(loaded.badge_languages.shows(LanguageList::Audio, "IT"));
+        assert!(!loaded.badge_languages.shows(LanguageList::Audio, "FR"));
+        assert!(loaded.badge_languages.shows(LanguageList::Subtitles, "FR"));
+        assert!(!loaded.badge_languages.shows(LanguageList::Subtitles, "DE"));
+        assert!(!loaded.badge_languages.shows(LanguageList::Subtitles, "ES-419"));
+        assert!(loaded.badge_languages.shows(LanguageList::Subtitles, "ES"));
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -83,6 +83,7 @@ fn probe_streams_non_http_schemes_and_401_500() {
             tmdb_filters: Default::default(),
             search_source: Default::default(),
             badge_prefs: Default::default(),
+            badge_languages: Default::default(),
     });
 
     let mixed = client.fetch_streams("movie", "mixed").expect("mixed");

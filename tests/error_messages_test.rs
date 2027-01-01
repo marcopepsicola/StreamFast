@@ -27,6 +27,7 @@ fn config(base_url: String) -> AioConfig {
         tmdb_filters: Default::default(),
         search_source: Default::default(),
         badge_prefs: Default::default(),
+        badge_languages: Default::default(),
     }
 }
 

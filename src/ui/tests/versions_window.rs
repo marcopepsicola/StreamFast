@@ -2,7 +2,7 @@ use eframe::egui::{self, Pos2, Rect, Vec2};
 
 use crate::theme;
 use crate::types::{AudioCodec, DynamicRange, VideoCodec};
-use crate::version_badges::BadgePrefs;
+use crate::version_badges::{BadgePrefs, LanguageList};
 
 use super::*;
 
@@ -1045,6 +1045,77 @@ fn versions_window_badge_prefs_change_painted_badges_same_list() {
         assert_eq!(count_text(&out, gone), 0, "turned off {gone}");
     }
     for kept in ["SUB FR", "HDR10+", "TrueHD", "5.1"] {
+        assert_eq!(count_text(&out, kept), 1, "kept {kept}");
+    }
+}
+
+#[test]
+fn versions_window_hidden_subtitle_language_not_painted_but_filter_finds_it() {
+    for &size in &SIZES {
+        let ctx = egui::Context::default();
+        let mut s = sample_stream("AIO", "Versione 1");
+        s.from_aiostreams = true;
+        s.media_info_quality = Some("probe".into());
+        s.probed_audio_langs = vec!["IT".into()];
+        s.probed_sub_langs = vec!["FR".into()];
+        let (mut app, _) = versions_app_with(vec![s]);
+        app.badge_languages
+            .hidden_mut(LanguageList::Subtitles)
+            .insert("FR".into());
+        let out = versions_settled(&mut app, &ctx, size);
+        assert_eq!(
+            count_text(&out, "SUB FR"),
+            0,
+            "hidden subtitle badge painted at {size:?}"
+        );
+        assert_eq!(count_text(&out, "IT"), 1, "audio badge kept at {size:?}");
+        app.versions_filter = "sub fr".into();
+        let out = versions_settled(&mut app, &ctx, size);
+        assert_eq!(
+            count_text(&out, "Copia"),
+            1,
+            "filter keeps one row at {size:?}"
+        );
+        assert_eq!(
+            count_text(&out, "Versione 1"),
+            1,
+            "row with hidden subtitle language remains at {size:?}"
+        );
+        assert_eq!(
+            count_text(&out, "SUB FR"),
+            0,
+            "hidden subtitle badge stays unpainted while filtering at {size:?}"
+        );
+    }
+}
+
+#[test]
+fn versions_window_badge_languages_change_painted_badges_same_list() {
+    let size = SIZES[0];
+    let ctx = egui::Context::default();
+    let mut s = sample_stream("AIO", "Versione 1");
+    s.from_aiostreams = true;
+    s.media_info_quality = Some("probe".into());
+    s.probed_audio_langs = vec!["IT".into(), "EN".into()];
+    s.probed_sub_langs = vec!["FR".into(), "DE".into()];
+    let (mut app, _) = versions_app_with(vec![s]);
+    let out = versions_settled(&mut app, &ctx, size);
+    for shown in ["IT", "EN", "SUB FR", "SUB DE"] {
+        assert_eq!(count_text(&out, shown), 1, "default shows {shown}");
+    }
+
+    app.badge_languages
+        .hidden_mut(LanguageList::Audio)
+        .insert("EN".into());
+    app.badge_languages
+        .hidden_mut(LanguageList::Subtitles)
+        .insert("DE".into());
+    let out = versions_settled(&mut app, &ctx, size);
+    assert_eq!(app.streams.len(), 1, "same list after hiding languages");
+    for gone in ["EN", "SUB DE"] {
+        assert_eq!(count_text(&out, gone), 0, "hidden {gone}");
+    }
+    for kept in ["IT", "SUB FR"] {
         assert_eq!(count_text(&out, kept), 1, "kept {kept}");
     }
 }

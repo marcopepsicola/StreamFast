@@ -1260,6 +1260,7 @@ impl MockJellyfinServer {
             tmdb_filters: Default::default(),
             search_source: Default::default(),
             badge_prefs: Default::default(),
+            badge_languages: Default::default(),
         }
     }
 
@@ -4840,6 +4841,7 @@ mod tests {
             tmdb_filters: Default::default(),
             search_source: Default::default(),
             badge_prefs: Default::default(),
+            badge_languages: Default::default(),
         };
         let client = AioStreamsClient::new(cfg).with_image_cache(Some(Arc::clone(&cache)));
         let url = format!(
@@ -5243,6 +5245,7 @@ mod tests {
             tmdb_filters: Default::default(),
             search_source: Default::default(),
             badge_prefs: Default::default(),
+            badge_languages: Default::default(),
         };
         let client = AioStreamsClient::new(config);
         let res = client.fetch_item_marks(profile_id, item_id);
@@ -5342,6 +5345,7 @@ mod tests {
             tmdb_filters: Default::default(),
             search_source: Default::default(),
             badge_prefs: Default::default(),
+            badge_languages: Default::default(),
         });
         assert_eq!(
             client.fetch_item_marks(None, "m1"),
@@ -5793,6 +5797,7 @@ mod tests {
             tmdb_filters: Default::default(),
             search_source: Default::default(),
             badge_prefs: Default::default(),
+            badge_languages: Default::default(),
         };
         let client = AioStreamsClient::new(config);
         let res = client.fetch_watched_movies(Some("user-other"));

@@ -8,7 +8,7 @@ use eframe::egui::{
 use crate::theme;
 use crate::types::StreamVersion;
 use crate::version_badges::{
-    stream_matches_filter, version_badges, BadgePrefs, VersionBadge,
+    stream_matches_filter, version_badges_in, BadgeLanguages, BadgePrefs, VersionBadge,
 };
 use crate::widgets::{
     compact_button, draw_icon, list_row, loading_line, search_field_on_window, tag_strong,
@@ -23,6 +23,7 @@ pub(super) struct VersionRows {
     streams: Vec<StreamVersion>,
     preferred_sub: String,
     prefs: BadgePrefs,
+    languages: BadgeLanguages,
     filter: String,
     badges: Vec<Vec<VersionBadge>>,
     shown: Vec<bool>,
@@ -37,20 +38,23 @@ impl VersionRows {
         preferred_sub: &str,
         filter_q: &str,
         prefs: BadgePrefs,
+        languages: &BadgeLanguages,
     ) {
         // Comparing the whole list is on purpose: `streams` is replaced in many
         // places, so none of them has to remember to clear this cache.
         if self.streams.as_slice() != streams
             || self.preferred_sub != preferred_sub
             || self.prefs != prefs
+            || self.languages != *languages
         {
             self.streams = streams.to_vec();
             self.preferred_sub = preferred_sub.to_string();
             self.prefs = prefs;
+            self.languages = languages.clone();
             self.badges = streams
                 .iter()
                 .map(|s| {
-                    version_badges(s, preferred_sub)
+                    version_badges_in(s, preferred_sub, languages)
                         .into_iter()
                         .filter(|b| prefs.shows(b.group()))
                         .collect()
@@ -154,8 +158,13 @@ impl StreamFastApp {
         let in_player = self.view == View::Player;
         let scroll_pending = self.versions_scroll_pending;
         if !streams_loading {
-            self.versions_rows
-                .update(&self.streams, &default_sub_lang, &filter_q, badge_prefs);
+            self.versions_rows.update(
+                &self.streams,
+                &default_sub_lang,
+                &filter_q,
+                badge_prefs,
+                &self.badge_languages,
+            );
         }
         let streams = &self.streams;
         let rows = &self.versions_rows;

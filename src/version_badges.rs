@@ -1,5 +1,7 @@
 //! Badge decisions for a stream version: which badges it has, in display order.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::types::{AudioCodec, DynamicRange, StreamVersion, VideoCodec};
@@ -125,6 +127,111 @@ impl BadgePrefs {
             BadgeGroup::Size => &mut self.size,
             BadgeGroup::Service => &mut self.service,
         }
+    }
+}
+
+/// Code of the language choice for languages outside the table or not indicated.
+pub const OTHER_LANGUAGE: &str = "OTHER";
+
+/// Which badge languages a choice belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LanguageList {
+    Audio,
+    Subtitles,
+}
+
+/// Language choices hidden from the version badges; saved in the user config.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BadgeLanguages {
+    pub hidden_audio: BTreeSet<String>,
+    pub hidden_subtitles: BTreeSet<String>,
+}
+
+/// Choice (code, Italian name) of one list, sorted by Italian name, OTHER last.
+pub fn language_choices(list: LanguageList) -> Vec<(&'static str, &'static str)> {
+    let mut out: Vec<(&'static str, &'static str)> = crate::languages::LANGUAGES
+        .iter()
+        .filter(|l| !l.code.is_empty() && (list == LanguageList::Audio || l.spoken))
+        .map(|l| (l.code, l.italian))
+        .collect();
+    out.sort_by(|a, b| a.1.cmp(b.1));
+    match list {
+        LanguageList::Audio => out.push((OTHER_LANGUAGE, "Altre")),
+        LanguageList::Subtitles => out.push((OTHER_LANGUAGE, "Altre o non indicate")),
+    }
+    out
+}
+
+/// Choice code for a raw language value in one list: the table row of the code
+/// or of `language_code(lang)`, OTHER otherwise (no row, empty code, or a
+/// non-spoken row for subtitles).
+fn language_choice(list: LanguageList, lang: &str) -> &'static str {
+    let row = crate::languages::LANGUAGES
+        .iter()
+        .find(|l| !l.code.is_empty() && l.code == lang)
+        .or_else(|| {
+            let code = crate::languages::language_code(lang);
+            if code.is_empty() {
+                None
+            } else {
+                crate::languages::LANGUAGES
+                    .iter()
+                    .find(|l| !l.code.is_empty() && l.code == code)
+            }
+        });
+    let Some(row) = row else {
+        return OTHER_LANGUAGE;
+    };
+    match list {
+        LanguageList::Audio => row.code,
+        LanguageList::Subtitles => {
+            if row.spoken {
+                row.code
+            } else {
+                OTHER_LANGUAGE
+            }
+        }
+    }
+}
+
+impl BadgeLanguages {
+    pub fn hidden(&self, list: LanguageList) -> &BTreeSet<String> {
+        match list {
+            LanguageList::Audio => &self.hidden_audio,
+            LanguageList::Subtitles => &self.hidden_subtitles,
+        }
+    }
+
+    pub fn hidden_mut(&mut self, list: LanguageList) -> &mut BTreeSet<String> {
+        match list {
+            LanguageList::Audio => &mut self.hidden_audio,
+            LanguageList::Subtitles => &mut self.hidden_subtitles,
+        }
+    }
+
+    pub fn shows(&self, list: LanguageList, lang: &str) -> bool {
+        let choice = language_choice(list, lang);
+        !self.hidden(list).contains(choice)
+    }
+
+    pub fn show_all(&mut self, list: LanguageList) {
+        self.hidden_mut(list).clear();
+    }
+
+    pub fn show_none(&mut self, list: LanguageList) {
+        let codes: BTreeSet<String> = language_choices(list)
+            .into_iter()
+            .map(|(code, _)| code.to_string())
+            .collect();
+        *self.hidden_mut(list) = codes;
+    }
+
+    pub fn shown_count(&self, list: LanguageList) -> usize {
+        language_choices(list)
+            .iter()
+            .filter(|(code, _)| !self.hidden(list).contains(*code))
+            .count()
     }
 }
 
@@ -325,6 +432,14 @@ fn source_from_title(raw: &str) -> Option<(BadgeKind, &'static str)> {
 }
 
 pub fn version_badges(stream: &StreamVersion, preferred_sub: &str) -> Vec<VersionBadge> {
+    version_badges_in(stream, preferred_sub, &BadgeLanguages::default())
+}
+
+pub fn version_badges_in(
+    stream: &StreamVersion,
+    preferred_sub: &str,
+    languages: &BadgeLanguages,
+) -> Vec<VersionBadge> {
     let raw = format!("{} {}", stream.name, stream.title);
     let read = stream.file_was_read();
     let mut out = Vec::new();
@@ -333,6 +448,9 @@ pub fn version_badges(stream: &StreamVersion, preferred_sub: &str) -> Vec<Versio
     if !stream.probed_audio_langs.is_empty() {
         let inferred = !stream.audio_langs_certain();
         for lang in &stream.probed_audio_langs {
+            if !languages.shows(LanguageList::Audio, lang.as_str()) {
+                continue;
+            }
             push_badge(
                 &mut out,
                 BadgeKind::Language,
@@ -346,6 +464,9 @@ pub fn version_badges(stream: &StreamVersion, preferred_sub: &str) -> Vec<Versio
             _ => raw.as_str(),
         };
         for lang in detect_languages(audio_slice) {
+            if !languages.shows(LanguageList::Audio, &lang) {
+                continue;
+            }
             push_badge(
                 &mut out,
                 BadgeKind::Language,
@@ -358,7 +479,13 @@ pub fn version_badges(stream: &StreamVersion, preferred_sub: &str) -> Vec<Versio
     // Subtitles.
     if !stream.probed_sub_langs.is_empty() {
         let inferred = !stream.sub_langs_certain();
-        let (shown, extra) = prioritize_sub_langs(&stream.probed_sub_langs, preferred_sub);
+        let visible: Vec<String> = stream
+            .probed_sub_langs
+            .iter()
+            .filter(|lang| languages.shows(LanguageList::Subtitles, lang.as_str()))
+            .cloned()
+            .collect();
+        let (shown, extra) = prioritize_sub_langs(&visible, preferred_sub);
         for lang in shown {
             let text = format!("SUB {}", crate::languages::badge_text(&lang));
             push_badge(&mut out, BadgeKind::Subtitle, &text, inferred);
@@ -375,9 +502,14 @@ pub fn version_badges(stream: &StreamVersion, preferred_sub: &str) -> Vec<Versio
         if let Some(sub_text) = find_sub_section(&raw) {
             let detected = detect_title_languages(sub_text, true);
             if detected.is_empty() {
-                push_badge(&mut out, BadgeKind::Subtitle, "SUB", true);
+                if languages.shows(LanguageList::Subtitles, OTHER_LANGUAGE) {
+                    push_badge(&mut out, BadgeKind::Subtitle, "SUB", true);
+                }
             } else {
                 for code in detected {
+                    if !languages.shows(LanguageList::Subtitles, &code) {
+                        continue;
+                    }
                     let text = format!("SUB {}", crate::languages::badge_text(&code));
                     push_badge(&mut out, BadgeKind::Subtitle, &text, true);
                 }
@@ -2024,6 +2156,283 @@ mod tests {
                 badges.iter().any(|b| b.group() == group),
                 "missing group {group:?} in {badges:?}"
             );
+        }
+    }
+
+    #[test]
+    fn badge_languages_default_shows_what_version_badges_gives() {
+        let mut probed = stream("AIO", "Movie.2024");
+        probed.from_aiostreams = true;
+        probed.media_info_quality = Some("probe".into());
+        probed.probed_audio_langs = vec!["IT".into(), "EN".into()];
+        probed.probed_sub_langs = vec!["FR".into(), "DE".into(), "ES".into()];
+        let title = stream("AIO", "Movie.2024.ITA.ENG.SUB.FRA.SPA.1080p");
+        for s in [probed, title] {
+            assert_eq!(
+                version_badges_in(&s, "IT", &BadgeLanguages::default()),
+                version_badges(&s, "IT")
+            );
+        }
+    }
+
+    #[test]
+    fn badge_languages_hide_audio_and_subtitles_separately() {
+        let mut s = stream("AIO", "Movie.2024");
+        s.from_aiostreams = true;
+        s.media_info_quality = Some("probe".into());
+        s.probed_audio_langs = vec!["IT".into(), "FR".into()];
+        s.probed_sub_langs = vec!["IT".into(), "FR".into()];
+
+        let mut langs = BadgeLanguages::default();
+        langs.hidden_mut(LanguageList::Audio).insert("FR".into());
+        let b = version_badges_in(&s, "IT", &langs);
+        let audio: Vec<String> = all_of_kind(&b, BadgeKind::Language)
+            .iter()
+            .map(|x| x.text.clone())
+            .collect();
+        let subs: Vec<String> = all_of_kind(&b, BadgeKind::Subtitle)
+            .iter()
+            .map(|x| x.text.clone())
+            .collect();
+        assert_eq!(audio, ["IT"]);
+        assert_eq!(subs, ["SUB IT", "SUB FR"]);
+
+        let mut langs = BadgeLanguages::default();
+        langs.hidden_mut(LanguageList::Subtitles).insert("FR".into());
+        let b = version_badges_in(&s, "IT", &langs);
+        let audio: Vec<String> = all_of_kind(&b, BadgeKind::Language)
+            .iter()
+            .map(|x| x.text.clone())
+            .collect();
+        let subs: Vec<String> = all_of_kind(&b, BadgeKind::Subtitle)
+            .iter()
+            .map(|x| x.text.clone())
+            .collect();
+        assert_eq!(audio, ["IT", "FR"]);
+        assert_eq!(subs, ["SUB IT"]);
+    }
+
+    #[test]
+    fn badge_languages_seven_probed_subtitles_two_hidden_gives_four_and_plus_one() {
+        let mut s = stream("AIO", "Movie.2024");
+        s.from_aiostreams = true;
+        s.media_info_quality = Some("probe".into());
+        s.probed_sub_langs = vec![
+            "IT".into(),
+            "EN".into(),
+            "FR".into(),
+            "DE".into(),
+            "ES".into(),
+            "PT".into(),
+            "JA".into(),
+        ];
+        let mut langs = BadgeLanguages::default();
+        langs.hidden_mut(LanguageList::Subtitles).insert("DE".into());
+        langs.hidden_mut(LanguageList::Subtitles).insert("JA".into());
+        let b = version_badges_in(&s, "IT", &langs);
+        assert_eq!(all_of_kind(&b, BadgeKind::Subtitle).len(), 4);
+        let more = all_of_kind(&b, BadgeKind::MoreSubtitles);
+        assert_eq!(more.len(), 1);
+        assert_eq!(more[0].text, "+1");
+        for hidden in ["SUB DE", "SUB JA"] {
+            assert!(
+                !b.iter().any(|x| x.text == hidden),
+                "{hidden} must stay hidden"
+            );
+        }
+    }
+
+    #[test]
+    fn badge_languages_six_probed_subtitles_two_hidden_gives_four_and_no_plus() {
+        let mut s = stream("AIO", "Movie.2024");
+        s.from_aiostreams = true;
+        s.media_info_quality = Some("probe".into());
+        s.probed_sub_langs = vec![
+            "IT".into(),
+            "EN".into(),
+            "FR".into(),
+            "DE".into(),
+            "ES".into(),
+            "PT".into(),
+        ];
+        let mut langs = BadgeLanguages::default();
+        langs.hidden_mut(LanguageList::Subtitles).insert("DE".into());
+        langs.hidden_mut(LanguageList::Subtitles).insert("PT".into());
+        let b = version_badges_in(&s, "IT", &langs);
+        assert_eq!(all_of_kind(&b, BadgeKind::Subtitle).len(), 4);
+        assert!(all_of_kind(&b, BadgeKind::MoreSubtitles).is_empty());
+    }
+
+    #[test]
+    fn badge_languages_hide_title_detected_languages() {
+        let t = stream("AIO", "Movie.2024.ITA.ENG.SUB.FRA.SPA.1080p");
+        let mut langs = BadgeLanguages::default();
+        langs.hidden_mut(LanguageList::Audio).insert("EN".into());
+        langs.hidden_mut(LanguageList::Subtitles).insert("FR".into());
+        let b = version_badges_in(&t, "IT", &langs);
+        let audio: Vec<String> = all_of_kind(&b, BadgeKind::Language)
+            .iter()
+            .map(|x| x.text.clone())
+            .collect();
+        let subs: Vec<String> = all_of_kind(&b, BadgeKind::Subtitle)
+            .iter()
+            .map(|x| x.text.clone())
+            .collect();
+        assert_eq!(audio, ["IT"]);
+        assert_eq!(subs, ["SUB ES"]);
+    }
+
+    #[test]
+    fn badge_languages_probed_all_hidden_does_not_fall_back_to_title() {
+        let mut s = stream("AIO", "Movie.2024.ITA.SUB.ENG.1080p");
+        s.from_aiostreams = true;
+        s.media_info_quality = Some("probe".into());
+        s.probed_sub_langs = vec!["FR".into()];
+        let mut langs = BadgeLanguages::default();
+        langs.hidden_mut(LanguageList::Subtitles).insert("FR".into());
+        let b = version_badges_in(&s, "IT", &langs);
+        assert!(all_of_kind(&b, BadgeKind::Subtitle).is_empty());
+        assert!(all_of_kind(&b, BadgeKind::MoreSubtitles).is_empty());
+    }
+
+    #[test]
+    fn badge_languages_plain_sub_and_unknown_code_follow_other() {
+        let t = stream("AIO", "Movie.2024.SUB.1080p");
+        let with_default = version_badges_in(&t, "IT", &BadgeLanguages::default());
+        let subs = all_of_kind(&with_default, BadgeKind::Subtitle);
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs[0].text, "SUB");
+        let mut langs = BadgeLanguages::default();
+        langs
+            .hidden_mut(LanguageList::Subtitles)
+            .insert(OTHER_LANGUAGE.into());
+        let b = version_badges_in(&t, "IT", &langs);
+        assert!(all_of_kind(&b, BadgeKind::Subtitle).is_empty());
+
+        let mut s = stream("AIO", "Movie.2024");
+        s.from_aiostreams = true;
+        s.media_info_quality = Some("probe".into());
+        s.probed_audio_langs = vec!["XX".into()];
+        s.probed_sub_langs = vec!["XX".into()];
+        let mut langs = BadgeLanguages::default();
+        assert!(langs.shows(LanguageList::Audio, "XX"));
+        assert!(langs.shows(LanguageList::Subtitles, "XX"));
+        langs.hidden_mut(LanguageList::Audio).insert(OTHER_LANGUAGE.into());
+        let b = version_badges_in(&s, "IT", &langs);
+        assert!(all_of_kind(&b, BadgeKind::Language).is_empty());
+        let subs = all_of_kind(&b, BadgeKind::Subtitle);
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs[0].text, "SUB XX");
+        langs
+            .hidden_mut(LanguageList::Subtitles)
+            .insert(OTHER_LANGUAGE.into());
+        let b = version_badges_in(&s, "IT", &langs);
+        assert!(all_of_kind(&b, BadgeKind::Subtitle).is_empty());
+    }
+
+    #[test]
+    fn badge_languages_show_none_hides_all_language_badges() {
+        let codes = ["IT", "EN", "FR", "ES-419", "PT-BR", "MULTI", "XX", OTHER_LANGUAGE];
+        let mut s = stream("AIO", "Movie.2024");
+        s.from_aiostreams = true;
+        s.media_info_quality = Some("probe".into());
+        s.probed_audio_langs = codes.iter().map(|c| c.to_string()).collect();
+        s.probed_sub_langs = codes.iter().map(|c| c.to_string()).collect();
+        let mut langs = BadgeLanguages::default();
+        langs.show_none(LanguageList::Audio);
+        langs.show_none(LanguageList::Subtitles);
+        assert_eq!(langs.shown_count(LanguageList::Audio), 0);
+        assert_eq!(langs.shown_count(LanguageList::Subtitles), 0);
+        let b = version_badges_in(&s, "IT", &langs);
+        for kind in [BadgeKind::Language, BadgeKind::Subtitle, BadgeKind::MoreSubtitles] {
+            assert!(all_of_kind(&b, kind).is_empty(), "{kind:?} left");
+        }
+
+        let title = stream("AIO", "Movie.2024.ITA.ENG.SUB.FRA.SPA.1080p");
+        let b = version_badges_in(&title, "IT", &langs);
+        for kind in [BadgeKind::Language, BadgeKind::Subtitle, BadgeKind::MoreSubtitles] {
+            assert!(all_of_kind(&b, kind).is_empty(), "title {kind:?} left");
+        }
+        let plain = stream("AIO", "Movie.2024.SUB.1080p");
+        assert!(all_of_kind(&version_badges_in(&plain, "IT", &langs), BadgeKind::Subtitle).is_empty());
+
+        langs.show_all(LanguageList::Audio);
+        langs.show_all(LanguageList::Subtitles);
+        assert_eq!(
+            langs.shown_count(LanguageList::Audio),
+            language_choices(LanguageList::Audio).len()
+        );
+        assert_eq!(
+            langs.shown_count(LanguageList::Subtitles),
+            language_choices(LanguageList::Subtitles).len()
+        );
+        assert_eq!(version_badges_in(&s, "IT", &langs), version_badges(&s, "IT"));
+    }
+
+    #[test]
+    fn badge_languages_region_and_nonspoken_choices() {
+        let mut langs = BadgeLanguages::default();
+        langs.hidden_mut(LanguageList::Subtitles).insert("ES".into());
+        assert!(langs.shows(LanguageList::Subtitles, "ES-419"));
+        assert!(!langs.shows(LanguageList::Subtitles, "ES"));
+        assert!(langs.shows(LanguageList::Audio, "ES"));
+
+        let mut langs = BadgeLanguages::default();
+        langs.hidden_mut(LanguageList::Subtitles).insert("PT-BR".into());
+        assert!(langs.shows(LanguageList::Subtitles, "PT"));
+        assert!(!langs.shows(LanguageList::Subtitles, "PT-BR"));
+
+        let mut langs = BadgeLanguages::default();
+        assert!(langs.shows(LanguageList::Subtitles, "MULTI"));
+        assert!(langs.shows(LanguageList::Audio, "MULTI"));
+        langs
+            .hidden_mut(LanguageList::Subtitles)
+            .insert(OTHER_LANGUAGE.into());
+        assert!(!langs.shows(LanguageList::Subtitles, "MULTI"));
+        assert!(langs.shows(LanguageList::Audio, "MULTI"));
+        assert!(!langs.shows(LanguageList::Subtitles, ""));
+    }
+
+    #[test]
+    fn badge_language_choices_have_unique_codes_and_names_other_last() {
+        for list in [LanguageList::Audio, LanguageList::Subtitles] {
+            let choices = language_choices(list);
+            let mut codes = std::collections::HashSet::new();
+            for (code, name) in &choices {
+                assert!(codes.insert(*code), "duplicate code {code}");
+                assert!(!code.is_empty(), "empty code for {name}");
+                assert!(!name.is_empty(), "empty name for {code}");
+            }
+            let last = choices.last().expect("choices");
+            assert_eq!(last.0, OTHER_LANGUAGE);
+            if list == LanguageList::Audio {
+                assert_eq!(last.1, "Altre");
+            } else {
+                assert_eq!(last.1, "Altre o non indicate");
+            }
+            let names: Vec<&str> = choices[..choices.len() - 1]
+                .iter()
+                .map(|(_, name)| *name)
+                .collect();
+            let mut sorted = names.clone();
+            sorted.sort();
+            assert_eq!(names, sorted, "sorted by Italian name for {list:?}");
+        }
+        let audio_codes: Vec<&str> = language_choices(LanguageList::Audio)
+            .iter()
+            .map(|(code, _)| *code)
+            .collect();
+        let sub_codes: Vec<&str> = language_choices(LanguageList::Subtitles)
+            .iter()
+            .map(|(code, _)| *code)
+            .collect();
+        for code in ["DUAL", "DUB", "MULTI", "ORIG"] {
+            assert!(audio_codes.contains(&code), "audio missing {code}");
+            assert!(!sub_codes.contains(&code), "subtitles include {code}");
+        }
+        for code in ["IT", "ES-419", "ES", "PT-BR", "PT"] {
+            assert!(audio_codes.contains(&code), "audio missing {code}");
+            assert!(sub_codes.contains(&code), "subtitles missing {code}");
         }
     }
 }
