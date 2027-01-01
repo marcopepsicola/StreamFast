@@ -1,25 +1,17 @@
-## Novità della versione 1.4.0
+## Novità della versione 1.5.0
 
-**Nuova grafica**
+**Etichette sui poster**
 
-- La Home è stata ridisegnata, e tutte le altre schermate hanno ora lo stesso stile.
-- Le impostazioni occupano tutta la finestra e gli elenchi lunghi scorrono fino in fondo.
-- Le locandine sono più grandi e, insieme alle schede di film e serie, crescono con la finestra. Al primo avvio vengono scaricate di nuovo.
+- Sui poster compare al massimo un'etichetta con la sua icona: Nuova uscita, Nuova stagione, Nuovi episodi, Vincitore Oscar, Candidato Oscar, Di tendenza, Dal regista, Con (un attore) o Miniserie.
+- "Nuova stagione", "Nuovi episodi", "Di tendenza" e "Miniserie" compaiono solo se la tua istanza ha una chiave TMDB.
+- Si possono spegnere in Impostazioni, "Badge".
 
-**Velocità**
+**Versioni e player**
 
-- Alla riapertura compaiono subito i profili e la Home salvati sul computer, che poi si aggiornano.
-- La ricerca mostra risultati mentre scrivi.
-- La scheda di una serie si apre sulla stagione e sull'episodio a cui sei arrivato.
-- Aprendo una scheda, l'app cerca le versioni e prepara un video in anticipo. Si può spegnere in Impostazioni, "Riproduzione".
-
-**Ricerca**
-
-- Se la tua istanza ha una chiave TMDB, la ricerca trova anche i titoli che i tuoi cataloghi non mostrano.
-- In Impostazioni, "Esplorazione", scegli la fonte (entrambe, solo TMDB o solo AIOStreams) e i filtri sui risultati di TMDB: voto, numero di voti, popolarità, anni, lingue, generi e uscita in Italia.
+- In Impostazioni, "Badge", scegli quali lingue audio e dei sottotitoli vedere nei badge delle versioni.
+- Nel player il menu di audio e sottotitoli è più semplice: una voce per lingua, con la traccia migliore, e i sottotitoli forzati a parte. Le tracce di commento e un secondo sottotitolo della stessa lingua non si possono più scegliere.
 
 **Correzioni**
 
-- Con il tasto destro, "Rimuovi dai preferiti" e "Rimuovi voto" compaiono solo quando servono.
-- Ogni titolo in "Continua a guardare" si può rimuovere, e la barra di avanzamento compare solo lì.
-- Nella scelta del profilo non c'è più la rotellina di caricamento in alto.
+- Dopo un accesso rifiutato, una risposta del server arrivata in ritardo non rimette più titoli nella Home.
+- Interventi per le versioni Linux e macOS, la cui compilazione si era fermata su due controlli automatici. La causa su macOS non è ancora nota: la versione per Mac potrebbe mancare anche questa volta.
