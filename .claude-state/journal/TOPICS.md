@@ -1,5 +1,5 @@
 # Journal records -- rebuilt by tools/records.py index; one line per outcome
-# filed through: 2026-12-31T19:00:50.906Z
+# filed through: 2026-12-31T20:39:12.298Z
 # id | date | kind | status | topic | first sentence | entry
 R1 | 2026-12-29 | decision | in force | Coder esterno: OpenCode Go | Plan tasks' code is always written by opencode-go/deepseek, one lane, never the Claude coder; on fa… | .claude-state/journal/2026-12-29.md#135636-054r-claude-record
 R2 | 2026-12-29 | finding | in force | Coder esterno: OpenCode Go | OpenCode Go rejects PA3's setup test as shipped (Cloudflare 403 `error code: 1010` on urllib's defa… | .claude-state/journal/2026-12-29.md#135636-054r-claude-record
@@ -152,3 +152,4 @@ R148 | 2026-12-31 | decision | superseded by R149 | Coder esterno: OpenCode Go |
 R149 | 2026-12-31 | decision | in force | Coder esterno: OpenCode Go | Il permesso appreso `bash tools/run.sh:*` si toglie ogni volta che ricompare, sempre chiedendolo pr… | .claude-state/journal/2026-12-31/194957-156r-claude-record.md
 R150 | 2026-12-31 | decision | in force | Lavoro senza di lui e spegnimento del PC (31 dicembre, sera) | Stasera niente domande: si va avanti fino a T6 (o a un blocco che richiede una sua scelta), poi, qu… | .claude-state/journal/2026-12-31/201558-160r-claude-record.md
 R151 | 2026-12-31 | open | in force | Lavoro senza di lui e spegnimento del PC (31 dicembre, sera) | Spegnimento del PC ancora da eseguire; la 2.7 resta aperta a T6 in attesa del suo parere -> alla so… | .claude-state/journal/2026-12-31/201558-160r-claude-record.md
+R152 | 2026-12-31 | open | in force | Coder esterno: OpenCode Go | `bash tools/run.sh:*` è di nuovo tra i permessi appresi di DeepSeek -> chiedergli al ritorno se tog… | .claude-state/journal/2026-12-31/215428-167r-claude-record.md
