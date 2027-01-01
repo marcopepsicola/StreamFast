@@ -59,7 +59,7 @@ C0056 | Series sheet opened on the episode reached, late answers never undo the 
 C0057 | Prepare a debrid stream ahead of Play within AIOStreams and TorBox limits | streams,aiostreams,torbox,http,rate-limit,test | 2026-12-31 | 2.5/T14 | -
 C0058 | Side by side before and after pictures; album scenes overwritten by background answers; close button lost in a scrolled window | ui,egui,screenshot,verify,scroll | 2026-12-31 | 2.5/T10 | -
 C0059 | A UI test that fails now and then: wait for every server message it asserts | test,flaky,race,ui,mock | 2026-12-31 | 2.5/T11 | -
-C0060 | Rebuild the approved pictures of every 2.5 screen and of the 2.6 badges from the album | ui,egui,screenshot,verify,badge | 2026-12-31 | 2.5/T12 | -
+C0060 | Rebuild the approved pictures of the 2.5 screens, 2.6 badges and 2.7 poster labels from the album | ui,egui,screenshot,verify,badge,posters,labels | 2026-12-31 | 2.5/T12 | -
 C0061 | Sizes that follow the window; album pictures at 1920x1080 and 2560x1440 | ui,egui,layout,posters,screenshot,test | 2026-12-31 | 2.5/T18 | -
 C0062 | Right-click menu whose entries depend on a server answer; card lit under its own menu | ui,egui,menu,aiostreams,profile,test | 2026-12-31 | 2.5/T19 | -
 C0063 | What preparing a stream really saves: mpv openings, seeks and address kinds | streams,mpv,aiostreams,timing,playback,debrid | 2026-12-31 | 2.5/T20 | -

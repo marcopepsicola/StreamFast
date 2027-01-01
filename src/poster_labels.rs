@@ -1,5 +1,23 @@
 //! Picks at most one label for a poster from a title's facts and the profile's watched history.
 //! Pure: no UI, network, clock, files or logging.
+//!
+//! Rules approved by the developer in phase 2.7; the numbers are the constants below.
+//! One label per poster, the first rule that holds wins. "Today" is the UTC date.
+//! 1. "Nuova uscita": film released, or series first aired, 0 to 45 days ago. A new
+//!    series says this, not "Nuovi episodi".
+//! 2. "Nuovi episodi": series only, last episode aired 0 to 14 days ago.
+//! 3. "Dal regista X": films only, the first of the film's directors with at least one
+//!    title already watched by the profile.
+//! 4. "Con X": films and series, the first of the title's first three actors found in
+//!    at least two titles already watched by the profile.
+//!
+//! - Rules 3 and 4 suggest: a title already watched or started never gets them.
+//! - No label from a future date or from missing data, never a guess. 1 January means
+//!   "day unknown": AIOStreams turns a bare year into it.
+//! - Dates and people come from the instance, TMDB only fills what it lacks; the last
+//!   episode's date comes only from TMDB.
+//! - One profile's watched people never mix with another's.
+//! - "Continua a guardare" has no labels: its wide cards never ask for one.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
