@@ -6,3 +6,4 @@ T3 | done | Etichetta sul poster: disegnarla in ogni pagina e rimettere la casel
 T4 | done | Registi e attori già visti: leggere i film guardati del profilo e usarli nelle etichette | - | tasks/T4.md | logs/T4.md | R2.7-001,R2.7-002
 T5 | done | Dati da TMDB: chiedere episodi recenti, date e persone solo per i poster visibili, con memoria su disco | - | tasks/T5.md | logs/T5.md | R2.7-001,R2.7-002,R2.5-012
 T6 | review | Prova completa ed exe di prova: guardare ogni pagina con le etichette e farla vedere allo sviluppatore | - | tasks/T6.md | logs/T6.md | R2.7-001
+T8 | done | Scelta delle lingue nei badge | - | tasks/T8.md | logs/T8.md | -
