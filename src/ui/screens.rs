@@ -1963,7 +1963,7 @@ fn solid_texture(ctx: &egui::Context, key: &str, rgb: [u8; 3]) -> egui::TextureH
     handle
 }
 
-/// The "etichette" scenes: six poster cards in one row, five carrying a label and one without.
+/// The "etichette" scenes: six poster cards in one row, each carrying a label.
 fn draw_label_sheet(ctx: &egui::Context) {
     let light = solid_texture(ctx, "screens_etichette_light", [245, 245, 240]);
     let dark = solid_texture(ctx, "screens_etichette_dark", [12, 12, 16]);
@@ -1973,7 +1973,7 @@ fn draw_label_sheet(ctx: &egui::Context) {
         (ETICHETTE_CARD3_TITLE, Some(&light)),
         ("Quarta parete", Some(&dark)),
         ("Senza immagine", None),
-        ("Senza etichetta", Some(&light)),
+        ("Candidato", Some(&light)),
     ];
     let labels: [Option<String>; 6] = [
         Some(PosterLabel::NewRelease.text()),
@@ -1985,8 +1985,8 @@ fn draw_label_sheet(ctx: &egui::Context) {
             .text(),
         ),
         Some(PosterLabel::WithActor("Margot Robbie".to_string()).text()),
-        Some(PosterLabel::NewRelease.text()),
-        None,
+        Some(PosterLabel::OscarWinner.text()),
+        Some(PosterLabel::OscarNominee.text()),
     ];
     egui::CentralPanel::default()
         .frame(

@@ -232,6 +232,8 @@ pub(crate) struct CachedCatalogItem {
     directors: Vec<String>,
     #[serde(default)]
     series_ended: bool,
+    #[serde(default)]
+    oscar_in_awards: Option<crate::oscars::Oscar>,
 }
 
 impl From<&crate::types::CatalogItem> for CachedCatalogItem {
@@ -260,6 +262,7 @@ impl From<&crate::types::CatalogItem> for CachedCatalogItem {
             release_date: it.release_date.clone(),
             directors: it.directors.clone(),
             series_ended: it.series_ended,
+            oscar_in_awards: it.oscar_in_awards,
         }
     }
 }
@@ -289,6 +292,7 @@ impl From<CachedCatalogItem> for crate::types::CatalogItem {
             poster_rgba: None,
             resume_position_secs: None,
             episode_of: None,
+            oscar_in_awards: it.oscar_in_awards,
         }
     }
 }
@@ -548,5 +552,35 @@ mod tests {
         assert!(load_profiles_in(&dir).is_empty());
         assert!(dir.join("profiles.json").exists(), "unrelated corrupt file stays");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_cached_item_keeps_oscar_and_old_item_without_it_loads_none() {
+        let mut item = crate::types::CatalogItem {
+            id: "tt0068646".to_string(),
+            media_type: "movie".to_string(),
+            name: "The Godfather".to_string(),
+            release_date: Some("1972-03-24".to_string()),
+            imdb_id: Some("tt0068646".to_string()),
+            oscar_in_awards: Some(crate::oscars::Oscar::Winner),
+            ..Default::default()
+        };
+        item.release_info = Some("1972".to_string());
+        let cached = CachedCatalogItem::from(&item);
+        let json = serde_json::to_string(&cached).expect("serialize cached item");
+        let back: CachedCatalogItem = serde_json::from_str(&json).expect("deserialize cached item");
+        let back: crate::types::CatalogItem = back.into();
+        assert_eq!(back.id, "tt0068646");
+        assert_eq!(back.release_date.as_deref(), Some("1972-03-24"));
+        assert_eq!(back.oscar_in_awards, Some(crate::oscars::Oscar::Winner));
+
+        let old = r#"{"id":"tt0111161","media_type":"movie","name":"The Shawshank Redemption",
+            "poster":null,"backdrop":null,"poster_shape":null,"description":null,
+            "release_info":"1994","imdb_rating":"9.3","progress_percent":null,
+            "genres":[],"cast":[]}"#;
+        let old: CachedCatalogItem = serde_json::from_str(old).expect("old cached item");
+        let old: crate::types::CatalogItem = old.into();
+        assert_eq!(old.id, "tt0111161");
+        assert_eq!(old.oscar_in_awards, None);
     }
 }

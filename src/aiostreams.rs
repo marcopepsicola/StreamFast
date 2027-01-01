@@ -174,6 +174,8 @@ struct CatalogMetaDto {
     logo: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
     background: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    awards: Option<String>,
     #[serde(default, rename = "landscapePoster", deserialize_with = "lenient")]
     landscape_poster: Option<String>,
 }
@@ -2003,6 +2005,8 @@ impl AioStreamsClient {
             poster_rgba: None,
             resume_position_secs,
             episode_of,
+            // AIOStreams' Jellyfin API sends no awards.
+            oscar_in_awards: None,
         }
     }
 
@@ -2739,6 +2743,10 @@ fn catalog_item_from_meta(m: CatalogMetaDto) -> CatalogItem {
         poster_rgba: None,
         resume_position_secs: None,
         episode_of: None,
+        oscar_in_awards: m
+            .awards
+            .as_deref()
+            .and_then(crate::oscars::from_awards_text),
     }
 }
 
@@ -4266,5 +4274,45 @@ mod prepare_stream_tests {
         assert!(!ready_on_server(&version));
         version.server_cached = Some(true);
         assert!(ready_on_server(&version));
+    }
+}
+
+#[cfg(test)]
+mod catalog_meta_awards_tests {
+    use super::*;
+    use crate::oscars::Oscar;
+
+    fn items(json: &str) -> Vec<CatalogItem> {
+        let dto: CatalogResponseDto = serde_json::from_str(json).expect("meta list");
+        dto.metas.into_iter().map(catalog_item_from_meta).collect()
+    }
+
+    #[test]
+    fn meta_awards_text_fills_the_oscar_field() {
+        let list = items(
+            r#"{"metas":[
+                {"id":"a","type":"movie","name":"A","awards":"Won 2 Oscars. 10 wins & 12 nominations total"},
+                {"id":"b","type":"movie","name":"B","awards":"Nominated for 1 Oscar"}
+            ]}"#,
+        );
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].oscar_in_awards, Some(Oscar::Winner));
+        assert_eq!(list[1].oscar_in_awards, Some(Oscar::Nominee));
+    }
+
+    #[test]
+    fn meta_awards_null_missing_or_number_keeps_the_list() {
+        let list = items(
+            r#"{"metas":[
+                {"id":"a","type":"movie","name":"A","awards":null},
+                {"id":"b","type":"movie","name":"B"},
+                {"id":"c","type":"movie","name":"C","awards":7},
+                {"id":"d","type":"movie","name":"D","awards":"Won 1 BAFTA Award"}
+            ]}"#,
+        );
+        assert_eq!(list.len(), 4);
+        for item in &list {
+            assert_eq!(item.oscar_in_awards, None, "item {}", item.id);
+        }
     }
 }

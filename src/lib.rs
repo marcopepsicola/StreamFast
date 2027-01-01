@@ -18,6 +18,7 @@ pub mod title_index;
 pub mod catalog_pages;
 pub mod load_queue;
 pub mod posters;
+pub mod oscars;
 pub mod poster_labels;
 pub mod label_facts;
 pub mod image_fit;

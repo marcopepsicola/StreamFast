@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::oscars::Oscar;
 use crate::version_badges::{BadgeLanguages, BadgePrefs};
 
 /// Languages TMDB reports for titles the user asked never to see.
@@ -247,6 +248,8 @@ pub struct CatalogItem {
     pub resume_position_secs: Option<f64>,
     /// Series and episode numbers when this card is an episode.
     pub episode_of: Option<EpisodeOf>,
+    /// What the catalog's awards text says; none when it names no Oscar.
+    pub oscar_in_awards: Option<Oscar>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

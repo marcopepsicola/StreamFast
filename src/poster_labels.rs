@@ -6,12 +6,16 @@
 //! 1. "Nuova uscita": film released, or series first aired, 0 to 45 days ago. A new
 //!    series says this, not "Nuovi episodi".
 //! 2. "Nuovi episodi": series only, last episode aired 0 to 14 days ago.
-//! 3. "Dal regista X": films only, the first of the film's directors with at least one
+//! 3. "Vincitore Oscar" / "Candidato Oscar": a title that won or was only nominated for
+//!    an Academy Award. The fact comes from the catalog's awards text when it names an
+//!    Oscar, otherwise from the list `assets/oscars.txt` built into the app.
+//! 4. "Dal regista X": films only, the first of the film's directors with at least one
 //!    title already watched by the profile.
-//! 4. "Con X": films and series, the first of the title's first three actors found in
+//! 5. "Con X": films and series, the first of the title's first three actors found in
 //!    at least two titles already watched by the profile.
 //!
-//! - Rules 3 and 4 suggest: a title already watched or started never gets them.
+//! - Rules 4 and 5 suggest: a title already watched or started never gets them; the
+//!   Oscar label is a fact, so it also shows on a title already watched or started.
 //! - No label from a future date or from missing data, never a guess. 1 January means
 //!   "day unknown": AIOStreams turns a bare year into it.
 //! - Dates and people come from the instance, TMDB only fills what it lacks; the last
@@ -25,6 +29,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::label_facts::{FactsFile, LabelFacts, Step, Ticket, TitleRef, MAX_OPEN_FACTS};
+use crate::oscars::{self, Oscar};
 use crate::tmdb_search::{valid_imdb_id, valid_tmdb_id, FactsOutcome, FactsQuery, TitleDates};
 use crate::tmdb_titles::days_between;
 use crate::types::CatalogItem;
@@ -42,6 +47,8 @@ pub const IN_VIEW_FOR: Duration = Duration::from_millis(500);
 pub enum PosterLabel {
     NewRelease,
     NewEpisodes,
+    OscarWinner,
+    OscarNominee,
     ByDirector(String),
     WithActor(String),
 }
@@ -51,6 +58,8 @@ impl PosterLabel {
         match self {
             PosterLabel::NewRelease => "Nuova uscita".to_string(),
             PosterLabel::NewEpisodes => "Nuovi episodi".to_string(),
+            PosterLabel::OscarWinner => "Vincitore Oscar".to_string(),
+            PosterLabel::OscarNominee => "Candidato Oscar".to_string(),
             PosterLabel::ByDirector(name) => format!("Dal regista {name}"),
             PosterLabel::WithActor(name) => format!("Con {name}"),
         }
@@ -261,6 +270,7 @@ pub struct TitleFacts<'a> {
     pub release_date: Option<&'a str>,
     /// Last aired episode; read only for series.
     pub last_episode_date: Option<&'a str>,
+    pub oscar: Option<Oscar>,
     pub directors: &'a [String],
     pub cast: &'a [String],
 }
@@ -277,6 +287,12 @@ pub fn pick_label(title: &TitleFacts<'_>, watched: &WatchedPeople, today: &str) 
                 return Some(PosterLabel::NewEpisodes);
             }
         }
+    }
+    if let Some(oscar) = title.oscar {
+        return Some(match oscar {
+            Oscar::Winner => PosterLabel::OscarWinner,
+            Oscar::Nominee => PosterLabel::OscarNominee,
+        });
     }
     if !title.is_series && !title.already_watched {
         for name in title.directors {
@@ -342,6 +358,7 @@ pub fn needs_facts(
         return true;
     }
     !already_watched
+        && oscars::of(item).is_none()
         && ((item.directors.is_empty() && has_director)
             || (item.cast.is_empty() && has_actor))
 }
@@ -382,6 +399,7 @@ struct KnownLabel {
     series_ended: bool,
     release_info: Option<String>,
     episode_of: bool,
+    oscar_in_awards: Option<Oscar>,
     needs: bool,
     text: Option<String>,
 }
@@ -398,6 +416,7 @@ impl KnownLabel {
             && self.series_ended == item.series_ended
             && self.release_info == item.release_info
             && self.episode_of == item.episode_of.is_some()
+            && self.oscar_in_awards == item.oscar_in_awards
     }
 }
 
@@ -598,6 +617,7 @@ impl PosterLabels {
                 already_watched,
                 release_date,
                 last_episode_date,
+                oscar: oscars::of(item),
                 directors,
                 cast,
             };
@@ -618,6 +638,7 @@ impl PosterLabels {
                 series_ended: item.series_ended,
                 release_info: item.release_info.clone(),
                 episode_of: item.episode_of.is_some(),
+                oscar_in_awards: item.oscar_in_awards,
                 needs,
                 text,
             };
@@ -795,6 +816,7 @@ mod tests {
             already_watched: false,
             release_date,
             last_episode_date: None,
+            oscar: None,
             directors,
             cast,
         }
@@ -811,6 +833,7 @@ mod tests {
             already_watched: false,
             release_date,
             last_episode_date,
+            oscar: None,
             directors,
             cast,
         }
@@ -1205,6 +1228,8 @@ mod tests {
     fn test_label_text() {
         assert_eq!(PosterLabel::NewRelease.text(), "Nuova uscita");
         assert_eq!(PosterLabel::NewEpisodes.text(), "Nuovi episodi");
+        assert_eq!(PosterLabel::OscarWinner.text(), "Vincitore Oscar");
+        assert_eq!(PosterLabel::OscarNominee.text(), "Candidato Oscar");
         assert_eq!(
             PosterLabel::ByDirector("Bea".to_string()).text(),
             "Dal regista Bea"
@@ -1212,6 +1237,65 @@ mod tests {
         assert_eq!(
             PosterLabel::WithActor("Alice".to_string()).text(),
             "Con Alice"
+        );
+    }
+
+    #[test]
+    fn pick_label_order_is_release_episodes_oscar_director_actor() {
+        let watched = watched_titles(&[(&["Bea"], &["Alice"]), (&[], &["Alice"])]);
+        let directors = names(&["Bea"]);
+        let cast = names(&["Alice"]);
+
+        let mut recent_film = film(Some("2026-12-30"), &directors, &cast);
+        recent_film.oscar = Some(Oscar::Winner);
+        assert_eq!(
+            pick_label(&recent_film, &watched, TODAY),
+            Some(PosterLabel::NewRelease)
+        );
+
+        let mut recent_series =
+            series(Some("2020-01-01"), Some("2026-12-30"), &directors, &cast);
+        recent_series.oscar = Some(Oscar::Winner);
+        assert_eq!(
+            pick_label(&recent_series, &watched, TODAY),
+            Some(PosterLabel::NewEpisodes)
+        );
+
+        let mut winner = film(Some("2020-01-01"), &directors, &cast);
+        winner.oscar = Some(Oscar::Winner);
+        assert_eq!(
+            pick_label(&winner, &watched, TODAY),
+            Some(PosterLabel::OscarWinner)
+        );
+
+        let mut nominee = film(Some("2020-01-01"), &directors, &cast);
+        nominee.oscar = Some(Oscar::Nominee);
+        assert_eq!(
+            pick_label(&nominee, &watched, TODAY),
+            Some(PosterLabel::OscarNominee)
+        );
+
+        let directed = film(Some("2020-01-01"), &directors, &cast);
+        assert_eq!(
+            pick_label(&directed, &watched, TODAY),
+            Some(PosterLabel::ByDirector("Bea".to_string()))
+        );
+
+        let acted = film(Some("2020-01-01"), &[], &cast);
+        assert_eq!(
+            pick_label(&acted, &watched, TODAY),
+            Some(PosterLabel::WithActor("Alice".to_string()))
+        );
+    }
+
+    #[test]
+    fn already_watched_still_gets_oscar_winner() {
+        let mut title = film(Some("2020-01-01"), &[], &[]);
+        title.already_watched = true;
+        title.oscar = Some(Oscar::Winner);
+        assert_eq!(
+            pick_label(&title, &WatchedPeople::default(), TODAY),
+            Some(PosterLabel::OscarWinner)
         );
     }
 
@@ -1307,6 +1391,40 @@ mod tests {
         movie.cast = names(&["Alice"]);
         assert_eq!(labels.text_for(&movie), Some("Con Alice"));
         assert_eq!(labels.worked_out, 2);
+    }
+
+    #[test]
+    fn test_changed_oscar_in_awards_worked_out_again() {
+        let mut labels = labels_on(TODAY);
+        let mut movie = cached_item("a", Some("2020-01-01"), &[], &[]);
+        movie.oscar_in_awards = Some(Oscar::Winner);
+        assert_eq!(labels.text_for(&movie), Some("Vincitore Oscar"));
+        assert_eq!(labels.text_for(&movie), Some("Vincitore Oscar"));
+        assert_eq!(labels.worked_out, 1);
+        movie.oscar_in_awards = Some(Oscar::Nominee);
+        assert_eq!(labels.text_for(&movie), Some("Candidato Oscar"));
+        assert_eq!(labels.worked_out, 2);
+        movie.oscar_in_awards = None;
+        assert_eq!(labels.text_for(&movie), None);
+        assert_eq!(labels.worked_out, 3);
+    }
+
+    #[test]
+    fn test_oscar_from_list_labelled_once_and_off_switches_it_off() {
+        let mut labels = labels_on(TODAY);
+        let listed = cached_item("tt0068646", Some("2020-01-01"), &[], &[]);
+        assert_eq!(labels.text_for(&listed), Some("Vincitore Oscar"));
+        assert_eq!(labels.text_for(&listed), Some("Vincitore Oscar"));
+        assert_eq!(labels.worked_out, 1);
+        let nominee = cached_item("tt0111161", Some("2020-01-01"), &[], &[]);
+        assert_eq!(labels.text_for(&nominee), Some("Candidato Oscar"));
+        let mut listed = listed;
+        listed.oscar_in_awards = Some(Oscar::Nominee);
+        assert_eq!(labels.text_for(&listed), Some("Candidato Oscar"));
+        assert_eq!(labels.worked_out, 3);
+        labels.set_day(false, TODAY);
+        assert_eq!(labels.text_for(&nominee), None);
+        assert_eq!(labels.worked_out, 3);
     }
 
     #[test]
@@ -1675,6 +1793,28 @@ mod tests {
         empty.release_date = Some("2020-05-05".to_string());
         assert!(needs_facts(&empty, false, true, true, TODAY));
         assert!(!needs_facts(&empty, true, true, true, TODAY));
+    }
+
+    #[test]
+    fn needs_facts_people_condition_false_for_a_listed_oscar_film() {
+        let mut listed = needs_film();
+        listed.id = "tt0068646".to_string();
+        listed.release_date = Some("2020-05-05".to_string());
+        assert!(oscars::of(&listed).is_some());
+        assert!(!needs_facts(&listed, false, true, true, TODAY));
+
+        let mut unlisted = needs_film();
+        unlisted.id = "tt0050307".to_string();
+        unlisted.release_date = Some("2020-05-05".to_string());
+        assert!(oscars::of(&unlisted).is_none());
+        assert!(needs_facts(&unlisted, false, true, false, TODAY));
+
+        // The date conditions stay ahead of the Oscar fact.
+        let mut recent = needs_film();
+        recent.id = "tt0068646".to_string();
+        recent.release_date = None;
+        recent.release_info = Some("2026".to_string());
+        assert!(needs_facts(&recent, false, true, true, TODAY));
     }
 
     #[test]

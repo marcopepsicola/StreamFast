@@ -42,7 +42,7 @@ PY = C:/Users/97pap/AppData/Local/Programs/Python/Python315/python.exe
 ## Paths <!-- roles: claude expert coder planner review auditor curator -->
 - Oracles (the ground truth X3 names): the real libmpv for the player. Not oracles: `src/fixtures.rs` and `src/mock_server.rs`, invented data with no stated origin; a test green on them proves nothing about a real AIOStreams server
 - Data (Windows): `%APPDATA%\StreamFast\config.json` (holds the instance password in plaintext: never print it), `%LOCALAPPDATA%\StreamFast\` (`cache\`, libmpv DLLs, `mpv.log`); other OSes: `src/config.rs`, `src/cache.rs`
-- Generated (never hand-edited, H1): `target/`, `Cargo.lock` (cargo writes it), `assets/libmpv-2.dll` (CI downloads it; absent here)
+- Generated (never hand-edited, H1): `target/`, `Cargo.lock` (cargo writes it), `assets/libmpv-2.dll` (CI downloads it; absent here), `assets/oscars.txt` (made by `scripts/build_oscar_list.py`)
 - Hand-edited: `src/`, `tests/`, `build.rs`, `Cargo.toml`, `assets/` (icons, fonts), `README.md`, `RELEASE_NOTES.md`, `.github/workflows/build.yml`
 - Scratch: all of a phase's work in `.run/` goes under `.run/<phase>/` (gitignored; never the system temp), nowhere
   else in `.run/`. It is a temp folder only, never a home for long-term content: what the project needs lives in its
@@ -57,8 +57,8 @@ PY = C:/Users/97pap/AppData/Local/Programs/Python/Python315/python.exe
 - `cargo` below = `"$HOME/.cargo/bin/cargo.exe"` in Git Bash: it is not on PATH. Commands tried here on 2026-12-29 unless marked
 - Build: `cargo build`
 - Run: `cargo run -- --mock-demo` (window with a fake local server); `cargo run -- --mock-demo-jellyfin` (fake Jellyfin side, item images 150 ms late per hop, opens on the profile choice); `cargo run` (real server and account: only the developer; not tried here)
-- Test / the gate: `cargo test` — green means exit 0 on Windows with 1238 tests passed, the 11 player tests included (they fail if libmpv or ffmpeg are missing). It does not cover the real server, the updater's exe replacement, or the look of the UI
-- Modes: `cargo test --lib` = the 1133 unit tests, all that CI runs on Linux and macOS; `cargo run -- --smoke-test` opens a real window, plays a mock stream, exits 0 or 1 within seconds (CI: macOS only). Windows CI has no ffmpeg: `STREAMFAST_ALLOW_MISSING_FFMPEG=1` there lets 9 player tests skip; never set it here
+- Test / the gate: `cargo test` — green means exit 0 on Windows with 1251 tests passed, the 11 player tests included (they fail if libmpv or ffmpeg are missing). It does not cover the real server, the updater's exe replacement, or the look of the UI
+- Modes: `cargo test --lib` = the 1146 unit tests, all that CI runs on Linux and macOS; `cargo run -- --smoke-test` opens a real window, plays a mock stream, exits 0 or 1 within seconds (CI: macOS only). Windows CI has no ffmpeg: `STREAMFAST_ALLOW_MISSING_FFMPEG=1` there lets 9 player tests skip; never set it here
 - Trial builds: `cargo build --release --features timing-log` writes the times from title sheet to first picture (only numbers and categories) to `%LOCALAPPDATA%\StreamFast\tempi-avvio.log`; never in a published release
 - Image timing of the Home (ignored in `cargo test`): `cargo test --release --lib image_timing_home -- --ignored --nocapture`; reopening with a full cache: the same with `image_timing_reopen`; start from profile pick to Home: the same with `start_timing` (one at a time)
 - Speed measures of the Home and Film pages (ignored in `cargo test`): `cargo test --release --lib speed_home_scroll -- --ignored --nocapture`; the same with `speed_home_frame` (drawing time of one frame, 36 catalogs; last two lines: poster labels off, and on every poster), `speed_home_labels_tmdb` (scroll with labels off and on, asking a fake TMDB), `speed_film_scroll`, `speed_film_end`, `speed_long_page` and `speed_versions_window` (one frame of the versions window, 100 versions) (one at a time)
