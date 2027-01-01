@@ -216,12 +216,8 @@ pub(super) fn draw_label_icon(painter: &egui::Painter, rect: Rect, icon: LabelIc
                     LABEL_ICON_DARK,
                 );
             }
-            painter.rect_filled(r(6.4, 2.6, 9.6, 7.3), Rounding::same(SQUARE), LABEL_ICON_DARK);
-            painter.rect_filled(
-                r(6.4, 8.7, 9.6, 13.4),
-                Rounding::same(SQUARE),
-                LABEL_ICON_DARK,
-            );
+            // The line between two frames.
+            painter.rect_filled(r(5.5, 7.5, 10.5, 8.5), Rounding::same(SQUARE), LABEL_ICON_DARK);
         }
     }
 }
