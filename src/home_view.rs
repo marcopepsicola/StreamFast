@@ -469,8 +469,8 @@ pub(crate) fn draw_poster_card(
         None => missing_image_card(ui, size, &item.name),
     };
     if rect.intersects(clip) {
-        if let Some(text) = labels.text_for(item) {
-            poster_label(ui, resp.rect, text);
+        if let Some((icon, text)) = labels.label_for(item) {
+            poster_label(ui, resp.rect, icon, text);
         }
     }
     show_item_menu(&resp, item, false);

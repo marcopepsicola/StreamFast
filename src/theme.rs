@@ -291,6 +291,20 @@ pub const CARD_NAME_LINES: usize = 4;
 pub const POSTER_LABEL_INSET: f32 = 8.0;
 /// Fill behind a poster's label.
 pub const POSTER_LABEL_FILL: Color32 = SCRIM_NAME;
+/// Side of the drawn icon on a poster label.
+pub const LABEL_ICON: f32 = 16.0;
+/// Gap between a poster label's icon and its text.
+pub const LABEL_ICON_GAP: f32 = 5.0;
+/// Purple of the screen label icon.
+pub const LABEL_PURPLE: Color32 = Color32::from_rgb(178, 140, 255);
+/// Pink of the film strip label icon.
+pub const LABEL_PINK: Color32 = Color32::from_rgb(244, 143, 188);
+/// Orange of the flame label icon.
+pub const LABEL_ORANGE: Color32 = Color32::from_rgb(255, 126, 46);
+/// Yellow of the flame label icon.
+pub const LABEL_YELLOW: Color32 = Color32::from_rgb(255, 214, 92);
+/// Dark of the cut-out details inside label icons.
+pub const LABEL_ICON_DARK: Color32 = Color32::from_rgb(20, 20, 24);
 /// Poster height the Top 10 rank sizes were drawn for; rank sizes scale with the poster height.
 pub const RANK_POSTER_H: f32 = 282.0;
 /// Font size of a Top 10 rank number.

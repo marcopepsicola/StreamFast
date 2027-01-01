@@ -10,6 +10,7 @@ mod form;
 mod hero;
 mod icons;
 mod items;
+mod label_icons;
 mod notice;
 mod paint;
 mod player;
@@ -48,6 +49,7 @@ pub use field::{search_field, search_field_on_window};
 pub use form::{check_box, field_label, select, slider, text_field, SelectResponse, TextField};
 pub use hero::{hero, hero_facts, hero_name, hero_overview, sheet_picture, HeroPicture};
 pub use icons::{draw_icon, Icon};
+pub use label_icons::LabelIcon;
 pub use items::{
     list_row, loading_line, menu_item, menu_separator, profile_menu_item, profile_tile,
     sidebar_item, tag_strong, ListRow,

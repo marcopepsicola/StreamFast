@@ -191,7 +191,7 @@ fn poster_label_short_text_fills_its_box_at_the_inset() {
     let tex = test_texture(&ctx);
     let (card_rect, out) = run_ui(&ctx, vec![], |ui| {
         let r = poster_card_texture(ui, Vec2::new(212.0, 318.0), &tex, "Film");
-        poster_label(ui, r.rect, "Nuova uscita");
+        poster_label(ui, r.rect, LabelIcon::Sparkle, "Nuova uscita");
         r.rect
     });
     let shapes = shapes_of(&out);
@@ -232,10 +232,11 @@ fn poster_label_short_text_fills_its_box_at_the_inset() {
         b.rect
     );
     assert!(
-        (text_rect.left() - (b.rect.left() + TAG_PAD_X)).abs() <= 0.01,
-        "text left {} vs box left + pad {}",
+        (text_rect.left() - (b.rect.left() + TAG_PAD_X + LABEL_ICON + LABEL_ICON_GAP)).abs()
+            <= 0.01,
+        "text left {} vs box left + pad + icon + gap {}",
         text_rect.left(),
-        b.rect.left() + TAG_PAD_X
+        b.rect.left() + TAG_PAD_X + LABEL_ICON + LABEL_ICON_GAP
     );
     assert!(
         (text_rect.center().y - b.rect.center().y).abs() <= 0.01,
@@ -251,7 +252,7 @@ fn poster_label_long_text_stays_inside_card_and_elides() {
         let tex = test_texture(&ctx);
         let (card_rect, out) = run_ui(&ctx, vec![], |ui| {
             let r = poster_card_texture(ui, size, &tex, "Film");
-            poster_label(ui, r.rect, long);
+            poster_label(ui, r.rect, LabelIcon::Sparkle, long);
             r.rect
         });
         let shapes = shapes_of(&out);
@@ -291,7 +292,7 @@ fn poster_label_clears_the_hovered_name_on_three_rows() {
     let size = Vec2::new(212.0, 318.0);
     let mut render = |ui: &mut egui::Ui| -> Rect {
         let r = poster_card_texture(ui, size, &tex, &long_name);
-        poster_label(ui, r.rect, "Nuova uscita");
+        poster_label(ui, r.rect, LabelIcon::Sparkle, "Nuova uscita");
         r.rect
     };
     let (card_rect, _) = run_ui(&ctx, vec![], &mut render);
@@ -327,7 +328,7 @@ fn poster_label_blank_text_paints_nothing() {
         let (_, out) = run_ui(&ctx, vec![], |ui| {
             let r = poster_card_texture(ui, Vec2::new(212.0, 318.0), &tex, "Film");
             if with_label {
-                poster_label(ui, r.rect, text);
+                poster_label(ui, r.rect, LabelIcon::Sparkle, text);
             }
         });
         shapes_of(&out)
@@ -342,6 +343,93 @@ fn poster_label_blank_text_paints_nothing() {
     }
 }
 
+fn label_icon_shapes(shapes: &[egui::Shape]) -> Vec<egui::Shape> {
+    shapes
+        .iter()
+        .filter(|s| match s {
+            egui::Shape::Text(_) => false,
+            egui::Shape::Rect(r) => {
+                r.fill != POSTER_LABEL_FILL
+                    && (r.fill != Color32::TRANSPARENT || r.stroke.width > 0.0)
+            }
+            egui::Shape::Circle(c) => {
+                c.fill != Color32::TRANSPARENT || c.stroke.width > 0.0
+            }
+            egui::Shape::Path(p) => {
+                p.fill != Color32::TRANSPARENT || p.stroke.width > 0.0
+            }
+            _ => true,
+        })
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn poster_label_draws_a_different_icon_for_each_label() {
+    let label = "Nuova uscita";
+    let card = Rect::from_min_size(Pos2::ZERO, Vec2::new(212.0, 318.0));
+    let mut seen: Vec<(LabelIcon, Vec<egui::Shape>)> = Vec::new();
+    for icon in LabelIcon::ALL {
+        let ctx = egui::Context::default();
+        let (_, out) = run_ui(&ctx, vec![], |ui| {
+            poster_label(ui, card, icon, label);
+        });
+        let shapes = shapes_of(&out);
+        assert_eq!(
+            text_shapes(&shapes),
+            vec![label.to_string()],
+            "only the label text is painted for {icon:?}"
+        );
+        let boxes = label_boxes(&shapes);
+        assert_eq!(boxes.len(), 1, "one label box for {icon:?}");
+        let box_rect = boxes[0].rect;
+        let icon_shapes = label_icon_shapes(&shapes);
+        assert!(
+            icon_shapes.len() >= 2,
+            "expected at least two icon shapes for {icon:?}, got {}",
+            icon_shapes.len()
+        );
+        for shape in &icon_shapes {
+            let bounds = shape.visual_bounding_rect();
+            assert!(
+                box_rect.expand(0.01).contains_rect(bounds),
+                "icon shape {shape:?} bounds {bounds:?} outside box {box_rect:?} for {icon:?}"
+            );
+        }
+        for (other, other_shapes) in &seen {
+            assert_ne!(
+                &icon_shapes, other_shapes,
+                "{icon:?} painted the same shapes as {other:?}"
+            );
+        }
+        seen.push((icon, icon_shapes));
+    }
+    assert_eq!(seen.len(), 9);
+}
+
+#[test]
+fn poster_label_on_a_narrow_card_paints_the_icon_inside_the_card() {
+    let ctx = egui::Context::default();
+    let card = Rect::from_min_size(Pos2::new(24.0, 10.0), Vec2::new(40.0, 60.0));
+    let (_, out) = run_ui(&ctx, vec![], |ui| {
+        poster_label(ui, card, LabelIcon::Sparkle, "Nuova uscita");
+    });
+    let shapes = shapes_of(&out);
+    assert!(
+        text_shapes(&shapes).is_empty(),
+        "no room for the text on a 40 wide card"
+    );
+    let icon_shapes = label_icon_shapes(&shapes);
+    assert!(!icon_shapes.is_empty(), "the icon is still painted");
+    for shape in &icon_shapes {
+        let bounds = shape.visual_bounding_rect();
+        assert!(
+            card.expand(0.01).contains_rect(bounds),
+            "icon shape {shape:?} bounds {bounds:?} outside the card {card:?}"
+        );
+    }
+}
+
 #[test]
 fn poster_label_takes_no_room_and_clicks_the_card() {
     let ctx = egui::Context::default();
@@ -351,7 +439,7 @@ fn poster_label_takes_no_room_and_clicks_the_card() {
         let r = poster_card_texture(ui, size, &tex, "Film");
         let cursor = ui.cursor();
         let available = ui.available_rect_before_wrap();
-        poster_label(ui, r.rect, "Nuova uscita");
+        poster_label(ui, r.rect, LabelIcon::Sparkle, "Nuova uscita");
         assert_eq!(ui.cursor(), cursor, "label moved the layout cursor");
         assert_eq!(
             ui.available_rect_before_wrap(),
@@ -369,7 +457,7 @@ fn poster_label_takes_no_room_and_clicks_the_card() {
     let tex = test_texture(&ctx);
     let clicked = click_at(&ctx, label_rect.center(), |ui| {
         let r = poster_card_texture(ui, size, &tex, "Film");
-        poster_label(ui, r.rect, "Nuova uscita");
+        poster_label(ui, r.rect, LabelIcon::Sparkle, "Nuova uscita");
         r.clicked()
     });
     assert!(clicked, "click on the label must click the card");

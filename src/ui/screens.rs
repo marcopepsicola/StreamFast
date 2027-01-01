@@ -1963,30 +1963,62 @@ fn solid_texture(ctx: &egui::Context, key: &str, rgb: [u8; 3]) -> egui::TextureH
     handle
 }
 
-/// The "etichette" scenes: six poster cards in one row, each carrying a label.
+/// Busy texture of 8 x 12 pixels of mixed bright colours, created once per app and kept in
+/// the egui data store.
+fn busy_texture(ctx: &egui::Context, key: &str) -> egui::TextureHandle {
+    let id = egui::Id::new(key);
+    if let Some(handle) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return handle;
+    }
+    const W: usize = 8;
+    const H: usize = 12;
+    const PALETTE: [[u8; 3]; 8] = [
+        [255, 70, 70],
+        [255, 160, 40],
+        [255, 230, 70],
+        [90, 220, 90],
+        [50, 210, 230],
+        [70, 120, 255],
+        [190, 90, 255],
+        [255, 90, 200],
+    ];
+    let mut pixels = Vec::with_capacity(W * H * 3);
+    for y in 0..H {
+        for x in 0..W {
+            pixels.extend_from_slice(&PALETTE[(x + y * 3) % PALETTE.len()]);
+        }
+    }
+    let image = egui::ColorImage::from_rgb([W, H], &pixels);
+    let handle = ctx.load_texture(key, image, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, handle.clone()));
+    handle
+}
+
+/// The "etichette" scenes: nine poster cards in two rows, one per label rule.
 fn draw_label_sheet(ctx: &egui::Context) {
     let light = solid_texture(ctx, "screens_etichette_light", [245, 245, 240]);
     let dark = solid_texture(ctx, "screens_etichette_dark", [12, 12, 16]);
-    let cards: [(&str, Option<&egui::TextureHandle>); 6] = [
-        ("Il giardino d'inverno", Some(&light)),
-        ("Porto sepolto", Some(&dark)),
-        (ETICHETTE_CARD3_TITLE, Some(&light)),
-        ("Quarta parete", Some(&dark)),
-        ("Senza immagine", None),
-        ("Candidato", Some(&light)),
-    ];
-    let labels: [Option<String>; 6] = [
-        Some(PosterLabel::NewRelease.text()),
-        Some(PosterLabel::NewEpisodes.text()),
-        Some(
+    let busy = busy_texture(ctx, "screens_etichette_busy");
+    let sheet: [(&str, Option<&egui::TextureHandle>, PosterLabel); 9] = [
+        ("Il giardino d'inverno", Some(&light), PosterLabel::NewRelease),
+        ("Porto sepolto", Some(&dark), PosterLabel::NewSeason),
+        (ETICHETTE_CARD3_TITLE, Some(&busy), PosterLabel::NewEpisodes),
+        ("Quarta parete", Some(&light), PosterLabel::OscarWinner),
+        ("Senza immagine", None, PosterLabel::OscarNominee),
+        ("Candidato", Some(&dark), PosterLabel::Trending),
+        (
+            "La notte dei sogni perduti",
+            Some(&light),
             PosterLabel::ByDirector(
                 "Florian Maria Georg Christian Henckel von Donnersmarck".to_string(),
-            )
-            .text(),
+            ),
         ),
-        Some(PosterLabel::WithActor("Margot Robbie".to_string()).text()),
-        Some(PosterLabel::OscarWinner.text()),
-        Some(PosterLabel::OscarNominee.text()),
+        (
+            "Il silenzio delle onde",
+            Some(&dark),
+            PosterLabel::WithActor("Margot Robbie".to_string()),
+        ),
+        ("L'ultima fermata", Some(&busy), PosterLabel::Miniseries),
     ];
     egui::CentralPanel::default()
         .frame(
@@ -2002,32 +2034,52 @@ fn draw_label_sheet(ctx: &egui::Context) {
                     .color(theme::TEXT_PRIMARY),
             );
             ui.add_space(12.0);
-            let gaps = 5.0 * theme::POSTER_GAP_DESKTOP;
-            let max_w = theme::poster_size(ui.ctx().screen_rect().size()).x;
-            let width = ((ui.available_width() - gaps) / 6.0)
-                .min(max_w)
+            let gap = theme::POSTER_GAP_DESKTOP;
+            let max_size = theme::poster_size(ui.ctx().screen_rect().size());
+            let avail_w = ui.available_width();
+            let avail_h = ui.available_height();
+            let width_by_row = (avail_w - 4.0 * gap) / 5.0;
+            let height_by_rows = (avail_h - gap) / 2.0;
+            let width_by_height = height_by_rows * theme::POSTER_W / theme::POSTER_H;
+            let mut width = width_by_row
+                .min(width_by_height)
+                .min(max_size.x)
                 .floor()
                 .max(0.0);
+            loop {
+                let height = (width * theme::POSTER_H / theme::POSTER_W).round();
+                if width <= 0.0 || 2.0 * height + gap <= avail_h {
+                    break;
+                }
+                width -= 1.0;
+            }
             let card_size = Vec2::new(
                 width,
                 (width * theme::POSTER_H / theme::POSTER_W).round(),
             );
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = theme::POSTER_GAP_DESKTOP;
-                for ((title, tex), label) in cards.into_iter().zip(labels) {
-                    let response = match tex {
-                        Some(tex) => poster_card_texture(ui, card_size, tex, title),
-                        None => missing_image_card(ui, card_size, title),
-                    };
-                    if let Some(label) = label {
-                        poster_label(ui, response.rect, &label);
+            ui.spacing_mut().item_spacing = Vec2::new(gap, gap);
+            let draw_card = |ui: &mut egui::Ui,
+                             title: &str,
+                             tex: Option<&egui::TextureHandle>,
+                             label: &PosterLabel| {
+                let response = match tex {
+                    Some(tex) => poster_card_texture(ui, card_size, tex, title),
+                    None => missing_image_card(ui, card_size, title),
+                };
+                poster_label(ui, response.rect, label.icon(), &label.text());
+            };
+            for row in [&sheet[..5], &sheet[5..]] {
+                ui.horizontal(|ui| {
+                    for (title, tex, label) in row {
+                        draw_card(ui, *title, *tex, label);
                     }
-                }
-            });
+                });
+            }
         });
 }
 
-/// Rect of the `index`-th textured poster card from left to right in the previous scan.
+/// Rect of the `index`-th textured poster card in row-major order (top, then left) in the
+/// previous scan.
 fn label_card_rect(scan: &Scan, index: usize) -> Option<Rect> {
     let ratio = theme::POSTER_W / theme::POSTER_H;
     let mut rects: Vec<Rect> = Vec::new();
@@ -2047,7 +2099,11 @@ fn label_card_rect(scan: &Scan, index: usize) -> Option<Rect> {
         }
         rects.push(r.rect);
     }
-    rects.sort_by(|a, b| a.left().total_cmp(&b.left()));
+    rects.sort_by(|a, b| {
+        a.top()
+            .total_cmp(&b.top())
+            .then_with(|| a.left().total_cmp(&b.left()))
+    });
     rects.get(index).copied()
 }
 

@@ -3,6 +3,7 @@ use eframe::egui::{self, Color32, FontId, Pos2, Rect, Response, Rounding, Sense,
 use crate::theme::*;
 
 use super::icons::{draw_icon, Icon};
+use super::label_icons::{draw_label_icon, LabelIcon};
 use super::paint::{
     one_line, paint_focus, paint_inset_stroke, paint_progress, paint_rounded_fade,
     paint_texture_cover,
@@ -178,26 +179,45 @@ pub fn poster_card_texture(
     poster_card_impl(ui, size, Art::Texture(tex, 0.5), name)
 }
 
-/// Paints a poster label over `card`: `FONT_META` `TEXT_PRIMARY` in the semi-bold family on a
-/// `POSTER_LABEL_FILL` box at the inset, one line elided at the card width. Paints only.
-pub fn poster_label(ui: &egui::Ui, card: Rect, text: &str) {
+/// Paints a poster label over `card`: the drawn `icon` and `FONT_META` `TEXT_PRIMARY` text in
+/// the semi-bold family on a `POSTER_LABEL_FILL` box at the inset, one line elided at the card
+/// width. Paints only.
+pub fn poster_label(ui: &egui::Ui, card: Rect, icon: LabelIcon, text: &str) {
     let single = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
     if single.trim().is_empty() || !ui.is_rect_visible(card) {
         return;
     }
     let font = FontId::new(FONT_META, semi_family(ui.ctx()));
-    let max_w = (card.width() - 2.0 * POSTER_LABEL_INSET - 2.0 * TAG_PAD_X).max(0.0);
+    let inner_w = (card.width() - 2.0 * POSTER_LABEL_INSET).max(0.0);
+    let max_w = (inner_w - 2.0 * TAG_PAD_X - LABEL_ICON - LABEL_ICON_GAP).max(0.0);
     let painter = ui.painter();
-    let galley = one_line(painter, &single, font, TEXT_PRIMARY, max_w);
-    let size = Vec2::new((galley.size().x + 2.0 * TAG_PAD_X).ceil(), BADGE_H);
+    let galley = (max_w > 0.0).then(|| one_line(painter, &single, font, TEXT_PRIMARY, max_w));
+    let pad_x = if galley.is_some() {
+        TAG_PAD_X
+    } else {
+        TAG_PAD_X.min((inner_w - LABEL_ICON).max(0.0) * 0.5)
+    };
+    let content_w = match &galley {
+        Some(galley) => LABEL_ICON + LABEL_ICON_GAP + galley.size().x,
+        None => LABEL_ICON,
+    };
+    let size = Vec2::new((content_w + 2.0 * pad_x).ceil(), BADGE_H);
     let box_rect = Rect::from_min_size(card.min + Vec2::splat(POSTER_LABEL_INSET), size);
     let rect = painter.round_rect_to_pixels(box_rect);
     painter.rect_filled(rect, Rounding::same(RADIUS_CONTROL), POSTER_LABEL_FILL);
-    let pos = Pos2::new(
-        rect.left() + TAG_PAD_X,
-        rect.center().y - galley.size().y * 0.5,
+    let icon_rect = Rect::from_min_size(
+        Pos2::new(rect.left() + pad_x, rect.center().y - LABEL_ICON * 0.5),
+        Vec2::splat(LABEL_ICON),
     );
-    painter.galley(pos, galley, TEXT_PRIMARY);
+    let icon_rect = painter.round_rect_to_pixels(icon_rect);
+    draw_label_icon(painter, icon_rect, icon);
+    if let Some(galley) = galley {
+        let pos = Pos2::new(
+            rect.left() + pad_x + LABEL_ICON + LABEL_ICON_GAP,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        painter.galley(pos, galley, TEXT_PRIMARY);
+    }
 }
 
 /// Static placeholder card shown while an image loads; never clickable or focusable.

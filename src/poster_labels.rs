@@ -43,6 +43,7 @@ use crate::tmdb_search::{valid_imdb_id, valid_tmdb_id, FactsOutcome, FactsQuery,
 use crate::tmdb_titles::days_between;
 use crate::types::CatalogItem;
 use crate::ui::is_series;
+use crate::widgets::LabelIcon;
 
 pub const NEW_RELEASE_DAYS: i64 = 45;
 /// Shorter than a new release, so that a weekly season goes on to say "Nuovi episodi".
@@ -79,6 +80,20 @@ impl PosterLabel {
             PosterLabel::ByDirector(name) => format!("Dal regista {name}"),
             PosterLabel::WithActor(name) => format!("Con {name}"),
             PosterLabel::Miniseries => "Miniserie".to_string(),
+        }
+    }
+
+    pub fn icon(&self) -> LabelIcon {
+        match self {
+            PosterLabel::NewRelease => LabelIcon::Sparkle,
+            PosterLabel::NewSeason => LabelIcon::Calendar,
+            PosterLabel::NewEpisodes => LabelIcon::Screen,
+            PosterLabel::OscarWinner => LabelIcon::Trophy,
+            PosterLabel::OscarNominee => LabelIcon::Medal,
+            PosterLabel::Trending => LabelIcon::Flame,
+            PosterLabel::ByDirector(_) => LabelIcon::Clapper,
+            PosterLabel::WithActor(_) => LabelIcon::Person,
+            PosterLabel::Miniseries => LabelIcon::FilmStrip,
         }
     }
 }
@@ -424,7 +439,7 @@ fn first_four_digits(text: &str) -> Option<i64> {
     head.parse().ok()
 }
 
-/// The facts a label text came from, with that text; `text` is `None` when no label applies.
+/// The facts a label text came from, with that text and icon; `label` is `None` when no label applies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct KnownLabel {
     is_series: bool,
@@ -441,7 +456,7 @@ struct KnownLabel {
     oscar_in_awards: Option<Oscar>,
     needs: bool,
     id_only: bool,
-    text: Option<String>,
+    label: Option<(LabelIcon, String)>,
 }
 
 impl KnownLabel {
@@ -609,7 +624,7 @@ impl PosterLabels {
         self.frame_at = Some(now);
     }
 
-    pub fn text_for(&mut self, item: &CatalogItem) -> Option<&str> {
+    pub fn label_for(&mut self, item: &CatalogItem) -> Option<(LabelIcon, &str)> {
         if !self.enabled {
             return None;
         }
@@ -673,7 +688,7 @@ impl PosterLabels {
                 cast,
             };
             let text = pick_label(&facts, &self.watched.people, &self.today)
-                .map(|label| label.text());
+                .map(|label| (label.icon(), label.text()));
             let has_tmdb = item.tmdb_id.as_deref().is_some_and(valid_tmdb_id);
             let has_imdb = item.imdb_id.as_deref().is_some_and(valid_imdb_id);
             let id_only = !needs
@@ -700,7 +715,7 @@ impl PosterLabels {
                 oscar_in_awards: item.oscar_in_awards,
                 needs,
                 id_only,
-                text,
+                label: text,
             };
             self.known.insert(item.id.clone(), known);
         }
@@ -714,7 +729,13 @@ impl PosterLabels {
         }
         self.known
             .get(&item.id)
-            .and_then(|known| known.text.as_deref())
+            .and_then(|known| known.label.as_ref())
+            .map(|(icon, text)| (*icon, text.as_str()))
+    }
+
+    #[cfg(test)]
+    pub fn text_for(&mut self, item: &CatalogItem) -> Option<&str> {
+        self.label_for(item).map(|(_, text)| text)
     }
 
     fn note_in_view(&mut self, item: &CatalogItem, needs: bool, id_only: bool) {
@@ -1344,6 +1365,169 @@ mod tests {
             "Con Alice"
         );
         assert_eq!(PosterLabel::Miniseries.text(), "Miniserie");
+    }
+
+    #[test]
+    fn test_label_icons_are_distinct_and_match_labels() {
+        assert_eq!(PosterLabel::NewRelease.icon(), LabelIcon::Sparkle);
+        assert_eq!(PosterLabel::NewSeason.icon(), LabelIcon::Calendar);
+        assert_eq!(PosterLabel::NewEpisodes.icon(), LabelIcon::Screen);
+        assert_eq!(PosterLabel::OscarWinner.icon(), LabelIcon::Trophy);
+        assert_eq!(PosterLabel::OscarNominee.icon(), LabelIcon::Medal);
+        assert_eq!(PosterLabel::Trending.icon(), LabelIcon::Flame);
+        assert_eq!(
+            PosterLabel::ByDirector("Bea".to_string()).icon(),
+            LabelIcon::Clapper
+        );
+        assert_eq!(
+            PosterLabel::WithActor("Alice".to_string()).icon(),
+            LabelIcon::Person
+        );
+        assert_eq!(PosterLabel::Miniseries.icon(), LabelIcon::FilmStrip);
+        let labels = [
+            PosterLabel::NewRelease,
+            PosterLabel::NewSeason,
+            PosterLabel::NewEpisodes,
+            PosterLabel::OscarWinner,
+            PosterLabel::OscarNominee,
+            PosterLabel::Trending,
+            PosterLabel::ByDirector("Bea".to_string()),
+            PosterLabel::WithActor("Alice".to_string()),
+            PosterLabel::Miniseries,
+        ];
+        let mut icons: Vec<LabelIcon> = labels.iter().map(PosterLabel::icon).collect();
+        for i in 0..icons.len() {
+            for j in (i + 1)..icons.len() {
+                assert_ne!(icons[i], icons[j], "labels {i} and {j} share an icon");
+            }
+        }
+        icons.sort_by_key(|icon| LabelIcon::ALL.iter().position(|all| all == icon));
+        assert_eq!(icons, LabelIcon::ALL);
+    }
+
+    #[test]
+    fn label_for_gives_the_matching_icon_and_text() {
+        let mut labels = labels_on(TODAY);
+        let recent = cached_item("recent", Some("2026-12-30"), &[], &[]);
+        assert_eq!(
+            labels.label_for(&recent),
+            Some((LabelIcon::Sparkle, "Nuova uscita"))
+        );
+
+        let mut facts = LabelFacts::default();
+        store_fact_dates(
+            &mut facts,
+            true,
+            "300",
+            TitleDates {
+                season_start: Some("2026-12-15".to_string()),
+                ..TitleDates::default()
+            },
+        );
+        let mut labels = labels_on(TODAY);
+        labels.set_facts(facts);
+        let season = item_with_tmdb("season", true, "300");
+        assert_eq!(
+            labels.label_for(&season),
+            Some((LabelIcon::Calendar, "Nuova stagione"))
+        );
+
+        let mut facts = LabelFacts::default();
+        store_fact_dates(
+            &mut facts,
+            true,
+            "301",
+            TitleDates {
+                last_episode_date: Some("2026-12-30".to_string()),
+                ..TitleDates::default()
+            },
+        );
+        let mut labels = labels_on(TODAY);
+        labels.set_facts(facts);
+        let episodes = item_with_tmdb("episodes", true, "301");
+        assert_eq!(
+            labels.label_for(&episodes),
+            Some((LabelIcon::Screen, "Nuovi episodi"))
+        );
+
+        let mut labels = labels_on(TODAY);
+        let mut winner = cached_item("winner", Some("2020-01-01"), &[], &[]);
+        winner.oscar_in_awards = Some(Oscar::Winner);
+        assert_eq!(
+            labels.label_for(&winner),
+            Some((LabelIcon::Trophy, "Vincitore Oscar"))
+        );
+        let mut nominee = cached_item("nominee", Some("2020-01-01"), &[], &[]);
+        nominee.oscar_in_awards = Some(Oscar::Nominee);
+        assert_eq!(
+            labels.label_for(&nominee),
+            Some((LabelIcon::Medal, "Candidato Oscar"))
+        );
+
+        let mut facts = LabelFacts::default();
+        let now = Instant::now();
+        for series in [false, true] {
+            let query = FactsQuery::Trending { series };
+            assert!(facts.start(&query));
+            let titles = if series {
+                Vec::new()
+            } else {
+                vec![crate::tmdb_search::TrendingTitle {
+                    tmdb_id: "302".to_string(),
+                    names: vec!["Film".to_string()],
+                }]
+            };
+            facts.finish(
+                &query,
+                &FactsOutcome::Answer(crate::tmdb_search::FactsAnswer::Trending(titles)),
+                FACT_NOW,
+                now,
+            );
+        }
+        facts.mark_saved();
+        let mut labels = labels_on(TODAY);
+        labels.set_facts(facts);
+        let mut trend = item_with_tmdb("trend", false, "302");
+        trend.release_date = Some("2020-01-01".to_string());
+        assert_eq!(
+            labels.label_for(&trend),
+            Some((LabelIcon::Flame, "Di tendenza"))
+        );
+
+        let mut labels = labels_on(TODAY);
+        labels.watched.people = watched_titles(&[
+            (&["Bea"], &[]),
+            (&[], &["Alice"]),
+            (&[], &["Alice"]),
+        ]);
+        let directed = cached_item("directed", Some("2020-01-01"), &["Bea"], &[]);
+        assert_eq!(
+            labels.label_for(&directed),
+            Some((LabelIcon::Clapper, "Dal regista Bea"))
+        );
+        let acted = cached_item("acted", Some("2020-01-01"), &[], &["Alice"]);
+        assert_eq!(
+            labels.label_for(&acted),
+            Some((LabelIcon::Person, "Con Alice"))
+        );
+
+        let mut facts = LabelFacts::default();
+        store_fact_dates(
+            &mut facts,
+            true,
+            "303",
+            TitleDates {
+                miniseries: true,
+                ..TitleDates::default()
+            },
+        );
+        let mut labels = labels_on(TODAY);
+        labels.set_facts(facts);
+        let mini = item_with_tmdb("mini", true, "303");
+        assert_eq!(
+            labels.label_for(&mini),
+            Some((LabelIcon::FilmStrip, "Miniserie"))
+        );
     }
 
     #[test]
