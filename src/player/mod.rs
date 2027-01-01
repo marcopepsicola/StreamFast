@@ -7,11 +7,21 @@ pub mod windows;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod mpv;
+pub mod track_menu;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TrackOption {
     pub id: i64,
-    pub label: String,
+    pub lang: String,
+    pub title: String,
+    pub codec: String,
+    pub codec_profile: String,
+    pub channels: i64,
+    pub forced: bool,
+    pub default: bool,
+    pub hearing_impaired: bool,
+    pub visual_impaired: bool,
+    pub commentary: bool,
     pub selected: bool,
 }
 

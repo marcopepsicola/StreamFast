@@ -1861,7 +1861,7 @@ fn parse_track_list_node(node: &MpvNode) -> (Vec<TrackOption>, Vec<TrackOption>,
     if list.values.is_null() || list.num <= 0 {
         return (audio, subs, has_video);
     }
-    let count = list.num.min(64) as usize;
+    let count = list.num.min(512) as usize;
     for i in 0..count {
         let entry = unsafe { &*list.values.add(i) };
         if entry.format != MPV_FORMAT_NODE_MAP {
@@ -1880,6 +1880,13 @@ fn parse_track_list_node(node: &MpvNode) -> (Vec<TrackOption>, Vec<TrackOption>,
         let mut lang = String::new();
         let mut title = String::new();
         let mut codec = String::new();
+        let mut codec_profile = String::new();
+        let mut channels: i64 = 0;
+        let mut forced = false;
+        let mut default = false;
+        let mut hearing_impaired = false;
+        let mut visual_impaired = false;
+        let mut commentary = false;
         let mut selected = false;
 
         let map_len = map.num.min(64) as usize;
@@ -1896,6 +1903,19 @@ fn parse_track_list_node(node: &MpvNode) -> (Vec<TrackOption>, Vec<TrackOption>,
                 ("lang", MPV_FORMAT_STRING) => lang = read_cstr_lossy(unsafe { val.u.string }),
                 ("title", MPV_FORMAT_STRING) => title = read_cstr_lossy(unsafe { val.u.string }),
                 ("codec", MPV_FORMAT_STRING) => codec = read_cstr_lossy(unsafe { val.u.string }),
+                ("codec-profile", MPV_FORMAT_STRING) => {
+                    codec_profile = read_cstr_lossy(unsafe { val.u.string })
+                }
+                ("demux-channel-count", MPV_FORMAT_INT64) => channels = unsafe { val.u.int64 },
+                ("forced", MPV_FORMAT_FLAG) => forced = unsafe { val.u.flag } != 0,
+                ("default", MPV_FORMAT_FLAG) => default = unsafe { val.u.flag } != 0,
+                ("hearing-impaired", MPV_FORMAT_FLAG) => {
+                    hearing_impaired = unsafe { val.u.flag } != 0
+                }
+                ("visual-impaired", MPV_FORMAT_FLAG) => {
+                    visual_impaired = unsafe { val.u.flag } != 0
+                }
+                ("commentary", MPV_FORMAT_FLAG) => commentary = unsafe { val.u.flag } != 0,
                 ("selected", MPV_FORMAT_FLAG) => selected = unsafe { val.u.flag } != 0,
                 _ => {}
             }
@@ -1911,24 +1931,18 @@ fn parse_track_list_node(node: &MpvNode) -> (Vec<TrackOption>, Vec<TrackOption>,
         let Some(track_id) = id else {
             continue;
         };
-        let mut parts = Vec::new();
-        if !lang.is_empty() {
-            parts.push(lang.to_ascii_uppercase());
-        }
-        if !title.is_empty() {
-            parts.push(title);
-        }
-        if !codec.is_empty() {
-            parts.push(codec.to_ascii_uppercase());
-        }
-        let label = if parts.is_empty() {
-            format!("Traccia {track_id}")
-        } else {
-            parts.join(" · ")
-        };
         let opt = TrackOption {
             id: track_id,
-            label,
+            lang,
+            title,
+            codec,
+            codec_profile,
+            channels,
+            forced,
+            default,
+            hearing_impaired,
+            visual_impaired,
+            commentary,
             selected,
         };
         if t_type == "audio" {

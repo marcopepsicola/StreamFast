@@ -1,6 +1,7 @@
 use eframe::egui::{self, Pos2, Rect, Rounding, Vec2};
 use std::time::{Duration, Instant};
 
+use crate::player::track_menu;
 use crate::player::TrackOption;
 use crate::theme;
 use crate::types::{MediaTrackInfo, PlaybackState, PlayerStatus};
@@ -39,25 +40,33 @@ fn harness(with_tracks: bool, with_streams: bool) -> Harness {
         player.sub_tracks = vec![
             TrackOption {
                 id: 7,
-                label: "Italiano".into(),
+                lang: "ita".into(),
+                codec: "subrip".into(),
                 selected: true,
+                ..Default::default()
             },
             TrackOption {
                 id: 8,
-                label: "English".into(),
-                selected: false,
+                lang: "eng".into(),
+                codec: "subrip".into(),
+                ..Default::default()
             },
         ];
         player.audio_tracks = vec![
             TrackOption {
                 id: 11,
-                label: "Italiano".into(),
+                lang: "ita".into(),
+                codec: "ac3".into(),
+                channels: 6,
                 selected: true,
+                ..Default::default()
             },
             TrackOption {
                 id: 12,
-                label: "English".into(),
-                selected: false,
+                lang: "eng".into(),
+                codec: "ac3".into(),
+                channels: 6,
+                ..Default::default()
             },
         ];
     }
@@ -409,9 +418,9 @@ fn run_full_commands(size: Vec2) {
     // Subtitle pick, "Nessuno", audio pick (with tracks).
     h.reset_playing();
     h.clear_logs();
-    click_select_option(&mut h, &ctx, size, "Sub: ", "English");
+    click_select_option(&mut h, &ctx, size, "Sub: ", "Inglese");
     assert_eq!(*h.log.sub_picks.lock().unwrap(), vec![8]);
-    assert_eq!(h.app.selected_sub, "English");
+    assert_eq!(h.app.selected_sub, "Inglese");
     check_keys(&mut h, &ctx, size);
 
     h.clear_logs();
@@ -427,9 +436,9 @@ fn run_full_commands(size: Vec2) {
 
     h.reset_playing();
     h.clear_logs();
-    click_select_option(&mut h, &ctx, size, "Audio: ", "English");
+    click_select_option(&mut h, &ctx, size, "Audio: ", "Inglese");
     assert_eq!(*h.log.audio_picks.lock().unwrap(), vec![12]);
-    assert_eq!(h.app.selected_audio, "English");
+    assert_eq!(h.app.selected_audio, "Inglese");
     check_keys(&mut h, &ctx, size);
 
     // Versioni opens and closes.
@@ -632,10 +641,10 @@ fn test_player_auto_hide() {
             let _ = frame(&mut h, &ctx, size, vec![]);
         }
         let out = frame(&mut h, &ctx, size, vec![]);
-        assert!(has_text(&out, "English"), "sub list must be open");
+        assert!(has_text(&out, "Inglese"), "sub list must be open");
         set_idle(&mut h, &ctx, 60_000);
         let out = frame(&mut h, &ctx, size, vec![]);
-        assert!(has_text(&out, "English"), "sub list must stay open");
+        assert!(has_text(&out, "Inglese"), "sub list must stay open");
         assert_controls_visible(&out, "open list");
     }
 }
@@ -698,29 +707,13 @@ fn test_texture(ctx: &egui::Context, name: &str) -> egui::TextureHandle {
     texture_from_rgba(ctx, name, &img)
 }
 
-fn harness_custom(sub_labels: &[&str], audio_labels: &[&str], with_streams: bool) -> Harness {
+fn harness_custom(subs: Vec<TrackOption>, audio: Vec<TrackOption>, with_streams: bool) -> Harness {
     let log = MockLog::default();
     let status = Arc::new(Mutex::new(make_player_status()));
     let nf = Arc::new(Mutex::new(None));
     let mut player = MockPlayer::new(log.clone(), status.clone(), nf);
-    player.sub_tracks = sub_labels
-        .iter()
-        .enumerate()
-        .map(|(i, label)| TrackOption {
-            id: i as i64 + 1,
-            label: (*label).into(),
-            selected: i == 0,
-        })
-        .collect();
-    player.audio_tracks = audio_labels
-        .iter()
-        .enumerate()
-        .map(|(i, label)| TrackOption {
-            id: i as i64 + 101,
-            label: (*label).into(),
-            selected: i == 0,
-        })
-        .collect();
+    player.sub_tracks = subs;
+    player.audio_tracks = audio;
     let mut app = make_test_app(Box::new(player));
     app.view = View::Player;
     app.applied_default_tracks = true;
@@ -877,17 +870,23 @@ fn player_control_rects(
 
 #[test]
 fn test_player_no_overlap_at_both_sizes() {
-    let cjk12 = "漢".repeat(12);
-    let wide = "W".repeat(30);
     let title = format!("{}{}", "W".repeat(100), "漢".repeat(100));
     assert_eq!(title.chars().count(), 200);
-    for (label, require_title) in [
-        (cjk12.as_str(), true),
-        (wide.as_str(), false),
-    ] {
+    for (lang, require_title) in [("ita", true), ("es-419", false)] {
+        let subs = vec![TrackOption {
+            id: 1,
+            lang: lang.to_string(),
+            forced: lang == "es-419",
+            ..Default::default()
+        }];
+        let audio = vec![TrackOption {
+            id: 2,
+            lang: lang.to_string(),
+            ..Default::default()
+        }];
         for size in [Vec2::new(1240.0, 760.0), Vec2::new(900.0, 560.0)] {
             let ctx = page_ctx();
-            let mut h = harness_custom(&[label], &[label], true);
+            let mut h = harness_custom(subs.clone(), audio.clone(), true);
             h.app.active_stream_title = Some(title.clone());
             let out = settle(&mut h, &ctx, size);
             let rects = player_control_rects(
@@ -1047,25 +1046,64 @@ fn text_shape_in<'a>(
 #[test]
 fn test_player_open_lists_inside_window() {
     let size = Vec2::new(900.0, 560.0);
-    let long_name = "Canale audio molto lungo nome della traccia 4";
-    assert_eq!(long_name.chars().count(), 45);
+    let long_sub = "Spagnolo (America Latina) (forzati)";
+    assert_eq!(long_sub.chars().count(), 35);
     for count in [2usize, 30] {
-        let mut sub_labels: Vec<String> = (0..count).map(|i| format!("Sottotitolo {i}")).collect();
-        let mut audio_labels: Vec<String> = (0..count).map(|i| format!("Traccia audio {i}")).collect();
-        if count == 30 {
-            sub_labels[0] = long_name.to_string();
-            audio_labels[0] = long_name.to_string();
-        }
-        let sub_refs: Vec<&str> = sub_labels.iter().map(|s| s.as_str()).collect();
-        let audio_refs: Vec<&str> = audio_labels.iter().map(|s| s.as_str()).collect();
+        let audio: Vec<TrackOption> = (0..count)
+            .map(|i| TrackOption {
+                id: i as i64 + 101,
+                selected: i == 0,
+                ..Default::default()
+            })
+            .collect();
+        let subs: Vec<TrackOption> = (0..count)
+            .map(|i| {
+                if count == 30 && i == 0 {
+                    TrackOption {
+                        id: 1,
+                        lang: "es-419".into(),
+                        forced: true,
+                        selected: true,
+                        ..Default::default()
+                    }
+                } else {
+                    TrackOption {
+                        id: i as i64 + 1,
+                        selected: i == 0,
+                        ..Default::default()
+                    }
+                }
+            })
+            .collect();
         for (prefix, what) in [("Sub: ", "sub list"), ("Audio: ", "audio list")] {
             let ctx = page_ctx();
-            let mut h = harness_custom(&sub_refs, &audio_refs, true);
+            let mut h = harness_custom(subs.clone(), audio.clone(), true);
             let out = open_select_list(&mut h, &ctx, size, prefix);
             let list = popup_rect(&out);
             in_window(list, size, what);
             if count == 30 {
-                let shape = text_shape_in(&out, long_name)
+                let entries = if what == "sub list" {
+                    track_menu::sub_entries(&h.app.player.sub_tracks())
+                } else {
+                    track_menu::audio_entries(&h.app.player.audio_tracks())
+                };
+                let label = if what == "sub list" {
+                    long_sub.to_string()
+                } else {
+                    entries[0].label.clone()
+                };
+                assert_eq!(entries.len(), 30, "{what}: entries");
+                assert_eq!(entries[0].label, label, "{what}: first entry");
+                assert_eq!(
+                    entries[29].label,
+                    if what == "sub list" {
+                        "Lingua sconosciuta 29"
+                    } else {
+                        "Lingua sconosciuta 30"
+                    },
+                    "{what}: last entry"
+                );
+                let shape = text_shape_in(&out, &label)
                     .unwrap_or_else(|| panic!("{what}: long track name not painted"));
                 assert!(
                     !shape.galley.elided,
@@ -1084,6 +1122,189 @@ fn test_player_open_lists_inside_window() {
             }
         }
     }
+}
+
+fn menu_tracks() -> (Vec<TrackOption>, Vec<TrackOption>) {
+    let subs = vec![
+        TrackOption {
+            id: 31,
+            lang: "ita".into(),
+            codec: "subrip".into(),
+            forced: true,
+            ..Default::default()
+        },
+        TrackOption {
+            id: 32,
+            lang: "ita".into(),
+            codec: "subrip".into(),
+            selected: true,
+            ..Default::default()
+        },
+        TrackOption {
+            id: 33,
+            lang: "eng".into(),
+            title: "SDH".into(),
+            codec: "subrip".into(),
+            ..Default::default()
+        },
+        TrackOption {
+            id: 34,
+            codec: "subrip".into(),
+            ..Default::default()
+        },
+    ];
+    let audio = vec![
+        TrackOption {
+            id: 21,
+            lang: "ita".into(),
+            title: "Stereo".into(),
+            codec: "aac".into(),
+            channels: 2,
+            selected: true,
+            ..Default::default()
+        },
+        TrackOption {
+            id: 22,
+            lang: "ita".into(),
+            title: "DTS-HD MA 5.1".into(),
+            codec: "truehd".into(),
+            channels: 8,
+            ..Default::default()
+        },
+        TrackOption {
+            id: 23,
+            lang: "ita".into(),
+            title: "Commento del regista".into(),
+            codec: "ac3".into(),
+            channels: 6,
+            commentary: true,
+            ..Default::default()
+        },
+        TrackOption {
+            id: 24,
+            lang: "eng".into(),
+            codec: "eac3".into(),
+            channels: 6,
+            ..Default::default()
+        },
+    ];
+    (subs, audio)
+}
+
+fn assert_no_track_text_leak(out: &egui::FullOutput, expected: &[&str]) {
+    let (_, texts) = collect_output(out);
+    for t in &texts {
+        let lower = t.text.to_lowercase();
+        for needle in [
+            "aac", "truehd", "ac3", "eac3", "subrip", "dts", "stereo", "5.1", "hd ma",
+            "commento", "regista", "sdh",
+        ] {
+            assert!(
+                !lower.contains(needle),
+                "painted text {:?} leaks {needle}",
+                t.text
+            );
+        }
+    }
+    for label in expected {
+        assert!(
+            texts.iter().any(|t| t.text == **label),
+            "expected label {label:?} not painted"
+        );
+    }
+}
+
+#[test]
+fn test_player_menus_one_entry_per_language_and_best_track() {
+    let size = Vec2::new(900.0, 560.0);
+
+    let ctx = page_ctx();
+    let (subs, audio) = menu_tracks();
+    let mut h = harness_custom(subs, audio, true);
+
+    let out = open_select_list(&mut h, &ctx, size, "Audio: ");
+    let list = popup_rect(&out);
+    let (_, texts) = collect_output(&out);
+    let mut painted: Vec<(f32, String)> = texts
+        .iter()
+        .filter(|t| list.contains(t.rect.center()))
+        .map(|t| (t.rect.top(), t.text.clone()))
+        .collect();
+    painted.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    assert_eq!(
+        painted.into_iter().map(|(_, text)| text).collect::<Vec<_>>(),
+        vec!["Italiano", "Inglese"],
+        "audio menu labels"
+    );
+    assert_no_track_text_leak(&out, &["Italiano", "Inglese"]);
+    let pos = text_rect(&out, "Italiano").center();
+    let _ = pointer_click(&mut h, &ctx, size, pos);
+    let _ = frame(&mut h, &ctx, size, vec![]);
+    assert_eq!(*h.log.audio_picks.lock().unwrap(), vec![22]);
+    assert_eq!(h.app.selected_audio, "Italiano");
+    let audio_now = track_menu::audio_entries(&h.app.player.audio_tracks());
+    let selected_audio: Vec<_> = audio_now.iter().filter(|e| e.selected).collect();
+    assert_eq!(selected_audio.len(), 1);
+    assert_eq!(selected_audio[0].label, "Italiano");
+    assert_eq!(selected_audio[0].id, 22);
+
+    let out = open_select_list(&mut h, &ctx, size, "Sub: ");
+    let list = popup_rect(&out);
+    let (_, texts) = collect_output(&out);
+    let mut painted: Vec<(f32, String)> = texts
+        .iter()
+        .filter(|t| list.contains(t.rect.center()))
+        .map(|t| (t.rect.top(), t.text.clone()))
+        .collect();
+    painted.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    assert_eq!(
+        painted.into_iter().map(|(_, text)| text).collect::<Vec<_>>(),
+        vec![
+            "Nessuno",
+            "Italiano",
+            "Italiano (forzati)",
+            "Inglese",
+            "Lingua sconosciuta"
+        ],
+        "subtitle menu labels"
+    );
+    assert_no_track_text_leak(
+        &out,
+        &[
+            "Nessuno",
+            "Italiano",
+            "Italiano (forzati)",
+            "Inglese",
+            "Lingua sconosciuta",
+        ],
+    );
+    let pos = text_rect(&out, "Italiano (forzati)").center();
+    let _ = pointer_click(&mut h, &ctx, size, pos);
+    let _ = frame(&mut h, &ctx, size, vec![]);
+    assert_eq!(*h.log.sub_picks.lock().unwrap(), vec![31]);
+    assert_eq!(h.app.selected_sub, "Italiano (forzati)");
+    let subs_now = track_menu::sub_entries(&h.app.player.sub_tracks());
+    let selected_subs: Vec<_> = subs_now.iter().filter(|e| e.selected).collect();
+    assert_eq!(selected_subs.len(), 1);
+    assert_eq!(selected_subs[0].label, "Italiano (forzati)");
+    assert_eq!(selected_subs[0].id, 31);
+    assert!(!subs_now
+        .iter()
+        .find(|e| e.label == "Italiano")
+        .unwrap()
+        .selected);
+
+    let ctx = page_ctx();
+    let (subs, audio) = menu_tracks();
+    let mut h = harness_custom(subs, audio, true);
+    h.app.applied_default_tracks = false;
+    h.app.selected_audio = "IT".into();
+    h.app.selected_sub = "IT".into();
+    let _ = settle(&mut h, &ctx, size);
+    assert_eq!(*h.log.audio_picks.lock().unwrap(), vec![22]);
+    assert_eq!(*h.log.sub_picks.lock().unwrap(), vec![32]);
+    assert_eq!(h.app.selected_audio, "Italiano");
+    assert_eq!(h.app.selected_sub, "Italiano");
 }
 
 fn assert_accent_only_seek(out: &egui::FullOutput, what: &str) -> Rect {

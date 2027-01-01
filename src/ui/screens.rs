@@ -37,7 +37,8 @@ const PLAYER_ERROR: &str = "Errore di riproduzione: formato del video non suppor
 const UPDATE_STATUS: &str = "Scaricamento v9.9.9...";
 const BASE_URL_FIXED: &str = "http://127.0.0.1:8096/jellyfin";
 const CATALOG_ERROR: &str = "Il server non ha risposto in tempo.";
-const AUDIO_UNSELECTED: &str = "Inglese Stereo";
+const AUDIO_UNSELECTED: &str = "Inglese";
+const SUB_FORCED: &str = "Italiano (forzati)";
 const EP_TENTH: &str = "Capitolo 10 - La Svolta";
 const EXTRA_NAMES: [&str; 6] = [
     "Capitolo 9 - Il Segreto",
@@ -344,6 +345,13 @@ const SCENES: &[SceneDef] = &[
         loading: false,
     },
     SceneDef {
+        name: "player-sottotitoli",
+        expected: SUB_FORCED,
+        expected_narrow: SUB_FORCED,
+        connect: false,
+        loading: false,
+    },
+    SceneDef {
         name: "player-errore",
         expected: "Installa libmpv",
         expected_narrow: "Installa libmpv",
@@ -454,35 +462,62 @@ impl ScenePlayer {
         let audio = vec![
             TrackOption {
                 id: 1,
-                label: "Italiano 5.1".to_string(),
+                lang: "ita".to_string(),
+                title: "DTS-HD MA 5.1".to_string(),
+                codec: "ac3".to_string(),
+                channels: 6,
                 selected: true,
+                ..Default::default()
             },
             TrackOption {
                 id: 2,
-                label: "Inglese Stereo".to_string(),
-                selected: false,
+                lang: "ita".to_string(),
+                codec: "aac".to_string(),
+                channels: 2,
+                ..Default::default()
             },
             TrackOption {
                 id: 3,
-                label: "Francese 5.1".to_string(),
-                selected: false,
+                lang: "eng".to_string(),
+                codec: "eac3".to_string(),
+                channels: 6,
+                ..Default::default()
+            },
+            TrackOption {
+                id: 4,
+                lang: "fra".to_string(),
+                codec: "ac3".to_string(),
+                channels: 6,
+                ..Default::default()
             },
         ];
         let subs = vec![
             TrackOption {
                 id: 1,
-                label: "Italiano".to_string(),
+                lang: "ita".to_string(),
+                codec: "subrip".to_string(),
                 selected: true,
+                ..Default::default()
             },
             TrackOption {
                 id: 2,
-                label: "Inglese".to_string(),
-                selected: false,
+                lang: "ita".to_string(),
+                codec: "subrip".to_string(),
+                forced: true,
+                ..Default::default()
             },
             TrackOption {
                 id: 3,
-                label: "Spagnolo".to_string(),
-                selected: false,
+                lang: "eng".to_string(),
+                title: "SDH".to_string(),
+                codec: "subrip".to_string(),
+                ..Default::default()
+            },
+            TrackOption {
+                id: 4,
+                lang: "spa".to_string(),
+                codec: "subrip".to_string(),
+                ..Default::default()
             },
         ];
         let mut status = PlayerStatus {
@@ -1184,7 +1219,7 @@ fn configure_initial(scene: &str, app: &mut StreamFastApp) {
         "menu-destro" => {
             app.nav = NavFilter::Movies;
         }
-        "player" | "player-audio" => {
+        "player" | "player-audio" | "player-sottotitoli" => {
             app.view = View::Player;
             app.streams = player_streams();
             app.active_stream_title = Some("Versione 1080p · Remux".to_string());
@@ -1277,7 +1312,7 @@ fn tick_scene(
     }
     if matches!(
         scene,
-        "player" | "player-audio" | "player-errore" | "versioni-player"
+        "player" | "player-audio" | "player-sottotitoli" | "player-errore" | "versioni-player"
     ) {
         app.last_mouse_move = Instant::now();
     }
@@ -1549,9 +1584,10 @@ fn tick_scene(
             }
         }
         "player" | "player-errore" => {}
-        "player-audio" => match st.stage {
+        "player-audio" | "player-sottotitoli" => match st.stage {
             0 => {
-                if let Some(text) = find_visible_text(prev, "Audio:") {
+                let prefix = if scene == "player-audio" { "Audio:" } else { "Sub: " };
+                if let Some(text) = find_visible_text(prev, prefix) {
                     let pos = text.rect.center();
                     st.pointer_pos = Some(pos);
                     next_events.push(egui::Event::PointerMoved(pos));
@@ -1740,7 +1776,7 @@ fn scene_ready(app: &StreamFastApp, scene: &str, st: &SceneState, scan: &Scan) -
                 && app.streams.len() == 3
                 && app.active_stream_title.is_some()
         }
-        "player-audio" => st.stage >= 3 && app.view == View::Player,
+        "player-audio" | "player-sottotitoli" => st.stage >= 3 && app.view == View::Player,
         "player-errore" => {
             app.view == View::Player && app.player_error.is_some() && !app.streams.is_empty()
         }

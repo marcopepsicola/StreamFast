@@ -24,7 +24,7 @@ use crate::load_queue::LoadQueue;
 use crate::mock_jellyfin::{MockJellyfinServer, DEMO_IMAGE_DELAY};
 use crate::mock_server::MockAioStreamsServer;
 use crate::page_titles::PageTitles;
-use crate::player::{create_player, MediaPlayer};
+use crate::player::{create_player, track_menu, MediaPlayer};
 use crate::image_fit::shrink_to_fit;
 use crate::poster_labels::{PosterLabels, WatchedTitles};
 use crate::posters::{ImageJob, ImageKey, ImageKind, ImageShelf, Priority};
@@ -2720,20 +2720,26 @@ impl StreamFastApp {
         self.applied_default_tracks = true;
 
         if self.selected_audio != "Default" {
-            if let Some(id) = find_matching_track_id(&audio_tracks, &self.selected_audio) {
-                if let Some(t) = audio_tracks.iter().find(|t| t.id == id) {
-                    self.player.set_audio_track(t.id);
-                    self.selected_audio = t.label.clone();
+            if let Some(id) = track_menu::preferred_audio(&audio_tracks, &self.selected_audio) {
+                if let Some(entry) = track_menu::audio_entries(&audio_tracks)
+                    .into_iter()
+                    .find(|e| e.track_ids.contains(&id))
+                {
+                    self.player.set_audio_track(id);
+                    self.selected_audio = entry.label;
                 }
             }
         }
         if self.selected_sub == "Nessuno" {
             self.player.set_sub_track(0);
             self.selected_sub = "Nessuno".to_string();
-        } else if let Some(id) = find_matching_track_id(&sub_tracks, &self.selected_sub) {
-            if let Some(t) = sub_tracks.iter().find(|t| t.id == id) {
-                self.player.set_sub_track(t.id);
-                self.selected_sub = t.label.clone();
+        } else if let Some(id) = track_menu::preferred_sub(&sub_tracks, &self.selected_sub) {
+            if let Some(entry) = track_menu::sub_entries(&sub_tracks)
+                .into_iter()
+                .find(|e| e.track_ids.contains(&id))
+            {
+                self.player.set_sub_track(id);
+                self.selected_sub = entry.label;
             }
         }
     }
@@ -5196,11 +5202,16 @@ impl StreamFastApp {
                 }
 
                 let sub_tracks = self.player.sub_tracks();
-                let active_sub_label = sub_tracks
+                let sub_entries = if sub_tracks.is_empty() {
+                    Vec::new()
+                } else {
+                    track_menu::sub_entries(&sub_tracks)
+                };
+                let active_sub_label = sub_entries
                     .iter()
-                    .find(|t| t.selected)
-                    .map(|t| truncate_text(&t.label, 12))
-                    .unwrap_or_else(|| truncate_text(&self.selected_sub, 12));
+                    .find(|e| e.selected)
+                    .map(|e| e.label.clone())
+                    .unwrap_or_else(|| self.selected_sub.clone());
                 let mut pick_sub: Option<i64> = None;
                 let (sub_options, sub_selected) = if sub_tracks.is_empty() {
                     let selected = SUB_LANG_OPTIONS
@@ -5208,18 +5219,18 @@ impl StreamFastApp {
                         .position(|l| *l == self.selected_sub);
                     (SUB_LANG_OPTIONS.to_vec(), selected)
                 } else {
-                    let none_sel = !sub_tracks.iter().any(|t| t.selected);
-                    let mut opts: Vec<&str> = Vec::with_capacity(sub_tracks.len() + 1);
+                    let none_sel = !sub_entries.iter().any(|e| e.selected);
+                    let mut opts: Vec<&str> = Vec::with_capacity(sub_entries.len() + 1);
                     opts.push("Nessuno");
-                    for t in &sub_tracks {
-                        opts.push(&t.label);
+                    for e in &sub_entries {
+                        opts.push(&e.label);
                     }
                     let selected = if none_sel {
                         Some(0)
                     } else {
-                        sub_tracks
+                        sub_entries
                             .iter()
-                            .position(|t| t.selected)
+                            .position(|e| e.selected)
                             .map(|i| i + 1)
                     };
                     (opts, selected)
@@ -5242,9 +5253,9 @@ impl StreamFastApp {
                         pick_sub = Some(0);
                         self.selected_sub = "Nessuno".to_string();
                     } else {
-                        let t = &sub_tracks[idx - 1];
-                        pick_sub = Some(t.id);
-                        self.selected_sub = t.label.clone();
+                        let e = &sub_entries[idx - 1];
+                        pick_sub = Some(e.id);
+                        self.selected_sub = e.label.clone();
                     }
                 }
                 if let Some(id) = pick_sub {
@@ -5253,11 +5264,16 @@ impl StreamFastApp {
 
                 right_ui.add_space(theme::PLAYER_GROUP_GAP);
                 let audio_tracks = self.player.audio_tracks();
-                let active_audio_label = audio_tracks
+                let audio_entries = if audio_tracks.is_empty() {
+                    Vec::new()
+                } else {
+                    track_menu::audio_entries(&audio_tracks)
+                };
+                let active_audio_label = audio_entries
                     .iter()
-                    .find(|t| t.selected)
-                    .map(|t| truncate_text(&t.label, 12))
-                    .unwrap_or_else(|| truncate_text(&self.selected_audio, 12));
+                    .find(|e| e.selected)
+                    .map(|e| e.label.clone())
+                    .unwrap_or_else(|| self.selected_audio.clone());
                 let mut pick_audio: Option<i64> = None;
                 let (audio_options, audio_selected) = if audio_tracks.is_empty() {
                     let selected = AUDIO_LANG_OPTIONS
@@ -5265,8 +5281,9 @@ impl StreamFastApp {
                         .position(|l| *l == self.selected_audio);
                     (AUDIO_LANG_OPTIONS.to_vec(), selected)
                 } else {
-                    let opts: Vec<&str> = audio_tracks.iter().map(|t| t.label.as_str()).collect();
-                    let selected = audio_tracks.iter().position(|t| t.selected);
+                    let opts: Vec<&str> =
+                        audio_entries.iter().map(|e| e.label.as_str()).collect();
+                    let selected = audio_entries.iter().position(|e| e.selected);
                     (opts, selected)
                 };
                 let audio_resp = overlay_select(
@@ -5280,9 +5297,9 @@ impl StreamFastApp {
                     if audio_tracks.is_empty() {
                         self.selected_audio = AUDIO_LANG_OPTIONS[idx].to_string();
                     } else {
-                        let t = &audio_tracks[idx];
-                        pick_audio = Some(t.id);
-                        self.selected_audio = t.label.clone();
+                        let e = &audio_entries[idx];
+                        pick_audio = Some(e.id);
+                        self.selected_audio = e.label.clone();
                     }
                 }
                 if let Some(id) = pick_audio {
@@ -6618,38 +6635,6 @@ fn select_similar_movies(
             .then_with(|| a.id.cmp(&b.id))
     });
     candidates.into_iter().take(limit).map(|(_, it)| it).collect()
-}
-
-fn find_matching_track_id(tracks: &[crate::player::TrackOption], target_lang: &str) -> Option<i64> {
-    let target = crate::aiostreams::normalize_lang_code(target_lang);
-    if target.is_empty() {
-        return None;
-    }
-    // Primary pass: match the leading language segment (before '·'), which mpv populates from ISO 639-2 tags.
-    for t in tracks {
-        let lead = t.label.split('·').next().unwrap_or("").trim();
-        let norm = crate::aiostreams::normalize_lang_code(lead);
-        if !norm.is_empty() && norm == target {
-            return Some(t.id);
-        }
-    }
-    // Fallback pass: check explicit tokenized words against normalize_lang_code (rejecting "Subtitles" -> "IT").
-    for t in tracks {
-        for tok in t
-            .label
-            .split(|c: char| matches!(c, '·' | '-' | '_' | '/' | ' ' | '(' | ')' | '[' | ']' | ','))
-        {
-            let tok = tok.trim();
-            if tok.is_empty() {
-                continue;
-            }
-            let norm = crate::aiostreams::normalize_lang_code(tok);
-            if norm == target {
-                return Some(t.id);
-            }
-        }
-    }
-    None
 }
 
 pub(crate) fn is_series(media_type: &str) -> bool {
@@ -8050,13 +8035,13 @@ mod tests {
     }
 
     #[test]
-    fn test_find_matching_track_id_region_codes() {
+    fn test_preferred_audio_region_codes() {
         let tracks = vec![
-            TrackOption { id: 1, label: "POR · Portuguese · aac".into(), selected: false },
-            TrackOption { id: 2, label: "SPA · Spanish · aac".into(), selected: false },
+            TrackOption { id: 1, lang: "por".into(), ..Default::default() },
+            TrackOption { id: 2, lang: "spa".into(), ..Default::default() },
         ];
-        assert_eq!(find_matching_track_id(&tracks, "PT-BR"), Some(1));
-        assert_eq!(find_matching_track_id(&tracks, "ES-419"), Some(2));
+        assert_eq!(track_menu::preferred_audio(&tracks, "PT-BR"), Some(1));
+        assert_eq!(track_menu::preferred_audio(&tracks, "ES-419"), Some(2));
     }
 
     #[test]
@@ -8288,34 +8273,37 @@ mod tests {
     }
 
     #[test]
-    fn test_find_matching_track_id_iso_normalization() {
+    fn test_preferred_audio_iso_normalization() {
         let tracks = vec![
-            TrackOption { id: 1, label: "ENG · Subtitles · srt".into(), selected: false },
-            TrackOption { id: 2, label: "SPA · Español · aac".into(), selected: false },
-            TrackOption { id: 3, label: "GER · Deutsch · eac3".into(), selected: false },
-            TrackOption { id: 4, label: "JPN · Japanese · flac".into(), selected: false },
-            TrackOption { id: 5, label: "FRE · Français · aac".into(), selected: false },
-            TrackOption { id: 6, label: "ITA · Italiano · ac3".into(), selected: false },
+            TrackOption { id: 1, lang: "eng".into(), title: "Subtitles".into(), codec: "srt".into(), ..Default::default() },
+            TrackOption { id: 2, lang: "spa".into(), title: "Español".into(), codec: "aac".into(), ..Default::default() },
+            TrackOption { id: 3, lang: "ger".into(), title: "Deutsch".into(), codec: "eac3".into(), ..Default::default() },
+            TrackOption { id: 4, lang: "jpn".into(), title: "Japanese".into(), codec: "flac".into(), ..Default::default() },
+            TrackOption { id: 5, lang: "fre".into(), title: "Français".into(), codec: "aac".into(), ..Default::default() },
+            TrackOption { id: 6, lang: "ita".into(), title: "Italiano".into(), codec: "ac3".into(), ..Default::default() },
         ];
-        assert_eq!(find_matching_track_id(&tracks, "ES"), Some(2));
-        assert_eq!(find_matching_track_id(&tracks, "DE"), Some(3));
-        assert_eq!(find_matching_track_id(&tracks, "JA"), Some(4));
-        assert_eq!(find_matching_track_id(&tracks, "FR"), Some(5));
-        assert_eq!(find_matching_track_id(&tracks, "IT"), Some(6));
-        assert_eq!(find_matching_track_id(&tracks, "EN"), Some(1));
+        assert_eq!(track_menu::preferred_audio(&tracks, "ES"), Some(2));
+        assert_eq!(track_menu::preferred_audio(&tracks, "DE"), Some(3));
+        assert_eq!(track_menu::preferred_audio(&tracks, "JA"), Some(4));
+        assert_eq!(track_menu::preferred_audio(&tracks, "FR"), Some(5));
+        assert_eq!(track_menu::preferred_audio(&tracks, "IT"), Some(6));
+        assert_eq!(track_menu::preferred_audio(&tracks, "EN"), Some(1));
 
         let no_it = vec![TrackOption {
             id: 10,
-            label: "ENG · Subtitles · srt".into(),
-            selected: false,
+            lang: "eng".into(),
+            title: "Subtitles".into(),
+            ..Default::default()
         }];
-        assert_eq!(find_matching_track_id(&no_it, "IT"), None);
+        assert_eq!(track_menu::preferred_audio(&no_it, "IT"), None);
         let no_en = vec![TrackOption {
             id: 11,
-            label: "FRE · French · ac3".into(),
-            selected: false,
+            lang: "fre".into(),
+            title: "French".into(),
+            codec: "ac3".into(),
+            ..Default::default()
         }];
-        assert_eq!(find_matching_track_id(&no_en, "EN"), None);
+        assert_eq!(track_menu::preferred_audio(&no_en, "EN"), None);
     }
 
     #[test]
@@ -8371,49 +8359,57 @@ mod tests {
             }
             let only_english_audio = vec![TrackOption {
                 id: 1,
-                label: "ENG · Stereo · aac".into(),
-                selected: false,
+                lang: "eng".into(),
+                title: "Stereo".into(),
+                codec: "aac".into(),
+                ..Default::default()
             }];
             assert_eq!(
-                find_matching_track_id(&only_english_audio, option),
+                track_menu::preferred_audio(&only_english_audio, option),
                 None,
                 "no {option} audio track must yield None"
             );
             let only_english_sub = vec![TrackOption {
                 id: 1,
-                label: "ENG · Forced · subrip".into(),
-                selected: false,
+                lang: "eng".into(),
+                title: "Forced".into(),
+                codec: "subrip".into(),
+                ..Default::default()
             }];
             assert_eq!(
-                find_matching_track_id(&only_english_sub, option),
+                track_menu::preferred_sub(&only_english_sub, option),
                 None,
                 "no {option} subtitle track must yield None"
             );
             for code in codes {
                 let upper = code.to_uppercase();
                 let audio = vec![
-                    TrackOption { id: 1, label: "ENG · Stereo · aac".into(), selected: false },
+                    TrackOption { id: 1, lang: "eng".into(), title: "Stereo".into(), codec: "aac".into(), ..Default::default() },
                     TrackOption {
                         id: 2,
-                        label: format!("{upper} · Stereo · aac"),
-                        selected: false,
+                        lang: upper.clone(),
+                        title: "Stereo".into(),
+                        codec: "aac".into(),
+                        ..Default::default()
                     },
                 ];
                 assert_eq!(
-                    find_matching_track_id(&audio, option),
+                    track_menu::preferred_audio(&audio, option),
                     Some(2),
                     "audio code {upper} must match {option}"
                 );
                 let subs = vec![
-                    TrackOption { id: 1, label: "ENG · Forced · subrip".into(), selected: false },
+                    TrackOption { id: 1, lang: "eng".into(), title: "Forced".into(), codec: "subrip".into(), ..Default::default() },
                     TrackOption {
                         id: 2,
-                        label: format!("{upper} · Forced · subrip"),
-                        selected: false,
+                        lang: upper.clone(),
+                        title: "Forced".into(),
+                        codec: "subrip".into(),
+                        ..Default::default()
                     },
                 ];
                 assert_eq!(
-                    find_matching_track_id(&subs, option),
+                    track_menu::preferred_sub(&subs, option),
                     Some(2),
                     "subtitle code {upper} must match {option}"
                 );

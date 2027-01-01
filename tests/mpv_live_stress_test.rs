@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use streamfast::fixtures;
 use streamfast::mock_server::MockAioStreamsServer;
 use streamfast::player::mpv::MpvPlayer;
+use streamfast::player::track_menu::{audio_entries, sub_entries};
 use streamfast::player::MediaPlayer;
 use streamfast::types::{DynamicRange, PlaybackState, VideoFrame};
 use streamfast::watch_positions::WatchTracker;
@@ -469,13 +470,13 @@ fn test_mpv_ffmpeg_multitrack_audio_and_sub_observation() {
     let subs = player.sub_tracks();
     assert_eq!(audio.len(), 2, "expected 2 observed audio tracks, got {audio:?}");
     assert_eq!(subs.len(), 2, "expected 2 observed sub tracks, got {subs:?}");
-    assert!(audio.iter().any(|t| t.label.contains("ITA")));
-    assert!(audio.iter().any(|t| t.label.contains("ENG")));
-    assert!(subs.iter().any(|t| t.label.contains("ITA")));
-    assert!(subs.iter().any(|t| t.label.contains("ENG")));
+    assert!(audio.iter().any(|t| t.lang == "ita"));
+    assert!(audio.iter().any(|t| t.lang == "eng"));
+    assert!(subs.iter().any(|t| t.lang == "ita"));
+    assert!(subs.iter().any(|t| t.lang == "eng"));
 
-    let eng_audio_id = audio.iter().find(|t| t.label.contains("ENG")).unwrap().id;
-    let ita_sub_id = subs.iter().find(|t| t.label.contains("ITA")).unwrap().id;
+    let eng_audio_id = audio.iter().find(|t| t.lang == "eng").unwrap().id;
+    let ita_sub_id = subs.iter().find(|t| t.lang == "ita").unwrap().id;
     player.set_audio_track(eng_audio_id);
     player.set_sub_track(ita_sub_id);
 
@@ -534,6 +535,181 @@ fn test_mpv_ffmpeg_multitrack_audio_and_sub_observation() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(player.sub_tracks().iter().all(|t| !t.selected));
+    assert_no_stuck_warning(&player);
+    player.stop();
+}
+
+#[test]
+fn test_mpv_ffmpeg_track_menu_raw_data_and_entries() {
+    let mut player = require_libmpv();
+    if !ffmpeg_available_or_allowed() {
+        return;
+    }
+    let tmp = TempDir::new("trackmenu");
+    let sub_forced = tmp.path().join("it_forced.srt");
+    let sub_full = tmp.path().join("it_full.srt");
+    let sub_none = tmp.path().join("none.srt");
+    let srt = "1\n00:00:00,000 --> 00:00:03,000\nCiao mondo\n";
+    std::fs::write(&sub_forced, srt).unwrap();
+    std::fs::write(&sub_full, srt).unwrap();
+    std::fs::write(&sub_none, srt).unwrap();
+    let out = tmp.path().join("menu.mkv");
+    let out_s = out.to_string_lossy().to_string();
+    let forced_s = sub_forced.to_string_lossy().to_string();
+    let full_s = sub_full.to_string_lossy().to_string();
+    let none_s = sub_none.to_string_lossy().to_string();
+
+    run_ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=640x360:rate=15:duration=3",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:duration=3",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=660:duration=3",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=880:duration=3",
+        "-i",
+        &forced_s,
+        "-i",
+        &full_s,
+        "-i",
+        &none_s,
+        "-map",
+        "0:v",
+        "-map",
+        "1:a",
+        "-map",
+        "2:a",
+        "-map",
+        "3:a",
+        "-map",
+        "4:s",
+        "-map",
+        "5:s",
+        "-map",
+        "6:s",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a:0",
+        "aac",
+        "-ac:a:0",
+        "2",
+        "-c:a:1",
+        "ac3",
+        "-ac:a:1",
+        "6",
+        "-c:a:2",
+        "aac",
+        "-ac:a:2",
+        "6",
+        "-c:s",
+        "srt",
+        "-metadata:s:a:0",
+        "language=ita",
+        "-metadata:s:a:1",
+        "language=ita",
+        "-metadata:s:a:2",
+        "language=ita",
+        "-metadata:s:a:2",
+        "title=Commento del regista",
+        "-metadata:s:s:0",
+        "language=ita",
+        "-disposition:s:0",
+        "forced",
+        "-metadata:s:s:1",
+        "language=ita",
+        &out_s,
+    ]);
+
+    player.open(&out_s).expect("open track-menu MKV");
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(6) {
+        let _ = player.status();
+        let _ = player.poll_video_frame();
+        if player.audio_tracks().len() >= 3 && player.sub_tracks().len() >= 3 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let audio = player.audio_tracks();
+    let subs = player.sub_tracks();
+    assert_eq!(
+        audio.len(),
+        3,
+        "expected 3 observed audio tracks, got {audio:?}"
+    );
+    assert_eq!(
+        subs.len(),
+        3,
+        "expected 3 observed sub tracks, got {subs:?}"
+    );
+    let mut channels: Vec<i64> = audio.iter().map(|t| t.channels).collect();
+    channels.sort_unstable();
+    assert_eq!(channels, vec![2, 6, 6], "audio channels: {audio:?}");
+    let ac3 = audio
+        .iter()
+        .find(|t| t.codec == "ac3")
+        .expect("ac3 audio track");
+    assert_eq!(ac3.channels, 6);
+    assert_eq!(ac3.lang, "ita");
+    assert!(!ac3.forced);
+    let comment = audio
+        .iter()
+        .find(|t| t.title.contains("Commento del regista"))
+        .expect("commentary title");
+    assert_eq!(comment.codec, "aac");
+    assert_eq!(comment.channels, 6);
+    assert_eq!(comment.lang, "ita");
+    let stereo = audio
+        .iter()
+        .find(|t| t.channels == 2)
+        .expect("stereo audio track");
+    assert_eq!(stereo.codec, "aac");
+
+    assert_eq!(
+        subs.iter().filter(|t| t.forced).count(),
+        1,
+        "exactly one forced subtitle: {subs:?}"
+    );
+    let forced_sub = subs
+        .iter()
+        .find(|t| t.forced)
+        .expect("forced subtitle track");
+    assert_eq!(forced_sub.lang, "ita");
+    let full_sub = subs
+        .iter()
+        .find(|t| t.lang == "ita" && !t.forced)
+        .expect("full Italian subtitle track");
+    let no_lang = subs
+        .iter()
+        .find(|t| t.lang.is_empty() || t.lang.eq_ignore_ascii_case("und"))
+        .expect("subtitle track without language");
+    assert!(!no_lang.forced);
+
+    let audio = audio_entries(&audio);
+    assert_eq!(audio.len(), 1, "audio entries: {audio:?}");
+    assert_eq!(audio[0].label, "Italiano");
+    assert_eq!(audio[0].id, ac3.id);
+
+    let subs = sub_entries(&subs);
+    let labels: Vec<&str> = subs.iter().map(|e| e.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        vec!["Italiano", "Italiano (forzati)", "Lingua sconosciuta"]
+    );
+    assert_eq!(subs[0].id, full_sub.id);
+    assert_eq!(subs[1].id, forced_sub.id);
+    assert_eq!(subs[2].id, no_lang.id);
     assert_no_stuck_warning(&player);
     player.stop();
 }
