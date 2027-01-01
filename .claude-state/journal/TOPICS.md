@@ -1,5 +1,5 @@
 # Journal records -- rebuilt by tools/records.py index; one line per outcome
-# filed through: 2027-01-01T11:39:16.112Z
+# filed through: 2027-01-01T12:14:05.959Z
 # id | date | kind | status | topic | first sentence | entry
 R1 | 2026-12-29 | decision | in force | Coder esterno: OpenCode Go | Plan tasks' code is always written by opencode-go/deepseek, one lane, never the Claude coder; on fa… | .claude-state/journal/2026-12-29.md#135636-054r-claude-record
 R2 | 2026-12-29 | finding | in force | Coder esterno: OpenCode Go | OpenCode Go rejects PA3's setup test as shipped (Cloudflare 403 `error code: 1010` on urllib's defa… | .claude-state/journal/2026-12-29.md#135636-054r-claude-record
@@ -158,3 +158,8 @@ R154 | 2027-01-01 | finding | in force | Fase 2.7: etichette sui poster | Exe di
 R155 | 2027-01-01 | open | in force | Fase 2.7: etichette sui poster | "Dal regista" spesso tagliato, proposta "Di Nome Cognome" non scelta -> riproporre solo se lo nota | .claude-state/journal/2027-01-01/125430-014r-claude-record.md
 R156 | 2027-01-01 | decision | in force | Fase 2.7: scelta delle lingue nei badge | In Impostazioni, Badge, si scelgono separatamente le lingue audio e quelle dei sottotitoli da mostr… | .claude-state/journal/2027-01-01/125430-014r-claude-record.md
 R157 | 2027-01-01 | finding | in force | Coder esterno: OpenCode Go | Permesso `run.sh` tolto di nuovo il 2027-01-01. | .claude-state/journal/2027-01-01/125430-014r-claude-record.md
+R158 | 2027-01-01 | decision | in force | Fase 2.7: etichette Oscar e in stile Netflix, con icone | La 2.7 aggiunge "Vincitore Oscar" e "Candidato Oscar" (campo awards dei cataloghi, altrimenti un el… | .claude-state/journal/2027-01-01/132933-037r-claude-record.md
+R159 | 2027-01-01 | finding | in force | Fase 2.7: etichette Oscar e in stile Netflix, con icone | TMDB non ha i premi e OMDb va scartato (chiave e termini d'uso). | .claude-state/journal/2027-01-01/132933-037r-claude-record.md
+R160 | 2027-01-01 | decision | in force | Player: scelta di audio e sottotitoli | Nel player una voce audio per lingua con il solo nome italiano, scegliendo la traccia migliore (più… | .claude-state/journal/2027-01-01/132933-037r-claude-record.md
+R161 | 2027-01-01 | open | in force | Riproduzione automatica intelligente | Riproduzione automatica che sceglie una versione adatta alla velocità misurata -> dopo la 2.7, segn… | .claude-state/journal/2027-01-01/132933-037r-claude-record.md
+R162 | 2027-01-01 | decision | in force | Coder esterno: OpenCode Go | Il permesso appreso `PY tools/outline.py:*` resta a DeepSeek. | .claude-state/journal/2027-01-01/132933-037r-claude-record.md
