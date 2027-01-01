@@ -797,7 +797,24 @@ fn unreachable_server_keeps_saved_home_and_retry_refreshes() {
                 .and_then(|r| r.first())
                 .is_some_and(|it| it.id == new_id)
     });
-    assert!(refreshed, "il nuovo tentativo non aggiorna la Home");
+    // Says what blocked it: this failed on the macOS runner and the cause is not known.
+    assert!(
+        refreshed,
+        "il nuovo tentativo non aggiorna la Home: home_from_disk={} retry_at={:?} saved_rows={:?} resume_error={:?} prima={:?} attesa={new_id} manifest_loading={} held_manifest={} held_rows={:?} held_resume={} puntatore={:?} view={:?} notice={:?} richieste senza risposta={:?}",
+        app.home_from_disk,
+        app.server_retry_at,
+        app.saved_rows,
+        app.resume_error,
+        app.catalog_rows.get(FIRST_CATALOG).and_then(|r| r.first()).map(|it| &it.id),
+        app.manifest_loading,
+        app.held_manifest.is_some(),
+        app.held_rows.keys().collect::<Vec<_>>(),
+        app.held_resume.is_some(),
+        app.home_hover_now(&ctx),
+        app.view,
+        app.notice.as_ref().map(|n| &n.0),
+        server.requests().iter().filter(|r| r.answered_at.is_none()).map(|r| r.target.clone()).collect::<Vec<_>>(),
+    );
     assert_eq!(app.view, View::Browse, "il nuovo tentativo non sposta la vista");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -817,6 +834,8 @@ fn profiles_only_retry_keeps_the_view_and_refused_manifest_clears_home() {
     assert!(app.home_from_disk);
     let gen = app.generation;
     let saved_manifest = app.manifest.clone().expect("manifest dal disco");
+    let late_row = app.catalog_rows[FIRST_CATALOG].clone();
+    assert!(!late_row.is_empty());
 
     // A manifest already in memory: Ok never changes the view.
     app.tx
@@ -898,9 +917,25 @@ fn profiles_only_retry_keeps_the_view_and_refused_manifest_clears_home() {
     assert_eq!(app.view, View::Login);
     assert!(!app.home_from_disk);
     assert!(app.manifest.is_none());
-    assert!(app.catalog_rows.is_empty());
+    assert!(
+        app.catalog_rows.is_empty(),
+        "righe rimaste dopo il rifiuto: {:?} (generazione {gen} -> {})",
+        app.catalog_rows.keys().collect::<Vec<_>>(),
+        app.generation,
+    );
     assert!(app.saved_rows.is_empty());
     assert!(app.resume_items.is_empty());
+
+    // A list asked before the refusal and answered after it must not refill the Home.
+    app.tx
+        .send(WorkerMsg::CatalogLoaded {
+            gen,
+            catalog_id: FIRST_CATALOG.to_string(),
+            res: Ok(late_row),
+        })
+        .unwrap();
+    let _ = frame(&mut app, &ctx, Vec::new());
+    assert!(app.catalog_rows.is_empty(), "una risposta tardiva ha rimesso titoli nella Home");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

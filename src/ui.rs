@@ -1588,6 +1588,8 @@ impl StreamFastApp {
 
     /// The saved Home shown so far leaves memory (refused credentials, logout).
     fn clear_saved_home(&mut self) {
+        // Answers still in flight must not refill what is cleared here.
+        self.generation = self.generation.wrapping_add(1);
         self.manifest = None;
         self.catalog_rows.clear();
         self.page_titles.clear();
