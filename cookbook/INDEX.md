@@ -71,3 +71,4 @@ C0068 | A timing that never draws what it measures; a test of the app's start in
 C0069 | One profile's private data once a day: late answers, deletions, no mixing | profiles,concurrency,cache,privacy,jellyfin,test | 2026-12-31 | 2.7/T4 | -
 C0070 | Answers of a second source kept on disk: failed is not nothing, late writes, posters in view | tmdb,cache,concurrency,queue,profiles,egui,timing,test | 2026-12-31 | 2.7/T5 | -
 C0071 | Tests that fail only in the full run: late manifest, count at a pause; album pictures with watched films and TMDB | test,flaky,concurrency,tmdb,screenshot,verify | 2026-12-31 | 2.7/T6 | -
+C0072 | Player track menus: raw libmpv track-list data, pure entry rules, test MKV with forced and 5.1 tracks | player,libmpv,track-list,audio,subtitles,ffmpeg,test | 2027-01-01 | 2.7/T9 | -
