@@ -334,20 +334,28 @@ fn reopened_file_app(server: &MockJellyfinServer, dir: &Path) -> (StreamFastApp,
     app.connect(&ctx);
     wait_login_ready(&mut app, &ctx);
     wait_key_state(&mut app, &ctx, |s| matches!(s, TmdbKeyState::Present(_)));
-    // The manifest shown from disk lets wait_login_ready return before the server's arrives;
-    // wait until that one is applied so it cannot overwrite the rows the test sets next.
+    // The manifest and profiles shown from disk let wait_login_ready return before the
+    // server's arrive; wait until both are applied so they cannot overwrite the rows or
+    // the view the test sets next.
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         app.process_messages(&ctx);
-        if !app.manifest_from_disk && app.held_manifest.is_none() && !app.is_loading() {
+        if !app.manifest_from_disk
+            && app.held_manifest.is_none()
+            && !app.is_loading()
+            && !app.profiles_from_disk
+            && app.held_profiles.is_none()
+        {
             break;
         }
         assert!(
             Instant::now() < deadline,
-            "server manifest not applied: from_disk={} held={} loading={}",
+            "server manifest or profiles not applied: manifest_from_disk={} held_manifest={} loading={} profiles_from_disk={} held_profiles={}",
             app.manifest_from_disk,
             app.held_manifest.is_some(),
-            app.is_loading()
+            app.is_loading(),
+            app.profiles_from_disk,
+            app.held_profiles.is_some()
         );
         thread::sleep(Duration::from_millis(10));
     }
@@ -409,7 +417,19 @@ fn reopened_file_answers_still_fresh_titles_and_expired_ones_are_asked_again() {
     let first = run_draw_frame(&mut app2, &ctx2, SIZE);
     assert!(
         !text_rects(&first, "Nuovi episodi").is_empty(),
-        "the series label was not painted in the first Home frame"
+        "the series label was not painted in the first Home frame: view={:?} keys={:?} open={} file={:?} texts={:?} manifest={:?} rows={:?}",
+        app2.view,
+        app2.poster_labels.facts().titles.keys().collect::<Vec<_>>(),
+        app2.label_file_open,
+        fs::read_to_string(&path).map_err(|e| e.to_string()),
+        super::saved_start::painted_texts(&first),
+        app2.manifest
+            .as_ref()
+            .map(|m| m.catalogs.iter().map(|c| c.id.clone()).collect::<Vec<_>>()),
+        app2.catalog_rows
+            .iter()
+            .map(|(id, items)| (id.clone(), items.iter().map(|it| it.id.clone()).collect::<Vec<_>>()))
+            .collect::<Vec<_>>(),
     );
     assert!(
         !text_rects(&first, "Nuova uscita").is_empty(),
