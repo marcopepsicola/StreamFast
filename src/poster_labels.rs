@@ -13,8 +13,8 @@
 //!    `assets/oscars.txt` built into the app.
 //! 5. "Candidato Oscar": a title only nominated for an Academy Award, same sources.
 //! 6. "Di tendenza": the title's TMDB id is in TMDB's weekly trending ranking of its
-//!    kind (films and series apart), or only its IMDb id was known and the ranking
-//!    matched its name before the mapping; rankings come from TMDB only.
+//!    kind (films and series apart). A title with only an IMDb id and the name of a
+//!    ranked title has its TMDB id asked; the name alone never gives the label.
 //! 7. "Dal regista X": films only, the first of the film's directors with at least one
 //!    title already watched by the profile.
 //! 8. "Con X": films and series, the first of the title's first three actors found in
@@ -384,7 +384,8 @@ pub fn needs_facts(
         if !item.series_ended {
             return true;
         }
-        return oscars::of(item).is_none() && !trending;
+        // Also when trending: "Nuova stagione" and "Nuovi episodi" come first.
+        return oscars::of(item).is_none();
     }
     let date_missing_or_january = item
         .release_date
@@ -1994,7 +1995,7 @@ mod tests {
         assert!(needs_facts(&item, false, false, false, false, TODAY));
         item.series_ended = true;
         assert!(needs_facts(&item, false, false, false, false, TODAY));
-        assert!(!needs_facts(&item, false, false, false, true, TODAY));
+        assert!(needs_facts(&item, false, false, false, true, TODAY));
         item.media_type = "movie".to_string();
         item.series_ended = false;
         item.release_date = None;
@@ -2016,13 +2017,13 @@ mod tests {
     }
 
     #[test]
-    fn needs_facts_series_follows_series_ended_unless_oscar_or_trending() {
+    fn needs_facts_ended_series_asked_even_when_trending_unless_oscar() {
         let mut item = item_with_tmdb("s", true, "5");
         item.release_date = Some("2020-05-05".to_string());
         assert!(needs_facts(&item, false, false, false, false, TODAY));
         item.series_ended = true;
         assert!(needs_facts(&item, false, false, false, false, TODAY));
-        assert!(!needs_facts(&item, false, false, false, true, TODAY));
+        assert!(needs_facts(&item, false, false, false, true, TODAY));
         let mut listed = item_with_tmdb("tt0068646", true, "5");
         listed.release_date = Some("2020-05-05".to_string());
         listed.series_ended = true;
