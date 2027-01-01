@@ -1,5 +1,5 @@
 # Journal records -- rebuilt by tools/records.py index; one line per outcome
-# filed through: 2027-01-01T13:34:29.831Z
+# filed through: 2027-01-01T14:44:24.460Z
 # id | date | kind | status | topic | first sentence | entry
 R1 | 2026-12-29 | decision | in force | Coder esterno: OpenCode Go | Plan tasks' code is always written by opencode-go/deepseek, one lane, never the Claude coder; on fa… | .claude-state/journal/2026-12-29.md#135636-054r-claude-record
 R2 | 2026-12-29 | finding | in force | Coder esterno: OpenCode Go | OpenCode Go rejects PA3's setup test as shipped (Cloudflare 403 `error code: 1010` on urllib's defa… | .claude-state/journal/2026-12-29.md#135636-054r-claude-record
@@ -154,7 +154,7 @@ R150 | 2026-12-31 | decision | retired by .claude-state/journal/2027-01-01/12543
 R151 | 2026-12-31 | open | retired by .claude-state/journal/2027-01-01/125430-014r-claude-record.md (la sosta T6 è stata raggiunta e chiusa, e lui è rientrato dopo lo spegnimento previsto) | Lavoro senza di lui e spegnimento del PC (31 dicembre, sera) | Spegnimento del PC ancora da eseguire; la 2.7 resta aperta a T6 in attesa del suo parere -> alla so… | .claude-state/journal/2026-12-31.md#201558-160r-claude-record
 R152 | 2026-12-31 | open | retired by .claude-state/journal/2027-01-01/125430-014r-claude-record.md (chiesto e tolto) | Coder esterno: OpenCode Go | `bash tools/run.sh:*` è di nuovo tra i permessi appresi di DeepSeek -> chiedergli al ritorno se tog… | .claude-state/journal/2026-12-31.md#215428-167r-claude-record
 R153 | 2027-01-01 | decision | in force | Fase 2.7: etichette sui poster | Etichette della 2.7 approvate alla sosta T6 senza modifiche: stesse soglie, "Dal regista X" e "Con… | .claude-state/journal/2027-01-01/125430-014r-claude-record.md
-R154 | 2027-01-01 | finding | in force | Fase 2.7: etichette sui poster | Exe di prova 2.7 fatto e 1198 test verdi sul suo PC. | .claude-state/journal/2027-01-01/125430-014r-claude-record.md
+R154 | 2027-01-01 | finding | superseded by R163 | Fase 2.7: etichette sui poster | Exe di prova 2.7 fatto e 1198 test verdi sul suo PC. | .claude-state/journal/2027-01-01/125430-014r-claude-record.md
 R155 | 2027-01-01 | open | in force | Fase 2.7: etichette sui poster | "Dal regista" spesso tagliato, proposta "Di Nome Cognome" non scelta -> riproporre solo se lo nota | .claude-state/journal/2027-01-01/125430-014r-claude-record.md
 R156 | 2027-01-01 | decision | in force | Fase 2.7: scelta delle lingue nei badge | In Impostazioni, Badge, si scelgono separatamente le lingue audio e quelle dei sottotitoli da mostr… | .claude-state/journal/2027-01-01/125430-014r-claude-record.md
 R157 | 2027-01-01 | finding | in force | Coder esterno: OpenCode Go | Permesso `run.sh` tolto di nuovo il 2027-01-01. | .claude-state/journal/2027-01-01/125430-014r-claude-record.md
@@ -163,3 +163,7 @@ R159 | 2027-01-01 | finding | in force | Fase 2.7: etichette Oscar e in stile Ne
 R160 | 2027-01-01 | decision | in force | Player: scelta di audio e sottotitoli | Nel player una voce audio per lingua con il solo nome italiano, scegliendo la traccia migliore (più… | .claude-state/journal/2027-01-01/132933-037r-claude-record.md
 R161 | 2027-01-01 | open | in force | Riproduzione automatica intelligente | Riproduzione automatica che sceglie una versione adatta alla velocità misurata -> dopo la 2.7, segn… | .claude-state/journal/2027-01-01/132933-037r-claude-record.md
 R162 | 2027-01-01 | decision | in force | Coder esterno: OpenCode Go | Il permesso appreso `PY tools/outline.py:*` resta a DeepSeek. | .claude-state/journal/2027-01-01/132933-037r-claude-record.md
+R163 | 2027-01-01 | finding | in force | Fase 2.7: tutti i lavori finiti | La 2.7 è completa (etichette con icone, lingue nei badge, menu semplice di audio e sottotitoli): 12… | .claude-state/journal/2027-01-01/160000-057r-claude-record.md
+R164 | 2027-01-01 | finding | in force | Fase 2.7: tutti i lavori finiti | Il campo awards arriva solo dai cataloghi Stremio, non dall'API Jellyfin di AIOStreams (letto nel c… | .claude-state/journal/2027-01-01/160000-057r-claude-record.md
+R165 | 2027-01-01 | decision | in force | Fase 2.7: tutti i lavori finiti | "Nuova stagione" vale per 30 giorni (poi "Nuovi episodi"), "Di tendenza" per i primi 20 film o seri… | .claude-state/journal/2027-01-01/160000-057r-claude-record.md
+R166 | 2027-01-01 | open | in force | Fase 2.7: tutti i lavori finiti | La 2.7 aspetta la sua conferma di chiusura; dopo la chiusura va avviato l'auditor con EXTERNAL REVI… | .claude-state/journal/2027-01-01/160000-057r-claude-record.md
